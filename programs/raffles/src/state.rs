@@ -52,6 +52,19 @@ macro_rules! byte_enum {
     };
 }
 
+/// Whether `bytes` is text padded with zero bytes: one or more bytes of UTF-8
+/// without a zero byte, then only zero bytes. A fixed-size field holds a
+/// name this way, and reads as the same text whether a reader stops at the
+/// first zero byte or drops the trailing ones.
+pub(crate) fn is_padded_text(bytes: &[u8]) -> bool {
+    let len = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len());
+    let (text, padding) = bytes.split_at(len);
+    len > 0 && padding.iter().all(|&byte| byte == 0) && core::str::from_utf8(text).is_ok()
+}
+
 pub mod config;
 pub mod creator_entry;
 pub mod entry_position;

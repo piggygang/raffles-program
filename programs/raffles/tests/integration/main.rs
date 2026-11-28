@@ -12,5 +12,6 @@ mod config;
 mod harness;
 mod interface;
 mod metaplex;
+mod registry;
 mod squads;
 mod vault;

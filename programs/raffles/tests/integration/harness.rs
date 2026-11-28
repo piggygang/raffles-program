@@ -1,12 +1,12 @@
 use {
     anchor_lang::{
-        prelude::{ProgramData, Pubkey},
+        prelude::{Clock, ProgramData, Pubkey},
         solana_program::{
             instruction::{error::InstructionError, Instruction},
             system_program,
         },
-        AccountDeserialize, AnchorDeserialize, Discriminator, Event, InstructionData,
-        ToAccountMetas,
+        AccountDeserialize, AccountSerialize, AnchorDeserialize, Discriminator, Event,
+        InstructionData, ToAccountMetas,
     },
     anchor_spl::metadata::mpl_token_metadata,
     litesvm::{
@@ -15,7 +15,10 @@ use {
     },
     raffles::{
         constants::PROGRAM_DATA,
-        state::{Config, ConfigSettings, ConfigUpdate, MembershipRule, RuleKind},
+        state::{
+            Config, ConfigSettings, ConfigUpdate, CreatorEntry, MembershipRule, PrizeEntry,
+            PrizeKind, RuleKind,
+        },
     },
     raffles_client::{pda, EVENT_TAG},
     solana_keypair::Keypair,
@@ -140,22 +143,73 @@ impl Test {
         }
     }
 
-    /// `Config`, or `None` before `init_config`: its address may hold
-    /// lamports that someone sent there, and no config yet.
-    pub fn try_config(&self) -> Option<Config> {
-        let account = self.svm.get_account(&pda::config().0)?;
+    /// The program's account at `address`, or `None` while the program has
+    /// none there: the address may hold lamports that someone sent, and no
+    /// account of ours.
+    fn account<T: AccountDeserialize>(&self, address: &Pubkey) -> Option<T> {
+        let account = self.svm.get_account(address)?;
         (account.owner == raffles::ID)
-            .then(|| Config::try_deserialize(&mut account.data.as_slice()).unwrap())
+            .then(|| T::try_deserialize(&mut account.data.as_slice()).unwrap())
+    }
+
+    /// `Config`, or `None` before `init_config`.
+    pub fn try_config(&self) -> Option<Config> {
+        self.account(&pda::config().0)
     }
 
     pub fn config(&self) -> Config {
         self.try_config().expect("no Config: init_config first")
     }
 
+    /// The Creator Registry's entry for `wallet`, or `None` when it has none.
+    pub fn creator_entry(&self, wallet: &Pubkey) -> Option<CreatorEntry> {
+        self.account(&pda::creator_entry(wallet).0)
+    }
+
+    /// The Prize Allowlist's entry for `kind` and `address`, or `None` when
+    /// it has none.
+    pub fn prize_entry(&self, kind: PrizeKind, address: &Pubkey) -> Option<PrizeEntry> {
+        self.account(&pda::prize_entry(kind.into(), address).0)
+    }
+
     pub fn lamports(&self, address: &Pubkey) -> u64 {
         self.svm
             .get_account(address)
             .map_or(0, |account| account.lamports)
+    }
+
+    /// A funded key that holds no authority of any kind.
+    pub fn stranger(&mut self) -> Keypair {
+        let key = Keypair::new();
+        self.svm.airdrop(&key.pubkey(), LAMPORTS_PER_SOL).unwrap();
+        key
+    }
+
+    /// Sets the cluster time, which an entry records when it is added.
+    pub fn set_time(&mut self, unix_timestamp: i64) {
+        let mut clock: Clock = self.svm.get_sysvar();
+        clock.unix_timestamp = unix_timestamp;
+        self.svm.set_sysvar(&clock);
+    }
+
+    /// An account of the program's, away from the config's seed, that reads
+    /// as the config with `authority` as its authority and as the successor.
+    /// No instruction creates such an account: an instruction that took it
+    /// for the config would hand `authority` the program.
+    pub fn forged_config(&mut self, authority: Pubkey) -> Pubkey {
+        let mut account = self.svm.get_account(&pda::config().0).unwrap();
+        let mut data = Vec::new();
+        Config {
+            authority,
+            pending_authority: authority,
+            ..self.config()
+        }
+        .try_serialize(&mut data)
+        .unwrap();
+        account.data = data;
+        let address = Keypair::new().pubkey();
+        self.svm.set_account(address, account).unwrap();
+        address
     }
 
     /// `init_config` with `settings`, signed by the deployer.
@@ -301,6 +355,13 @@ pub fn settings(seed: u8) -> ConfigSettings {
     }
 }
 
+/// `text` as a `CreatorEntry`'s label: padded with zero bytes.
+pub fn label(text: &str) -> [u8; CreatorEntry::LABEL_LEN] {
+    let mut label = [0; CreatorEntry::LABEL_LEN];
+    label[..text.len()].copy_from_slice(text.as_bytes());
+    label
+}
+
 // The instructions, as a client builds them. Every one that emits takes the
 // event authority and the program last (docs/events.md, section 1).
 
@@ -355,6 +416,76 @@ pub fn accept_authority(new_authority: Pubkey) -> Instruction {
         raffles::accounts::AcceptAuthority {
             new_authority,
             config: pda::config().0,
+            event_authority: pda::event_authority().0,
+            program: raffles::ID,
+        }
+        .to_account_metas(None),
+    )
+}
+
+pub fn creator_add(
+    authority: Pubkey,
+    wallet: Pubkey,
+    label: [u8; CreatorEntry::LABEL_LEN],
+) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::CreatorAdd { wallet, label }.data(),
+        raffles::accounts::CreatorAdd {
+            authority,
+            config: pda::config().0,
+            creator_entry: pda::creator_entry(&wallet).0,
+            system_program: system_program::ID,
+            event_authority: pda::event_authority().0,
+            program: raffles::ID,
+        }
+        .to_account_metas(None),
+    )
+}
+
+pub fn creator_remove(authority: Pubkey, wallet: Pubkey) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::CreatorRemove { wallet }.data(),
+        raffles::accounts::CreatorRemove {
+            authority,
+            config: pda::config().0,
+            creator_entry: pda::creator_entry(&wallet).0,
+            event_authority: pda::event_authority().0,
+            program: raffles::ID,
+        }
+        .to_account_metas(None),
+    )
+}
+
+/// `kind` is a `PrizeKind`, or a byte that is none.
+pub fn allowlist_add(authority: Pubkey, kind: impl Into<u8>, address: Pubkey) -> Instruction {
+    let kind = kind.into();
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::AllowlistAdd { kind, address }.data(),
+        raffles::accounts::AllowlistAdd {
+            authority,
+            config: pda::config().0,
+            prize_entry: pda::prize_entry(kind, &address).0,
+            prize: address,
+            system_program: system_program::ID,
+            event_authority: pda::event_authority().0,
+            program: raffles::ID,
+        }
+        .to_account_metas(None),
+    )
+}
+
+pub fn allowlist_remove(authority: Pubkey, kind: impl Into<u8>, address: Pubkey) -> Instruction {
+    let kind = kind.into();
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::AllowlistRemove { kind, address }.data(),
+        raffles::accounts::AllowlistRemove {
+            authority,
+            config: pda::config().0,
+            prize_entry: pda::prize_entry(kind, &address).0,
             event_authority: pda::event_authority().0,
             program: raffles::ID,
         }

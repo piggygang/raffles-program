@@ -34,7 +34,7 @@ const pause = await getUpdateConfigInstructionAsync({
 ```
 
 - **What it has:** an instruction builder and parser for each instruction, a codec for each account, event and type, the errors with their messages, and the constants.
-- **An instruction's arguments are the IDL's:** `update_config` takes `update`, a `ConfigUpdate`. The `…Async` builders place `Config`, the event authority and the program themselves.
+- **An instruction's arguments are the IDL's:** `update_config` takes `update`, a `ConfigUpdate`. The `…Async` builders place `Config`, a registry entry, the event authority and the program themselves, and `allowlist_add`'s `prize` at its `address` argument.
 - **It is built on [`@solana/kit`](https://github.com/anza-xyz/kit),** a peer dependency, version 8.5 or later.
 - **ES modules only.**
 - **One version with the program.** `VERSION` is the release, and the program's repository says which cluster runs it: [`deployments.json`](https://github.com/piggygang/raffles-program/blob/main/deployments.json).

@@ -5,11 +5,19 @@
 //! `anchor build` compiles this file in order to write the IDL. So nothing
 //! here may name what the client generates from the IDL's contents, such as
 //! an event's type: a test that needed the new IDL to compile could never get
-//! it. The tests use what the client writes by hand (`pda`, `read_event`) and
-//! what any IDL gives it (`ID`, `IDL`, `VERSION`).
+//! it. The tests use what the client writes by hand (`pda`, `read_event`,
+//! `EVENT_TAG`) and what any IDL gives it: `ID`, `IDL`, `VERSION`, and
+//! `parsers::Account`, the enum of whatever accounts the IDL has. They name
+//! none of its variants.
 
 use {
-    crate::harness::{settings, Test},
+    crate::{
+        harness::{
+            accept_authority, allowlist_add, allowlist_remove, creator_add, creator_remove, label,
+            set_authority, settings, update_config, Sent, Test,
+        },
+        metaplex::token,
+    },
     anchor_lang::{
         prelude::Pubkey,
         solana_program::instruction::{AccountMeta, Instruction},
@@ -19,11 +27,13 @@ use {
         constants::PROGRAM_DATA,
         events::{EntriesClaimed, EntryAccountsClosed, RaffleClosed, RaffleCreated},
         state::{
-            Config, CreatorEntry, EntryPosition, EntryRange, EntryReceipt, EscrowKind,
-            MembershipRule, PrizeEntry, PrizeKind, Raffle,
+            Config, ConfigUpdate, CreatorEntry, EntryPosition, EntryRange, EntryReceipt,
+            EscrowKind, MembershipRule, PrizeEntry, PrizeKind, Raffle,
         },
     },
-    raffles_client::{pda, read_event, EVENT_TAG},
+    raffles_client::{parsers, pda, read_event, EVENT_TAG},
+    solana_signer::Signer,
+    std::collections::BTreeSet,
 };
 
 /// Written by `anchor build`, next to the program the tests load.
@@ -210,19 +220,83 @@ fn the_client_reads_the_events_the_program_emits() {
     }
 }
 
-/// The same for an event the program emitted in a transaction: what a reader
-/// takes from the inner instructions is what the client reads.
-#[test]
-fn the_client_reads_an_event_from_a_transaction() {
+/// Each of the eight instructions the program has so far, once: a config
+/// made and changed, an entry added to each registry and removed again, and
+/// the authority handed on. It returns the transactions, and the config and
+/// the two entries as the program stored them.
+fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
     let mut test = Test::new();
+    let deployer = test.deployer.insecure_clone();
+    let heir = test.stranger();
+    let wallet = key(1);
+    let mint = token(&mut test, 6);
 
-    let sent = test.init_config(settings(0));
+    let mut sent = vec![test.init_config(settings(0))];
+    sent.push(test.send(
+        &[
+            update_config(
+                deployer.pubkey(),
+                ConfigUpdate {
+                    paused: Some(true),
+                    ..ConfigUpdate::default()
+                },
+            ),
+            creator_add(deployer.pubkey(), wallet, label("GM bot")),
+            allowlist_add(deployer.pubkey(), PrizeKind::Mint, mint),
+        ],
+        &[&deployer],
+    ));
+    let accounts = [
+        pda::config().0,
+        pda::creator_entry(&wallet).0,
+        pda::prize_entry(PrizeKind::Mint.into(), &mint).0,
+    ]
+    .map(|address| test.svm.get_account(&address).unwrap().data)
+    .to_vec();
+    sent.push(test.send(
+        &[
+            creator_remove(deployer.pubkey(), wallet),
+            allowlist_remove(deployer.pubkey(), PrizeKind::Mint, mint),
+            set_authority(deployer.pubkey(), heir.pubkey()),
+            accept_authority(heir.pubkey()),
+        ],
+        &[&deployer, &heir],
+    ));
+    (test, sent, accounts)
+}
 
-    let events = sent.events();
-    assert_eq!(events.len(), 1);
-    let data = [EVENT_TAG, &events[0].data].concat();
-    assert!(matches!(read_event(&data), Some(Ok(_))));
-    assert!(matches!(read_event(&data[..data.len() - 1]), Some(Err(_))));
+/// The same for the events the program emitted in transactions: what a
+/// reader takes from the inner instructions is what the client reads. Every
+/// instruction the program has so far is among them.
+#[test]
+fn the_client_reads_each_event_from_its_transaction() {
+    let (_, sent, _) = every_instruction_once();
+
+    let events: Vec<_> = sent.iter().flat_map(Sent::events).collect();
+    // One for each of the eight instructions, and no two of a kind.
+    assert_eq!(events.len(), 8);
+    let kinds: BTreeSet<&[u8]> = events.iter().map(|event| &event.data[..8]).collect();
+    assert_eq!(kinds.len(), 8);
+    for event in events {
+        let data = [EVENT_TAG, &event.data].concat();
+        assert!(matches!(read_event(&data), Some(Ok(_))));
+        assert!(matches!(read_event(&data[..data.len() - 1]), Some(Err(_))));
+    }
+}
+
+/// And for the accounts: the client reads `Config` and both kinds of entry
+/// as the program stores them.
+#[test]
+fn the_client_reads_the_accounts_the_program_stores() {
+    let (_, _, accounts) = every_instruction_once();
+
+    for data in accounts {
+        assert!(parsers::Account::parse(&data).is_ok());
+        // An account is read whole, or not at all.
+        assert!(parsers::Account::parse(&data[..data.len() - 1]).is_err());
+    }
+    // Another program's account is none of ours.
+    assert!(parsers::Account::parse(&[0xff; 64]).is_err());
 }
 
 #[test]

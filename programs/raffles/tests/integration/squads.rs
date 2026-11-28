@@ -253,10 +253,10 @@ impl Vault {
         }
     }
 
-    /// Creates a vault transaction for `instruction` and a proposal for it,
+    /// Creates a vault transaction for `instructions` and a proposal for it,
     /// with the first member's approval, and returns the proposal with the
     /// instruction that executes it.
-    fn propose(&self, test: &mut Test, instruction: Instruction) -> (Pubkey, Instruction) {
+    fn propose(&self, test: &mut Test, instructions: &[Instruction]) -> (Pubkey, Instruction) {
         let [first, second, _] = &self.members;
         let payer = test.payer.pubkey();
         // The multisig counts its transactions: the count follows its time
@@ -276,7 +276,7 @@ impl Vault {
             &index.to_le_bytes(),
             SEED_PROPOSAL,
         ]);
-        let (message, accounts) = compile(self.address, &[instruction]);
+        let (message, accounts) = compile(self.address, instructions);
 
         let create = self::instruction(
             VAULT_TRANSACTION_CREATE,
@@ -336,17 +336,24 @@ impl Vault {
         )
     }
 
-    /// The transaction in which the second member approves `instruction` and
-    /// executes it: with that the threshold is met.
-    fn approved(&self, test: &mut Test, instruction: Instruction) -> [Instruction; 2] {
-        let (proposal, execute) = self.propose(test, instruction);
+    /// The transaction in which the second member approves `instructions` and
+    /// executes them: with that the threshold is met.
+    fn approved(&self, test: &mut Test, instructions: &[Instruction]) -> [Instruction; 2] {
+        let (proposal, execute) = self.propose(test, instructions);
         [self.approve(&self.members[1], proposal), execute]
     }
 
     /// Runs `instruction` as the vault: a vault transaction that two members
     /// approve and one executes. Returns the execution.
     pub fn run(&self, test: &mut Test, instruction: Instruction) -> Sent {
-        let instructions = self.approved(test, instruction);
+        self.run_all(test, &[instruction])
+    }
+
+    /// `run` for one vault transaction of several instructions, as one
+    /// proposal bundles them (registries §4). Squads runs them in order, and
+    /// all of them or none.
+    pub fn run_all(&self, test: &mut Test, instructions: &[Instruction]) -> Sent {
+        let instructions = self.approved(test, instructions);
         test.send(&instructions, &[&self.members[1]])
     }
 
@@ -354,7 +361,7 @@ impl Vault {
     /// the number of its error. Squads has its own errors in the same range,
     /// so the failure has to start in the raffles program.
     pub fn run_err(&self, test: &mut Test, instruction: Instruction) -> u32 {
-        let instructions = self.approved(test, instruction);
+        let instructions = self.approved(test, &[instruction]);
         let failed = test
             .try_send(&instructions, &[&self.members[1]])
             .unwrap_err();
@@ -371,13 +378,13 @@ impl Vault {
     /// execute, with the number of Squads' error. The raffles program is
     /// never called.
     pub fn refused(&self, test: &mut Test, instruction: Instruction) -> u32 {
-        let instructions = self.approved(test, instruction);
+        let instructions = self.approved(test, &[instruction]);
         self.refusal(test, &instructions)
     }
 
     /// The same with one approval only, which is below the threshold.
     pub fn refused_below_the_threshold(&self, test: &mut Test, instruction: Instruction) -> u32 {
-        let (_, execute) = self.propose(test, instruction);
+        let (_, execute) = self.propose(test, &[instruction]);
         self.refusal(test, &[execute])
     }
 

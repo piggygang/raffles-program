@@ -1,4 +1,4 @@
-use {crate::error::RaffleError, anchor_lang::prelude::*};
+use {super::is_padded_text, crate::error::RaffleError, anchor_lang::prelude::*};
 
 byte_enum! {
     /// How a `MembershipRule` recognises a Piggy (holder-proof §4). Byte 2 is
@@ -61,7 +61,9 @@ impl MembershipRule {
                     self.update_authority != Pubkey::default(),
                     RaffleError::InvalidRuleUpdateAuthority
                 );
-                require!(self.has_padded_symbol(), RaffleError::InvalidRuleSymbol);
+                // Token Metadata's symbol is a string, so anything else could
+                // never match an NFT.
+                require!(is_padded_text(&self.symbol), RaffleError::InvalidRuleSymbol);
             }
             RuleKind::CoreCollection => {
                 require!(
@@ -75,19 +77,6 @@ impl MembershipRule {
             }
         }
         Ok(())
-    }
-
-    /// Whether `symbol` is 1 to `SYMBOL_LEN` bytes of UTF-8 without a zero
-    /// byte, then only zero bytes. Token Metadata's symbol is a string, so
-    /// anything else could never match an NFT.
-    fn has_padded_symbol(&self) -> bool {
-        let len = self
-            .symbol
-            .iter()
-            .position(|&byte| byte == 0)
-            .unwrap_or(Self::SYMBOL_LEN);
-        let (text, padding) = self.symbol.split_at(len);
-        len > 0 && padding.iter().all(|&byte| byte == 0) && core::str::from_utf8(text).is_ok()
     }
 }
 
