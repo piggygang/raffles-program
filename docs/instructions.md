@@ -161,6 +161,7 @@ Adds a wallet to the Creator Registry: it creates the wallet's `CreatorEntry` ([
 **It fails:**
 
 - with the system program's error 0, "already in use", when the wallet has an entry. Anchor creates the account before the signer is compared with `Config`, so every caller gets this error, a stranger included.
+- with the system program's error 1, "insufficient funds", when the signer can't pay the entry's rent. That too comes before the signer is compared with `Config`: a stranger without the rent gets this error, and not `Unauthorized`.
 - with `Unauthorized`, unless `authority` is `Config.authority`.
 - with `InvalidCreator`, when `wallet` is the zero address.
 - with `InvalidLabel`, unless `label` is 1 to 32 bytes of UTF-8 without a zero byte, then only zero bytes.
@@ -216,6 +217,7 @@ Adds an entry to the Prize Allowlist: it creates the `PrizeEntry` for a kind and
 **It fails:**
 
 - with the system program's error 0, "already in use", when the entry exists. Anchor creates the account before the signer is compared with `Config`, so every caller gets this error, a stranger included.
+- with the system program's error 1, "insufficient funds", when the signer can't pay the entry's rent: before the signer is compared with `Config`, as for a `CreatorEntry`.
 - with `Unauthorized`, unless `authority` is `Config.authority`.
 - with Anchor's `ConstraintAddress`, unless `prize` is the account at `address`.
 - with `InvalidPrizeKind`, unless `kind` is 0, 1 or 2. 3 is kept for a single Core asset, which isn't built.
@@ -445,7 +447,8 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - An `update_config` proposal names only what the admin changed.
   - It shows the current settings from the `Config` account, the registries from their entry accounts, and the change log from the events.
   - The rules of sections 3 and 4 are worth checking before a proposal is raised: a vault transaction that fails stays approved and unexecuted. For an add that means the entry doesn't exist yet, the label is one `creator_add` takes, and the account at the address fits its kind.
-  - A label is padded with zero bytes to 32, and shown without them.
+  - A label is padded with zero bytes to 32, and shown without them. The TypeScript client cuts a longer one to 32 bytes without an error, so the page checks the length itself.
+  - A wallet that isn't the authority gets `Unauthorized` from an add only if it could pay the entry's rent. Otherwise the system program's error 1 comes first.
 - **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5).
 - **The clients.** The TypeScript generator keeps an instruction's arguments as the IDL has them: `settings` and `update`, not their fields ([releases](releases.md)). The TypeScript builders derive an entry's address from the instruction's arguments, and the Rust client has it in `pda`.
 

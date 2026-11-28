@@ -10,7 +10,7 @@ use {
     crate::{
         harness::{
             accept_authority, allowlist_add, allowlist_remove, creator_add, creator_remove,
-            decode_event, label, set_authority, settings, Test,
+            custom_error, decode_event, failed_program, label, set_authority, settings, Test,
         },
         metaplex::{collection_nft, core_asset, core_collection, token},
     },
@@ -230,6 +230,29 @@ fn only_the_authority_adds_a_creator() {
     // stranger's cost. Nothing of that stays.
     assert!(is_closed(&test, &pda::creator_entry(&stranger.pubkey()).0));
     assert_eq!(test.lamports(&stranger.pubkey()), before);
+}
+
+/// A stranger that can't pay an entry's rent doesn't get as far as
+/// `Unauthorized`: Anchor creates the entry first, and the system program
+/// finds too little to debit.
+#[test]
+fn a_stranger_without_the_rent_fails_at_the_create() {
+    let (mut test, _) = initialized();
+    let stranger = Keypair::new();
+    let mint = token(&mut test, 6);
+
+    for instruction in [
+        creator_add(stranger.pubkey(), stranger.pubkey(), label("Me")),
+        allowlist_add(stranger.pubkey(), PrizeKind::Mint, mint),
+    ] {
+        let failed = test.try_send(&[instruction], &[&stranger]).unwrap_err();
+
+        // The system program's: insufficient funds.
+        assert_eq!(custom_error(&failed), 1);
+        assert_eq!(failed_program(&failed), system_program::ID);
+    }
+    assert!(is_closed(&test, &pda::creator_entry(&stranger.pubkey()).0));
+    assert!(test.prize_entry(PrizeKind::Mint, &mint).is_none());
 }
 
 /// Naming the authority isn't enough: it has to sign. When the entry's
