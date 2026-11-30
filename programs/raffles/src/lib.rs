@@ -85,11 +85,13 @@ pub mod raffles {
     /// Prize Allowlist has to admit. The creator is the authority, or a
     /// wallet of the Creator Registry. `nonce` is the creator's own number
     /// for the raffle: with the creator it makes the raffle's address, so a
-    /// creator uses each one once at a time. `terms` are what the raffle's
-    /// rules document states: when it ends, its entry cap, the Full Gang
-    /// bonus and its title, with the document's hash and URI and the
-    /// organizer's description. The raffle keeps the config's membership
-    /// rules, bonus and duration bounds as they are at that moment.
+    /// creator uses each one once at a time. `terms` are the creator's, as
+    /// its rules document states them: when the raffle ends, its entry cap,
+    /// the Full Gang bonus and its title, with the document's hash and URI
+    /// and the organizer's description. They are checked against the config,
+    /// and not against the document, which the program can't read. The
+    /// raffle keeps the config's membership rules, bonus and duration bounds
+    /// as they are at that moment.
     pub fn create_raffle(
         ctx: Context<CreateRaffle>,
         nonce: u64,

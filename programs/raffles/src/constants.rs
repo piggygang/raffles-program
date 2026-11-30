@@ -111,7 +111,7 @@ pub const MAX_DESCRIPTION_LEN: u8 = 100;
 
 /// Randomness requests the draw fee pays for: the first, and the re-requests
 /// after it. A re-request is made while the request before it is still
-/// pending, so the fee covers this many at once.
+/// pending, so the fee covers this many at once, at the rent of the create.
 #[constant]
 pub const DRAW_FEE_REQUESTS: u8 = 3;
 

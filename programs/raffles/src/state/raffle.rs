@@ -192,12 +192,17 @@ pub struct Raffle {
 /// What a creator decides about its raffle beyond the prize, as
 /// `create_raffle` takes it.
 ///
-/// The end time, the cap, the bonus and the title are the ones the raffle's
-/// rules document states, and the hash and the URI are that document's own
-/// (rules §4). The program can't read the document. It holds the terms to
-/// `Config` instead: a create that states a cap, a bonus or an end which
-/// `Config` no longer allows fails, and no raffle contradicts its own rules
-/// (rules §7, spec E-I7).
+/// A creator states here what its rules document states: the end time, the
+/// cap, the bonus and the title, with the document's own hash and URI (rules
+/// §4). The program checks the terms against `Config`, and against nothing
+/// else: a create that states a cap, a bonus or an end which `Config` doesn't
+/// allow fails. So a change of `Config` between the document and the create
+/// makes no raffle (rules §7).
+///
+/// The program can't read the document. Terms that `Config` allows pass,
+/// whatever the document behind the hash says: that the two agree is the
+/// rules generator's to get right, and the rules page's to check (rules §3,
+/// §4, spec E-I7).
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RaffleTerms {
     /// Cluster time at which entries close and the draw opens. Counted from
@@ -324,9 +329,14 @@ impl Raffle {
     /// of them.
     ///
     /// The rent comes from the sysvar and not from a constant: its rate has
-    /// changed before. What the draw leaves in the vault, the rent that a
-    /// fulfilled request returns included, goes back to the creator with
-    /// `close_raffle`.
+    /// changed before. It is the rent of this moment, and the fee is counted
+    /// once. A request is paid at the rent and at the provider's fee of its
+    /// own moment, so the fee is a budget and no guarantee: once either has
+    /// risen, the vault pays for fewer requests than this
+    /// (docs/instructions.md, section 9).
+    ///
+    /// What the draw leaves in the vault, the rent that a fulfilled request
+    /// returns included, goes back to the creator with `close_raffle`.
     pub fn draw_fee(rent: &Rent) -> u64 {
         let request = VRF_REQUEST_FEE_LAMPORTS
             .saturating_add(rent.minimum_balance(usize::from(VRF_REQUEST_SPACE)));
@@ -924,9 +934,9 @@ mod tests {
         }
     }
 
-    /// A creator doesn't choose the bonus. The terms state it so that a
-    /// create whose rules document gives another one than the config's fails
-    /// (rules §7).
+    /// A creator doesn't choose the bonus. The terms state it, as the rules
+    /// document does, so that a create fails when the config has another one
+    /// by then (rules §7).
     #[test]
     fn the_bonus_is_the_configs() {
         for config_bonus in [0, 3, 200] {
@@ -1147,6 +1157,36 @@ mod tests {
         );
         // Without rent, the provider's fees are what is left.
         assert_eq!(Raffle::draw_fee(&Rent::free()), 1_500_000);
+    }
+
+    /// The fee is counted once, at the rent of the create, and a request is
+    /// paid at the rent of its own moment. A fee that was three requests'
+    /// worth to the lamport is fewer once the rate has risen: two at the rate
+    /// that clusters had before it dropped (docs/instructions.md, section
+    /// 3).
+    #[test]
+    fn the_draw_fee_of_one_rent_pays_for_fewer_requests_at_a_higher_one() {
+        let fee = Raffle::draw_fee(&Rent::with_lamports_per_byte(5_080));
+        // How many requests the vault pays for at `rate` while all of them
+        // are pending, and stays an account.
+        let pending_at = |rate: u64| {
+            let rent = Rent::with_lamports_per_byte(rate);
+            let request =
+                VRF_REQUEST_FEE_LAMPORTS + rent.minimum_balance(usize::from(VRF_REQUEST_SPACE));
+            (fee - rent.minimum_balance(0)) / request
+        };
+
+        // Nothing to spare at the create's own rate.
+        assert_eq!((pending_at(5_080), pending_at(5_081)), (3, 2));
+        assert_eq!(pending_at(6_960), 2);
+        assert_eq!((pending_at(7_712), pending_at(7_713)), (2, 1));
+        assert_eq!((pending_at(14_941), pending_at(14_942)), (1, 0));
+
+        // What three would take at the old rate, as the document gives it.
+        let short = Raffle::draw_fee(&Rent::with_lamports_per_byte(6_960)) - fee;
+        assert_eq!(short, 5_186_920);
+        let sentence = format!("three would need {} lamports more", grouped(short));
+        assert!(INSTRUCTIONS.says(&sentence), "{sentence}");
     }
 
     #[test]

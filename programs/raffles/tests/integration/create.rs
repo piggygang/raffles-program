@@ -2107,8 +2107,8 @@ fn a_raffle_applies_the_cap_its_creator_sets_under_the_configs() {
 
 /// A creator doesn't choose the Full Gang bonus: a raffle takes the
 /// config's. The create states the one its rules document gives, and fails
-/// when the config has another, so that no raffle contradicts its published
-/// rules (rules §7).
+/// when the config has another: a config that changed between the document
+/// and the create makes no raffle (rules §7).
 #[test]
 fn a_create_states_the_configs_full_gang_bonus() {
     let (mut test, deployer) = initialized();

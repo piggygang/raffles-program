@@ -327,13 +327,13 @@ The seven seed prefixes of section 2 are constants too, `CONFIG_SEED` to `RECEIP
 | `MAX_RULES_URI_LEN` | 96 | Bytes |
 | `MAX_TITLE_LEN` | 64 | Bytes |
 | `MAX_DESCRIPTION_LEN` | 100 | Bytes of the description `create_raffle` takes. No account keeps it. |
-| `DRAW_FEE_REQUESTS` | 3 | Randomness requests the draw fee pays for, all pending at once |
+| `DRAW_FEE_REQUESTS` | 3 | Randomness requests the draw fee pays for, all pending at once, at the rent of the create |
 | `VRF_REQUEST_FEE_LAMPORTS` | 500,000 | What the draw fee holds for the provider's fee, per request: ORAO's on mainnet (PIG-114 §2.3) |
 | `VRF_REQUEST_SPACE` | 749 | Bytes of the provider's request account while it is pending: the rent the vault pays per request |
 
 The three timers are constants, not `Config` values, so none can change under a raffle that is already running (spec §15, "claim expiry").
 
-The last three make the draw fee, with the Rent sysvar: `DRAW_FEE_REQUESTS × (VRF_REQUEST_FEE_LAMPORTS + rent of VRF_REQUEST_SPACE bytes) + rent of an account without data`. That is `Raffle::draw_fee`, which `create_raffle` moves into the vault (section 3). They are constants for the reason the timers are: what a creator pays doesn't change with a setting. The provider's own fee is its to set, so the draw fee is a budget, and not a quote.
+The last three make the draw fee, with the Rent sysvar: `DRAW_FEE_REQUESTS × (VRF_REQUEST_FEE_LAMPORTS + rent of VRF_REQUEST_SPACE bytes) + rent of an account without data`. That is `Raffle::draw_fee`, which `create_raffle` moves into the vault (section 3). They are constants for the reason the timers are: what a creator pays doesn't change with a setting. The fee is counted once, at the rent of the create. The provider's own fee is its to set, and a later request pays the rent of its own moment, so the draw fee is a budget, and not a quote ([instructions](instructions.md), section 3).
 
 `PROGRAM_DATA` is a constant too: the address of the program's ProgramData account, which `init_config` reads the upgrade authority from. It isn't among the IDL's constants: the IDL gives it as that account's address ([instructions](instructions.md), section 3).
 
@@ -423,7 +423,7 @@ Choices the designs left to this issue, and places where a later finding replace
 | Cancel reason | "Reason recorded" (spec E-A1) | A `CancelReason` byte | Section 5 |
 | Rent payer | "Each account records its payer" (spec §9, R4) | `wallet`, which is also the claimer | In v1 the wallet that claims is the one that pays (spec D12 defers delegates). A second key would cost each entrant 32 more bytes of rent per account. |
 | Entry cap | A `Config` value (spec D1) | A `Config` value, 10 at most | Positions are sized for 11 ranges (PIG-133 §6). A higher cap needs a program upgrade. |
-| A raffle's cap | An optional override of the config's (spec D6) | `entry_cap`, which every create sets: 1 to `Config`'s | The rules document states the cap, and the raffle has to hold the same ([instructions](instructions.md), section 8) |
+| A raffle's cap | An optional override of the config's (spec D6) | `entry_cap`, which every create sets: 1 to `Config`'s | The rules document states the cap, so the create states it too, and fails when `Config` no longer allows it ([instructions](instructions.md), section 8) |
 | Admin | "Admin authority" (the issue) | `authority` and `pending_authority` | The two-step transfer (registries §4) |
 | Enums | "State enum" (the issue) | `u8` fields with enums beside them | Registries §3: the byte values stay explicit and stable |
 | `bump` | First in the registry entries (registries §3) | First in every account | One convention |
@@ -455,7 +455,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - A claim that adds entries appends one range, starting at `total_entries`.
   - The wallet that signs pays the rent of every account the claim creates. The model has no separate payer (section 8).
 - **The draw (PIG-83, PIG-146, PIG-152).**
-  - A request is paid from the vault, which the program signs for with the vault's seeds and `vault_bump`. The draw fee is sized for `DRAW_FEE_REQUESTS` of them pending at once (section 6).
+  - A request is paid from the vault, which the program signs for with the vault's seeds and `vault_bump`. The draw fee is sized for `DRAW_FEE_REQUESTS` of them pending at once, at the rent of the create (section 6). A request that the vault can't pay fails whole ([instructions](instructions.md), section 9).
   - Only the first request writes `draw_requested_at`.
   - A pause blocks `request_draw` whole, the re-request included (spec §10).
   - The position passed as the winner's belongs to this raffle and holds `winner_index`.

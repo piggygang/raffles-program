@@ -271,11 +271,13 @@
         "Prize Allowlist has to admit. The creator is the authority, or a",
         "wallet of the Creator Registry. `nonce` is the creator's own number",
         "for the raffle: with the creator it makes the raffle's address, so a",
-        "creator uses each one once at a time. `terms` are what the raffle's",
-        "rules document states: when it ends, its entry cap, the Full Gang",
-        "bonus and its title, with the document's hash and URI and the",
-        "organizer's description. The raffle keeps the config's membership",
-        "rules, bonus and duration bounds as they are at that moment."
+        "creator uses each one once at a time. `terms` are the creator's, as",
+        "its rules document states them: when the raffle ends, its entry cap,",
+        "the Full Gang bonus and its title, with the document's hash and URI",
+        "and the organizer's description. They are checked against the config,",
+        "and not against the document, which the program can't read. The",
+        "raffle keeps the config's membership rules, bonus and duration bounds",
+        "as they are at that moment."
       ],
       "discriminator": [
         226,
@@ -2863,12 +2865,17 @@
         "What a creator decides about its raffle beyond the prize, as",
         "`create_raffle` takes it.",
         "",
-        "The end time, the cap, the bonus and the title are the ones the raffle's",
-        "rules document states, and the hash and the URI are that document's own",
-        "(rules §4). The program can't read the document. It holds the terms to",
-        "`Config` instead: a create that states a cap, a bonus or an end which",
-        "`Config` no longer allows fails, and no raffle contradicts its own rules",
-        "(rules §7, spec E-I7)."
+        "A creator states here what its rules document states: the end time, the",
+        "cap, the bonus and the title, with the document's own hash and URI (rules",
+        "§4). The program checks the terms against `Config`, and against nothing",
+        "else: a create that states a cap, a bonus or an end which `Config` doesn't",
+        "allow fails. So a change of `Config` between the document and the create",
+        "makes no raffle (rules §7).",
+        "",
+        "The program can't read the document. Terms that `Config` allows pass,",
+        "whatever the document behind the hash says: that the two agree is the",
+        "rules generator's to get right, and the rules page's to check (rules §3,",
+        "§4, spec E-I7)."
       ],
       "type": {
         "kind": "struct",
@@ -3037,7 +3044,7 @@
       "docs": [
         "Randomness requests the draw fee pays for: the first, and the re-requests",
         "after it. A re-request is made while the request before it is still",
-        "pending, so the fee covers this many at once."
+        "pending, so the fee covers this many at once, at the rent of the create."
       ],
       "type": "u8",
       "value": "3"
