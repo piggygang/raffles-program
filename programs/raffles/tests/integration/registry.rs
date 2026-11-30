@@ -2,8 +2,8 @@
 //! (docs/instructions.md): who may run each, what an entry holds, where its
 //! rent goes, what the instructions refuse, and the event each emits.
 //!
-//! `create_raffle` is what reads the entries, and its tests land with it
-//! (PIG-85). These hold what it will rely on: an entry exists at its seeds
+//! `create_raffle` is what reads the entries, and its tests are in
+//! `create.rs`. These hold what it relies on: an entry exists at its seeds
 //! from the add to the remove, and at no other time.
 
 use {

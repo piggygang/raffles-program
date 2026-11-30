@@ -9,6 +9,7 @@
 
 mod authority;
 mod config;
+mod create;
 mod harness;
 mod interface;
 mod metaplex;

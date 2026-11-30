@@ -1,7 +1,7 @@
 use {
-    crate::constants::PRIZE_SEED,
+    crate::{constants::PRIZE_SEED, error::RaffleError},
     anchor_lang::{prelude::*, solana_program::program_pack::Pack},
-    anchor_spl::token::spl_token,
+    anchor_spl::{metadata::mpl_token_metadata::types::Collection, token::spl_token},
     mpl_core::types::Key,
 };
 
@@ -96,15 +96,76 @@ impl PrizeEntry {
             _reserved: [0; 32],
         }
     }
+
+    /// Whether the entry admits a token as a prize, which `create_raffle`
+    /// requires of the entry it is given (registries §5). The token is
+    /// `mint`, with the `decimals` and the `supply` the Token program has for
+    /// it. `collection` is what the mint's Token Metadata names as its
+    /// collection, with that collection's verification, and `None` when it
+    /// names none. Only a `Collection` entry reads it.
+    ///
+    /// - `Mint`: that mint, and no other. Whether it is an NFT or a fungible
+    ///   token is the authority's call when it lists the mint.
+    /// - `Collection`: an NFT of that collection. Its metadata names the
+    ///   collection with the verified flag set, and the mint is an NFT's:
+    ///   one token, no decimals.
+    /// - `CoreCollection`: no token. It admits Core assets, which have no
+    ///   mint (PIG-142).
+    ///
+    /// A key that anyone can write into their own metadata is no membership,
+    /// so an unverified collection has its own error: it tells a look-alike
+    /// from a prize of another collection.
+    ///
+    /// The flag is Token Metadata's word, and the whole of what is asked.
+    /// It sets the flag when the collection's authority verifies an NFT, and
+    /// copies it onto each edition printed from one. So a print of a verified
+    /// NFT is admitted like the NFT itself.
+    pub fn admits_token(
+        &self,
+        mint: &Pubkey,
+        decimals: u8,
+        supply: u64,
+        collection: Option<&Collection>,
+    ) -> Result<()> {
+        match self.kind()? {
+            PrizeKind::Mint => {
+                require_keys_eq!(self.address, *mint, RaffleError::PrizeNotAllowlisted);
+            }
+            PrizeKind::Collection => {
+                let collection = collection.ok_or(RaffleError::PrizeNotAllowlisted)?;
+                require_keys_eq!(
+                    self.address,
+                    collection.key,
+                    RaffleError::PrizeNotAllowlisted
+                );
+                require!(collection.verified, RaffleError::PrizeCollectionUnverified);
+                require!(decimals == 0 && supply == 1, RaffleError::PrizeNotNft);
+            }
+            PrizeKind::CoreCollection => return err!(RaffleError::PrizeNotAllowlisted),
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use {
         super::*,
-        crate::state::testing::{assert_enum, assert_layout, field, key},
+        crate::state::testing::{assert_enum, assert_error, assert_layout, field, key},
         anchor_lang::solana_program::{program_option::COption, system_program},
     };
+
+    const NOW: i64 = 1_794_000_000;
+
+    /// The entry of `kind` for the address `key(1)`.
+    fn entry(kind: PrizeKind) -> PrizeEntry {
+        PrizeEntry::new(252, kind, key(1), NOW)
+    }
+
+    /// What a mint's metadata names as its collection.
+    fn collection(key: Pubkey, verified: bool) -> Collection {
+        Collection { verified, key }
+    }
 
     /// A mint's account data, as the Token program packs it.
     fn mint(decimals: u8, is_initialized: bool) -> Vec<u8> {
@@ -299,6 +360,132 @@ mod tests {
                 "{owner} {data:?}"
             );
         }
+    }
+
+    /// A `Mint` entry is for one mint: a 1/1, or a token of any decimals and
+    /// supply, in any amount. What its metadata says doesn't matter.
+    #[test]
+    fn a_mint_entry_admits_its_mint_and_no_other() {
+        let entry = entry(PrizeKind::Mint);
+
+        for (decimals, supply) in [(0, 1), (0, 5_000), (6, 1_000_000_000), (9, u64::MAX)] {
+            for collection in [None, Some(collection(key(2), true))] {
+                entry
+                    .admits_token(&key(1), decimals, supply, collection.as_ref())
+                    .unwrap();
+            }
+        }
+        // Another mint, even one whose verified collection is the entry's
+        // address: a `Mint` entry isn't a collection's.
+        for collection in [None, Some(collection(key(1), true))] {
+            assert_error(
+                entry.admits_token(&key(3), 0, 1, collection.as_ref()),
+                RaffleError::PrizeNotAllowlisted,
+            );
+        }
+    }
+
+    #[test]
+    fn a_collection_entry_admits_a_verified_nft_of_its_collection() {
+        let entry = entry(PrizeKind::Collection);
+
+        // Any mint, as long as its metadata names the collection, verified.
+        for mint in [key(2), key(3)] {
+            entry
+                .admits_token(&mint, 0, 1, Some(&collection(key(1), true)))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_collection_entry_refuses_what_is_not_of_its_collection() {
+        let entry = entry(PrizeKind::Collection);
+
+        // No collection, and another one's NFT, verified or not.
+        for collection in [
+            None,
+            Some(collection(key(4), true)),
+            Some(collection(key(4), false)),
+        ] {
+            assert_error(
+                entry.admits_token(&key(2), 0, 1, collection.as_ref()),
+                RaffleError::PrizeNotAllowlisted,
+            );
+        }
+        // The collection's own NFT is named by the entry, and is in no
+        // collection itself: the entry admits the members, not the mint.
+        assert_error(
+            entry.admits_token(&key(1), 0, 1, None),
+            RaffleError::PrizeNotAllowlisted,
+        );
+    }
+
+    /// Anyone can write a collection's key into the metadata of a mint of
+    /// their own. Token Metadata sets the flag, and not on a holder's word.
+    #[test]
+    fn a_collection_entry_refuses_a_look_alike_that_the_collection_has_not_verified() {
+        let entry = entry(PrizeKind::Collection);
+
+        assert_error(
+            entry.admits_token(&key(2), 0, 1, Some(&collection(key(1), false))),
+            RaffleError::PrizeCollectionUnverified,
+        );
+    }
+
+    /// A collection can verify a fungible asset too. An NFT's mint has one
+    /// token and no decimals.
+    #[test]
+    fn a_collection_entry_admits_only_an_nft() {
+        let entry = entry(PrizeKind::Collection);
+        let verified = collection(key(1), true);
+
+        for (decimals, supply) in [(0, 0), (0, 2), (0, 5_000), (6, 1), (9, 1_000_000_000)] {
+            assert_error(
+                entry.admits_token(&key(2), decimals, supply, Some(&verified)),
+                RaffleError::PrizeNotNft,
+            );
+        }
+        // The membership comes first: what isn't of the collection is
+        // refused as that, whatever its mint is.
+        assert_error(
+            entry.admits_token(&key(2), 6, 5_000, None),
+            RaffleError::PrizeNotAllowlisted,
+        );
+        assert_error(
+            entry.admits_token(&key(2), 6, 5_000, Some(&collection(key(1), false))),
+            RaffleError::PrizeCollectionUnverified,
+        );
+    }
+
+    /// A Core collection's assets have no mint, so its entry admits no
+    /// token: not even one that names it in every way a token can.
+    #[test]
+    fn a_core_collection_entry_admits_no_token() {
+        let entry = entry(PrizeKind::CoreCollection);
+
+        for collection in [None, Some(collection(key(1), true))] {
+            for mint in [key(1), key(2)] {
+                assert_error(
+                    entry.admits_token(&mint, 0, 1, collection.as_ref()),
+                    RaffleError::PrizeNotAllowlisted,
+                );
+            }
+        }
+    }
+
+    /// An entry holds a kind the program knows: `allowlist_add` writes no
+    /// other. One that didn't would admit nothing.
+    #[test]
+    fn an_entry_of_an_unknown_kind_admits_nothing() {
+        let entry = PrizeEntry {
+            kind: 3,
+            ..entry(PrizeKind::Mint)
+        };
+
+        assert_error(
+            entry.admits_token(&key(1), 0, 1, Some(&collection(key(1), true))),
+            RaffleError::InvalidPrizeKind,
+        );
     }
 
     /// mpl-core writes an account's key as its first byte: Borsh's index of

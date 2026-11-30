@@ -1,6 +1,8 @@
 //! The program's addresses: section 2 of docs/account-model.md, the event
-//! authority of docs/events.md, and the ProgramData account `init_config`
-//! reads. Each returns the address with its bump.
+//! authority of docs/events.md, and the two accounts of other programs that
+//! an instruction reads: the ProgramData account for `init_config`, and a
+//! prize's Token Metadata account for `create_raffle`. Each returns the
+//! address with its bump.
 //!
 //! The seed prefixes are the IDL's constants. The program's tests check every
 //! function here against the program's own.
@@ -17,6 +19,9 @@ const ASSOCIATED_TOKEN_PROGRAM: Pubkey =
 /// The loader every upgradeable program is deployed under.
 const UPGRADEABLE_LOADER: Pubkey =
     Pubkey::from_str_const("BPFLoaderUpgradeab1e11111111111111111111111");
+/// Metaplex Token Metadata, which keeps a mint's metadata account.
+const TOKEN_METADATA_PROGRAM: Pubkey =
+    Pubkey::from_str_const("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
 
 /// `Config`, the singleton.
 pub fn config() -> (Pubkey, u8) {
@@ -74,6 +79,16 @@ pub fn token_escrow(raffle: &Pubkey, prize_mint: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[raffle.as_ref(), TOKEN_PROGRAM.as_ref(), prize_mint.as_ref()],
         &ASSOCIATED_TOKEN_PROGRAM,
+    )
+}
+
+/// Token Metadata's account for `mint`: `create_raffle` takes it as
+/// `prize_metadata` when a `Collection` entry admits the prize, to read what
+/// collection the prize is of (docs/instructions.md).
+pub fn token_metadata(mint: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[b"metadata", TOKEN_METADATA_PROGRAM.as_ref(), mint.as_ref()],
+        &TOKEN_METADATA_PROGRAM,
     )
 }
 

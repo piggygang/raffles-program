@@ -3,12 +3,17 @@ use {
         prelude::{Clock, ProgramData, Pubkey},
         solana_program::{
             instruction::{error::InstructionError, Instruction},
+            program_pack::Pack,
             system_program,
         },
         AccountDeserialize, AccountSerialize, AnchorDeserialize, Discriminator, Event,
         InstructionData, ToAccountMetas,
     },
-    anchor_spl::metadata::mpl_token_metadata,
+    anchor_spl::{
+        associated_token::{self, get_associated_token_address},
+        metadata::mpl_token_metadata,
+        token::spl_token,
+    },
     litesvm::{
         types::{FailedTransactionMetadata, TransactionMetadata},
         LiteSVM,
@@ -17,7 +22,7 @@ use {
         constants::PROGRAM_DATA,
         state::{
             Config, ConfigSettings, ConfigUpdate, CreatorEntry, MembershipRule, PrizeEntry,
-            PrizeKind, RuleKind,
+            PrizeKind, Raffle, RuleKind,
         },
     },
     raffles_client::{pda, EVENT_TAG},
@@ -33,6 +38,10 @@ const RAFFLES_SO: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/../deploy/raffle
 pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
 pub const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
+
+/// The most bytes a cluster takes as one transaction: what fits a packet.
+/// `Test::try_send` holds every transaction of the tests to it.
+pub const MAX_TRANSACTION_BYTES: usize = 1232;
 
 /// The upgradeable loader's ProgramData account starts with this many bytes:
 /// the variant, the slot of the last deploy and the upgrade authority. The
@@ -123,9 +132,23 @@ impl Test {
             &self.svm.latest_blockhash(),
         );
         let account_keys = message.account_keys.clone();
+        // The payer signs once, also where a caller names it among `signers`:
+        // a helper that takes whoever has to sign may be given the payer.
+        let payer = self.payer.pubkey();
         let signers: Vec<&Keypair> = std::iter::once(&self.payer)
-            .chain(signers.iter().copied())
+            .chain(
+                signers
+                    .iter()
+                    .copied()
+                    .filter(|signer| signer.pubkey() != payer),
+            )
             .collect();
+        // LiteSVM takes a transaction of any size, and a cluster doesn't.
+        let bytes = wire_size(&message);
+        assert!(
+            bytes <= MAX_TRANSACTION_BYTES,
+            "a transaction of {bytes} bytes: a cluster takes {MAX_TRANSACTION_BYTES}"
+        );
         let transaction =
             VersionedTransaction::try_new(VersionedMessage::Legacy(message), &signers).unwrap();
         match self.svm.send_transaction(transaction) {
@@ -170,6 +193,25 @@ impl Test {
     /// it has none.
     pub fn prize_entry(&self, kind: PrizeKind, address: &Pubkey) -> Option<PrizeEntry> {
         self.account(&pda::prize_entry(kind.into(), address).0)
+    }
+
+    /// The raffle at `address`, or `None` when there is none.
+    pub fn raffle(&self, address: &Pubkey) -> Option<Raffle> {
+        self.account(address)
+    }
+
+    /// The token account at `address` as the Token program holds it, or
+    /// `None` when it holds none there.
+    pub fn token_account(&self, address: &Pubkey) -> Option<spl_token::state::Account> {
+        let account = self.svm.get_account(address)?;
+        (account.owner == spl_token::ID)
+            .then(|| spl_token::state::Account::unpack(&account.data).unwrap())
+    }
+
+    /// The tokens in the token account at `address`: none without one.
+    pub fn tokens(&self, address: &Pubkey) -> u64 {
+        self.token_account(address)
+            .map_or(0, |account| account.amount)
     }
 
     pub fn lamports(&self, address: &Pubkey) -> u64 {
@@ -217,6 +259,30 @@ impl Test {
         let deployer = self.deployer.insecure_clone();
         self.send(&[init_config(deployer.pubkey(), settings)], &[&deployer])
     }
+}
+
+/// The bytes of the transaction that carries `message`, as it goes over the
+/// wire: a signature for each signer, then the message. Lengths are one byte
+/// up to 127, and two from there on.
+pub fn wire_size(message: &Message) -> usize {
+    let length = |count: usize| if count < 0x80 { 1 } else { 2 };
+    let signatures = usize::from(message.header.num_required_signatures);
+    let keys = message.account_keys.len();
+    let instructions: usize = message
+        .instructions
+        .iter()
+        .map(|instruction| {
+            let (accounts, data) = (instruction.accounts.len(), instruction.data.len());
+            // The program's index, then the accounts and the data.
+            1 + length(accounts) + accounts + length(data) + data
+        })
+        .sum();
+    // The signatures, the header, the keys, the blockhash, the instructions.
+    (length(signatures) + 64 * signatures)
+        + 3
+        + (length(keys) + 32 * keys)
+        + 32
+        + (length(message.instructions.len()) + instructions)
 }
 
 /// A transaction that went through.
@@ -299,6 +365,17 @@ pub fn custom_error(failed: &FailedTransactionMetadata) -> u32 {
             failed.meta.pretty_logs()
         ),
     }
+}
+
+/// The account that a failed transaction's error names, by its name in the
+/// instruction's accounts. `None` when the error names no account, or comes
+/// from another program. An error's number alone doesn't say which account
+/// it is about.
+pub fn failed_account(failed: &FailedTransactionMetadata) -> Option<String> {
+    failed.meta.logs.iter().find_map(|line| {
+        let (_, rest) = line.split_once("AnchorError caused by account: ")?;
+        Some(rest.split_once(". Error Code:")?.0.to_owned())
+    })
 }
 
 /// The program a failed transaction failed in. An error passes up through
@@ -490,5 +567,57 @@ pub fn allowlist_remove(authority: Pubkey, kind: impl Into<u8>, address: Pubkey)
             program: raffles::ID,
         }
         .to_account_metas(None),
+    )
+}
+
+/// The accounts of a `create_raffle` by `creator` with `nonce`, as a client
+/// that follows the IDL places them. The prize is `prize_mint`, out of the
+/// creator's associated token account, and the entry for `kind` and `address`
+/// admits it.
+///
+/// The two optional accounts are both there: the creator's entry, which the
+/// authority leaves out, and the prize's metadata, which only a `Collection`
+/// entry reads. A test changes what it is about.
+pub fn create_raffle_accounts(
+    creator: Pubkey,
+    nonce: u64,
+    prize_mint: Pubkey,
+    kind: PrizeKind,
+    address: Pubkey,
+) -> raffles::accounts::CreateRaffle {
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    raffles::accounts::CreateRaffle {
+        creator,
+        config: pda::config().0,
+        creator_entry: Some(pda::creator_entry(&creator).0),
+        prize_entry: pda::prize_entry(kind.into(), &address).0,
+        raffle,
+        prize_mint,
+        prize_metadata: Some(pda::token_metadata(&prize_mint).0),
+        creator_token: get_associated_token_address(&creator, &prize_mint),
+        escrow: pda::token_escrow(&raffle, &prize_mint).0,
+        token_program: spl_token::ID,
+        associated_token_program: associated_token::ID,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `nonce` is a seed of `accounts.raffle`, so it is the one the accounts were
+/// derived with.
+pub fn create_raffle(
+    accounts: &raffles::accounts::CreateRaffle,
+    nonce: u64,
+    prize_amount: u64,
+) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::CreateRaffle {
+            nonce,
+            prize_amount,
+        }
+        .data(),
+        accounts.to_account_metas(None),
     )
 }

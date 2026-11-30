@@ -5,7 +5,7 @@
 | Issue | PIG-86 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/state`, `constants.rs` and `error.rs` |
-| Status | The accounts, their constants and the state machine's edges. Three accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. Every other instruction named below lands with its own issue. |
+| Status | The accounts, their constants and the state machine's edges. Four accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, and writes the raffle's identity, its state and its prize: the end time, the draw fee, the copy of `Config` and the rules stay zero until PIG-141. Every other instruction named below lands with its own issue. |
 | Built on | Spec 1.6 §7, holder-proof §5, registries §3, prize escrow §4 and §6, rules §3 and §5, and the PIG-114 and PIG-133 spikes |
 | Rent | 5,080 lamports per byte, plus 128 bytes of overhead per account: devnet and mainnet on 2026-11-15 |
 
@@ -165,6 +165,8 @@ An asset, or a collection of them, that may be a prize (registries §3). The acc
 
 One raffle. The creator pays its rent and `close_raffle` returns it. The Raffle PDA is the escrow's authority: the program signs with the Raffle's seeds to move the prize, and with the vault's own seeds to pay for the draw.
 
+`create_raffle` doesn't take the end time, the draw fee, the rules or the copy of `Config` yet (PIG-141). Until it does, a raffle holds zero for `end_ts`, `vault_bump`, `draw_fee_lamports`, `membership_rules`, `entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` and `rules_hash`, and an empty `rules_uri` and `title`. What the notes below say of those fields holds from then on.
+
 | Offset | Field | Type | Bytes | Notes |
 | ---: | --- | --- | ---: | --- |
 | 0 | discriminator | `[u8; 8]` | 8 | `8f853fad8a0a8ec8` |
@@ -197,8 +199,8 @@ One raffle. The creator pays its rent and `close_raffle` returns it. The Raffle 
 | 513 | `min_duration` | `u32` | 4 | `Config`'s at create: the bound the raffle was checked against |
 | 517 | `max_duration` | `u32` | 4 | `Config`'s at create |
 | 521 | `_reserved` | `[u8; 32]` | 32 | |
-| 553 | `rules_hash` | `[u8; 32]` | 32 | sha256 of the rules document's exact bytes (spec D20). Never zero. |
-| 585 | `rules_uri` | `String` | 4 + length, up to 100 | Where the rules document is published: 1 to 96 bytes, `ar://<id>` today |
+| 553 | `rules_hash` | `[u8; 32]` | 32 | sha256 of the rules document's exact bytes (spec D20). Never zero once PIG-141 lands, and zero until then. |
+| 585 | `rules_uri` | `String` | 4 + length, up to 100 | Where the rules document is published: 1 to 96 bytes once PIG-141 lands, and empty until then. `ar://<id>` today. |
 | 589 + `rules_uri` length | `title` | `String` | 4 + length, up to 68 | The title, as the rules document states it: at most 64 bytes |
 | | **total** | | **753** | With both strings at their longest. The account is always allocated at this size. |
 
@@ -434,11 +436,13 @@ Choices the designs left to this issue, and places where a later finding replace
   - The entries are registries §3's layouts, byte for byte. An add writes every field: `added_at` from the clock, and `_reserved` at zero.
   - A remove closes the entry whole and pays everything it holds to the authority that signs, which need not be the one that paid.
   - An entry exists from its add to its remove and at no other time. For `create_raffle`, the account being there is the whole permission.
-- **`create_raffle` (PIG-85, PIG-141, PIG-142).**
-  - Every field is written: `start_ts` from the clock, the copy of `Config`, `entry_cap` after the override, `prize_amount`, `escrow_kind`.
-  - `rules_uri` is 1 to `MAX_RULES_URI_LEN` bytes, `rules_hash` isn't zero, `title` is at most `MAX_TITLE_LEN` bytes.
-  - The token escrow is created idempotently. The rules document publishes the raffle's address before the raffle exists, so anyone can create the escrow first, and a plain create would then fail.
-  - The vault is funded with `draw_fee_lamports`. Lamports already sent to its address are no obstacle.
+- **`create_raffle` (PIG-85, PIG-141, PIG-142).** The first part landed ([instructions](instructions.md), section 3).
+  - Every field is written, through `Raffle::new`. PIG-85 gives it the creator, the nonce, `start_ts` from the clock, `prize_mint`, `prize_amount` and `escrow_kind`. PIG-141 adds `end_ts`, the copy of `Config`, `entry_cap` after the override, the draw fee with `vault_bump`, and the rules. Until then each of those is zero.
+  - A raffle whose `end_ts` is zero has ended from the start (section 7): nothing enters it.
+  - `rules_uri` is 1 to `MAX_RULES_URI_LEN` bytes, `rules_hash` isn't zero, `title` is at most `MAX_TITLE_LEN` bytes (PIG-141).
+  - The token escrow is created unless it exists. The rules document publishes the raffle's address before the raffle exists, so anyone can create the escrow first, and a plain create would then fail.
+  - `prize_amount` is what the creator put up, and at least that is in the escrow from the create on.
+  - The vault is funded with `draw_fee_lamports`. Lamports already sent to its address are no obstacle (PIG-141).
 - **`claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145).**
   - Receipts are found with `find_program_address` and created with `create_account_allow_prefund` (PIG-133 §6).
   - Each new position and each new receipt adds one to `open_entry_accounts`.
@@ -467,7 +471,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - It empties the token escrow before closing it. Tokens can arrive after the payout too, and a token account with a balance doesn't close: one base unit would hold the creator's rent for good.
   - A request that the provider fulfils after the close refunds its rent to the vault's address (PIG-114 §2.1), which nothing empties by then. `creator` and `nonce` still derive that address, so an instruction can return those lamports to the creator later. PIG-153 decides whether to add one.
 - **The IDL (PIG-117).**
-  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), eight instructions ([instructions](instructions.md)) and three accounts: `Config`, `CreatorEntry` and `PrizeEntry`.
+  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), nine instructions ([instructions](instructions.md)) and four accounts: `Config`, `CreatorEntry`, `PrizeEntry` and `Raffle`.
   - `EntryReceipt` will never be listed: claims and closes pass receipts as remaining accounts. The claim spike's IDL shows it, with `Config`, `EntryPosition` and `Raffle` only. A decoder takes the receipt from this document or from the crate.
   - The IDL shows the enums as `u8`. Their values are in section 5.
   - The released clients are generated from the IDL, so each gains an account with the instruction that names it. The Rust client already derives every address of section 2 ([releases](releases.md)).

@@ -95,6 +95,13 @@ byte_enum! {
 /// The creator pays its rent and gets it back from `close_raffle`. The Raffle
 /// PDA is also the escrow's authority: it signs the prize out to the winner,
 /// or back to the creator, and to nobody else.
+///
+/// `create_raffle` doesn't take the end time, the draw fee, the rules or the
+/// copy of `Config` yet (PIG-141). Until it does, a raffle holds zero for
+/// `end_ts`, `vault_bump`, `draw_fee_lamports`, `membership_rules`,
+/// `entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` and
+/// `rules_hash`, and an empty `rules_uri` and `title`. What those fields say
+/// of their values below holds from then on.
 #[account]
 #[derive(Debug, PartialEq, Eq, InitSpace)]
 pub struct Raffle {
@@ -176,10 +183,12 @@ pub struct Raffle {
     pub max_duration: u32,
     /// Zero. Room for a later field on raffles that are already running.
     pub _reserved: [u8; 32],
-    /// sha256 of the rules document's exact bytes (spec D20). Never zero.
+    /// sha256 of the rules document's exact bytes (spec D20). Never zero
+    /// once `create_raffle` takes it (PIG-141), and zero until then.
     pub rules_hash: [u8; 32],
     /// Where the rules document is published, `ar://<id>` today: 1 to
-    /// `MAX_RULES_URI_LEN` bytes.
+    /// `MAX_RULES_URI_LEN` bytes once `create_raffle` takes it (PIG-141), and
+    /// empty until then.
     #[max_len(MAX_RULES_URI_LEN)]
     pub rules_uri: String,
     /// The title, as the rules document states it: at most `MAX_TITLE_LEN`
@@ -211,6 +220,60 @@ impl Raffle {
     /// program. A Core prize has none: the Raffle PDA owns the asset.
     pub fn escrow_address(raffle: &Pubkey, prize_mint: &Pubkey) -> Pubkey {
         get_associated_token_address(raffle, prize_mint)
+    }
+
+    /// The raffle `create_raffle` writes: Active, without an entry, and with
+    /// `prize_amount` of `prize_mint` in the escrow that `escrow_kind` names.
+    /// The caller has checked the creator and the prize, and escrows the
+    /// prize in the same instruction.
+    ///
+    /// Everything `create_raffle` doesn't take yet is zero: the end time, the
+    /// draw fee and its vault's bump, the copy of `Config`, and the rules
+    /// (PIG-141). With `end_ts` at zero the raffle has ended from the start,
+    /// so no claim could enter a raffle that has no rules to enter it under.
+    pub fn new(
+        bump: u8,
+        creator: Pubkey,
+        nonce: u64,
+        escrow_kind: EscrowKind,
+        prize_mint: Pubkey,
+        prize_amount: u64,
+        start_ts: i64,
+    ) -> Self {
+        Self {
+            bump,
+            vault_bump: 0,
+            creator,
+            nonce,
+            state: RaffleState::Active.into(),
+            cancel_reason: CancelReason::NotCancelled.into(),
+            escrow_kind: escrow_kind.into(),
+            prize_out: false,
+            prize_mint,
+            prize_amount,
+            start_ts,
+            end_ts: 0,
+            total_entries: 0,
+            open_entry_accounts: 0,
+            draw_fee_lamports: 0,
+            draw_requested_at: 0,
+            vrf_requests: 0,
+            vrf_requested_slot: 0,
+            vrf_seed: [0; 32],
+            vrf_randomness: [0; 64],
+            winner_index: 0,
+            winner: Pubkey::default(),
+            drawn_at: 0,
+            membership_rules: [MembershipRule::default(); MEMBERSHIP_RULE_COUNT],
+            entry_cap: 0,
+            full_gang_bonus: 0,
+            min_duration: 0,
+            max_duration: 0,
+            _reserved: [0; 32],
+            rules_hash: [0; 32],
+            rules_uri: String::new(),
+            title: String::new(),
+        }
     }
 
     pub fn state(&self) -> Result<RaffleState> {
@@ -273,7 +336,7 @@ mod tests {
     use {
         super::*,
         crate::state::{
-            testing::{assert_enum, assert_error, assert_layout, assert_table, field},
+            testing::{assert_enum, assert_error, assert_layout, assert_table, field, key},
             RuleKind,
         },
     };
@@ -404,6 +467,97 @@ mod tests {
         assert!(data.len() < Raffle::SPACE);
         data.resize(Raffle::SPACE, 0);
 
+        assert_eq!(Raffle::try_deserialize(&mut &data[..]).unwrap(), raffle);
+    }
+
+    /// Every field, spelled out: what the create gives it, and zero for the
+    /// rest. A field that `Raffle` gains has to be given its value here too.
+    #[test]
+    fn a_new_raffle_is_active_and_holds_only_what_the_create_gives_it() {
+        for &escrow_kind in EscrowKind::ALL {
+            let raffle = Raffle::new(
+                253,
+                key(1),
+                0x0807_0605_0403_0201,
+                escrow_kind,
+                key(2),
+                500_000_000,
+                1_794_000_000,
+            );
+
+            assert_eq!(
+                raffle,
+                Raffle {
+                    bump: 253,
+                    vault_bump: 0,
+                    creator: key(1),
+                    nonce: 0x0807_0605_0403_0201,
+                    state: 0,
+                    cancel_reason: 0,
+                    escrow_kind: escrow_kind.into(),
+                    prize_out: false,
+                    prize_mint: key(2),
+                    prize_amount: 500_000_000,
+                    start_ts: 1_794_000_000,
+                    end_ts: 0,
+                    total_entries: 0,
+                    open_entry_accounts: 0,
+                    draw_fee_lamports: 0,
+                    draw_requested_at: 0,
+                    vrf_requests: 0,
+                    vrf_requested_slot: 0,
+                    vrf_seed: [0; 32],
+                    vrf_randomness: [0; 64],
+                    winner_index: 0,
+                    winner: Pubkey::default(),
+                    drawn_at: 0,
+                    membership_rules: [MembershipRule::default(); 3],
+                    entry_cap: 0,
+                    full_gang_bonus: 0,
+                    min_duration: 0,
+                    max_duration: 0,
+                    _reserved: [0; 32],
+                    rules_hash: [0; 32],
+                    rules_uri: String::new(),
+                    title: String::new(),
+                }
+            );
+            assert_eq!(raffle.state().unwrap(), RaffleState::Active);
+            assert_eq!(raffle.cancel_reason().unwrap(), CancelReason::NotCancelled);
+            assert_eq!(raffle.escrow_kind().unwrap(), escrow_kind);
+        }
+    }
+
+    /// Until `create_raffle` takes an end time (PIG-141), a raffle has none.
+    /// It then counts as ended, never as live: no claim could enter it. An
+    /// ended raffle without an entry is one whose prize `reclaim_prize` will
+    /// return to its creator (PIG-82).
+    #[test]
+    fn a_new_raffle_has_ended_until_it_is_given_an_end_time() {
+        let raffle = Raffle::new(253, key(1), 7, EscrowKind::Token, key(2), 1, 1_794_000_000);
+
+        for now in [0, 1_794_000_000, i64::MAX] {
+            assert!(!raffle.is_live(now), "{now}");
+            assert!(raffle.has_ended(now), "{now}");
+        }
+        // Not Drawn, so neither deadline exists.
+        assert_eq!(raffle.claim_expires_at(), None);
+        assert_eq!(raffle.backstop_at(), None);
+    }
+
+    /// The account is allocated at `SPACE` whatever the strings hold, and a
+    /// new raffle's are empty: its bytes end 160 short, and zeros follow.
+    #[test]
+    fn a_new_raffle_fits_the_account_with_room_for_its_strings() {
+        let raffle = Raffle::new(253, key(1), 7, EscrowKind::Token, key(2), 1, 1_794_000_000);
+        let mut data = Vec::new();
+        raffle.try_serialize(&mut data).unwrap();
+
+        assert_eq!(
+            data.len(),
+            Raffle::SPACE - usize::from(MAX_RULES_URI_LEN) - usize::from(MAX_TITLE_LEN)
+        );
+        data.resize(Raffle::SPACE, 0);
         assert_eq!(Raffle::try_deserialize(&mut &data[..]).unwrap(), raffle);
     }
 

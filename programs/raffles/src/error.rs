@@ -47,6 +47,16 @@ pub enum RaffleError {
     InvalidLabel,
     #[msg("the account at a prize entry's address doesn't fit the entry's kind")]
     InvalidPrizeAddress,
+    #[msg("the creator is neither the authority nor in the Creator Registry")]
+    CreatorNotApproved,
+    #[msg("the prize entry doesn't admit the prize")]
+    PrizeNotAllowlisted,
+    #[msg("the prize names the entry's collection, but isn't verified as part of it")]
+    PrizeCollectionUnverified,
+    #[msg("a collection entry admits an NFT only: one token, no decimals")]
+    PrizeNotNft,
+    #[msg("the prize amount is zero")]
+    InvalidPrizeAmount,
 }
 
 #[cfg(test)]
@@ -78,6 +88,11 @@ mod tests {
         RaffleError::InvalidCreator,
         RaffleError::InvalidLabel,
         RaffleError::InvalidPrizeAddress,
+        RaffleError::CreatorNotApproved,
+        RaffleError::PrizeNotAllowlisted,
+        RaffleError::PrizeCollectionUnverified,
+        RaffleError::PrizeNotNft,
+        RaffleError::InvalidPrizeAmount,
     ];
 
     #[test]
@@ -109,5 +124,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::Unauthorized), 6006);
         assert_eq!(u32::from(RaffleError::DuplicateMembershipRule), 6016);
         assert_eq!(u32::from(RaffleError::InvalidPrizeAddress), 6019);
+        assert_eq!(u32::from(RaffleError::CreatorNotApproved), 6020);
+        assert_eq!(u32::from(RaffleError::InvalidPrizeAmount), 6024);
     }
 }

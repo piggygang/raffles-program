@@ -69,14 +69,24 @@ pub mod raffles {
         instructions::allowlist_add::handle_allowlist_add(ctx, kind, address)
     }
 
-    /// Removes the Prize Allowlist's entry for `kind` and `address`: what it
-    /// admitted is the prize of no further raffle. The raffles that hold such
-    /// a prize run on.
+    /// Removes the Prize Allowlist's entry for `kind` and `address`: it
+    /// admits no further prize. A prize that another entry admits can still
+    /// be raffled, and the raffles that hold a prize it admitted run on.
     pub fn allowlist_remove(
         ctx: Context<AllowlistRemove>,
         kind: u8,
         address: Pubkey,
     ) -> Result<()> {
         instructions::allowlist_remove::handle_allowlist_remove(ctx, kind, address)
+    }
+
+    /// Creates a raffle and escrows its prize: `prize_amount` base units of
+    /// the prize mint, which an entry of the Prize Allowlist has to admit.
+    /// The creator is the authority, or a wallet of the Creator Registry.
+    /// `nonce` is the creator's own number for the raffle: with the creator
+    /// it makes the raffle's address, so a creator uses each one once at a
+    /// time.
+    pub fn create_raffle(ctx: Context<CreateRaffle>, nonce: u64, prize_amount: u64) -> Result<()> {
+        instructions::create_raffle::handle_create_raffle(ctx, nonce, prize_amount)
     }
 }

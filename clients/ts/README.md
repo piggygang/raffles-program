@@ -35,6 +35,7 @@ const pause = await getUpdateConfigInstructionAsync({
 
 - **What it has:** an instruction builder and parser for each instruction, a codec for each account, event and type, the errors with their messages, and the constants.
 - **An instruction's arguments are the IDL's:** `update_config` takes `update`, a `ConfigUpdate`. The `…Async` builders place `Config`, a registry entry, the event authority and the program themselves, and `allowlist_add`'s `prize` at its `address` argument.
+- **`create_raffle` takes four accounts from its caller:** the creator, the prize's mint, the `PrizeEntry` that admits it, and the token account it comes from. The `…Async` builder places the raffle, the creator's entry, the prize's metadata and the escrow.
 - **A byte field of fixed length is made to fit.** `creator_add`'s `label` and a membership rule's `symbol` are padded with zero bytes when shorter, and cut without an error when longer. Check the length before building the instruction.
 - **It is built on [`@solana/kit`](https://github.com/anza-xyz/kit),** a peer dependency, version 8.5 or later.
 - **ES modules only.**

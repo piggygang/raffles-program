@@ -171,9 +171,9 @@
     {
       "name": "allowlist_remove",
       "docs": [
-        "Removes the Prize Allowlist's entry for `kind` and `address`: what it",
-        "admitted is the prize of no further raffle. The raffles that hold such",
-        "a prize run on."
+        "Removes the Prize Allowlist's entry for `kind` and `address`: it",
+        "admits no further prize. A prize that another entry admits can still",
+        "be raffled, and the raffles that hold a prize it admitted run on."
       ],
       "discriminator": [
         30,
@@ -260,6 +260,389 @@
         {
           "name": "address",
           "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "create_raffle",
+      "docs": [
+        "Creates a raffle and escrows its prize: `prize_amount` base units of",
+        "the prize mint, which an entry of the Prize Allowlist has to admit.",
+        "The creator is the authority, or a wallet of the Creator Registry.",
+        "`nonce` is the creator's own number for the raffle: with the creator",
+        "it makes the raffle's address, so a creator uses each one once at a",
+        "time."
+      ],
+      "discriminator": [
+        226,
+        206,
+        159,
+        34,
+        213,
+        207,
+        98,
+        126
+      ],
+      "accounts": [
+        {
+          "name": "creator",
+          "docs": [
+            "Creates the raffle: `Config.authority`, or a wallet with an entry in",
+            "the Creator Registry. It pays the Raffle's rent and the escrow's, and",
+            "signs the prize over. A reclaimed prize and the rent return to it and",
+            "to nobody else."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator_entry",
+          "docs": [
+            "The creator's entry in the Creator Registry, which the authority",
+            "doesn't need. The seeds tie the address to the creator, so another",
+            "wallet's entry admits nobody."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "creator"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_entry",
+          "docs": [
+            "The entry of the Prize Allowlist that admits the prize: the mint's",
+            "own, or its collection's. Its seeds are its own kind and address, so",
+            "the account is an entry at the address `allowlist_add` gave it."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "prize_entry.kind",
+                "account": "PrizeEntry"
+              },
+              {
+                "kind": "account",
+                "path": "prize_entry.address",
+                "account": "PrizeEntry"
+              }
+            ]
+          }
+        },
+        {
+          "name": "raffle",
+          "docs": [
+            "The raffle, created here. A second one for the same creator and nonce",
+            "fails for as long as the first exists."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  102,
+                  102,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "creator"
+              },
+              {
+                "kind": "arg",
+                "path": "nonce"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_mint",
+          "docs": [
+            "The prize: a mint of the classic Token program."
+          ]
+        },
+        {
+          "name": "prize_metadata",
+          "docs": [
+            "Token Metadata's account for `prize_mint`, which says what collection",
+            "the prize is of. Only a `Collection` entry needs it."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  101,
+                  116,
+                  97,
+                  100,
+                  97,
+                  116,
+                  97
+                ]
+              },
+              {
+                "kind": "const",
+                "value": [
+                  11,
+                  112,
+                  101,
+                  177,
+                  227,
+                  209,
+                  124,
+                  69,
+                  56,
+                  157,
+                  82,
+                  127,
+                  107,
+                  4,
+                  195,
+                  205,
+                  88,
+                  184,
+                  108,
+                  115,
+                  26,
+                  160,
+                  253,
+                  181,
+                  73,
+                  182,
+                  209,
+                  188,
+                  3,
+                  248,
+                  41,
+                  70
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "prize_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                11,
+                112,
+                101,
+                177,
+                227,
+                209,
+                124,
+                69,
+                56,
+                157,
+                82,
+                127,
+                107,
+                4,
+                195,
+                205,
+                88,
+                184,
+                108,
+                115,
+                26,
+                160,
+                253,
+                181,
+                73,
+                182,
+                209,
+                188,
+                3,
+                248,
+                41,
+                70
+              ]
+            }
+          }
+        },
+        {
+          "name": "creator_token",
+          "docs": [
+            "The creator's token account that the prize comes from."
+          ],
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "docs": [
+            "The escrow: the Raffle's associated token account for `prize_mint`.",
+            "The Raffle's address is known before the raffle exists, so anyone can",
+            "have created the escrow already, and sent tokens to it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "raffle"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  6,
+                  221,
+                  246,
+                  225,
+                  215,
+                  101,
+                  161,
+                  147,
+                  217,
+                  203,
+                  225,
+                  70,
+                  206,
+                  235,
+                  121,
+                  172,
+                  28,
+                  180,
+                  133,
+                  237,
+                  95,
+                  91,
+                  55,
+                  145,
+                  58,
+                  140,
+                  245,
+                  133,
+                  126,
+                  255,
+                  0,
+                  169
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "prize_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "prize_amount",
+          "type": "u64"
         }
       ]
     },
@@ -688,6 +1071,19 @@
         102,
         95
       ]
+    },
+    {
+      "name": "Raffle",
+      "discriminator": [
+        143,
+        133,
+        63,
+        173,
+        138,
+        10,
+        142,
+        200
+      ]
     }
   ],
   "events": [
@@ -1013,6 +1409,31 @@
       "code": 6019,
       "name": "InvalidPrizeAddress",
       "msg": "the account at a prize entry's address doesn't fit the entry's kind"
+    },
+    {
+      "code": 6020,
+      "name": "CreatorNotApproved",
+      "msg": "the creator is neither the authority nor in the Creator Registry"
+    },
+    {
+      "code": 6021,
+      "name": "PrizeNotAllowlisted",
+      "msg": "the prize entry doesn't admit the prize"
+    },
+    {
+      "code": 6022,
+      "name": "PrizeCollectionUnverified",
+      "msg": "the prize names the entry's collection, but isn't verified as part of it"
+    },
+    {
+      "code": 6023,
+      "name": "PrizeNotNft",
+      "msg": "a collection entry admits an NFT only: one token, no decimals"
+    },
+    {
+      "code": 6024,
+      "name": "InvalidPrizeAmount",
+      "msg": "the prize amount is zero"
     }
   ],
   "types": [
@@ -1893,6 +2314,303 @@
               "asset."
             ],
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Raffle",
+      "docs": [
+        "One raffle, at `[RAFFLE_SEED, creator, nonce]`.",
+        "",
+        "The creator pays its rent and gets it back from `close_raffle`. The Raffle",
+        "PDA is also the escrow's authority: it signs the prize out to the winner,",
+        "or back to the creator, and to nobody else.",
+        "",
+        "`create_raffle` doesn't take the end time, the draw fee, the rules or the",
+        "copy of `Config` yet (PIG-141). Until it does, a raffle holds zero for",
+        "`end_ts`, `vault_bump`, `draw_fee_lamports`, `membership_rules`,",
+        "`entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` and",
+        "`rules_hash`, and an empty `rules_uri` and `title`. What those fields say",
+        "of their values below holds from then on."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_bump",
+            "docs": [
+              "Bump of the draw-fee vault, `[VAULT_SEED, raffle]`."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "Created the raffle and escrowed the prize; also a seed. A reclaimed",
+              "prize, the vault's remainder and this account's rent go here and",
+              "nowhere else. It can't enter its own raffle."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "nonce",
+            "docs": [
+              "Chosen by the creator; also a seed. The address is therefore known",
+              "before the raffle exists, so the rules document can name it. The GM",
+              "bot derives the nonce from the period, so a second raffle for a",
+              "period can't be created while the first exists."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "state",
+            "docs": [
+              "A [`RaffleState`]."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "cancel_reason",
+            "docs": [
+              "A [`CancelReason`]."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "escrow_kind",
+            "docs": [
+              "An [`EscrowKind`]."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "prize_out",
+            "docs": [
+              "Set once the prize has left escrow, by `claim_prize` or",
+              "`reclaim_prize`. `close_raffle` requires it: nothing could sign a Core",
+              "asset out of a closed Raffle (spec D22)."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "prize_mint",
+            "docs": [
+              "The prize: a classic SPL Token mint, or the Core asset itself."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "prize_amount",
+            "docs": [
+              "Base units escrowed at create: 1 for an NFT or a Core asset."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "start_ts",
+            "docs": [
+              "Cluster time of `create_raffle`."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "end_ts",
+            "docs": [
+              "Cluster time at which entries close and the draw opens. It never",
+              "moves, not even under a pause."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "total_entries",
+            "docs": [
+              "Entries handed out so far, bonuses included. The next claim's range",
+              "starts here, and the draw picks an index below it."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "open_entry_accounts",
+            "docs": [
+              "`EntryPosition`s and `EntryReceipt`s that aren't closed yet.",
+              "`close_raffle` requires zero: closing one needs this account (spec",
+              "E-S9)."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "draw_fee_lamports",
+            "docs": [
+              "Lamports the creator put into the vault at create, to pay for the",
+              "draw (spec R14)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "draw_requested_at",
+            "docs": [
+              "Cluster time of the first `request_draw`, when the raffle entered",
+              "Drawing; zero before. The break-glass cancel counts from it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "vrf_requests",
+            "docs": [
+              "Randomness requests so far, re-requests included."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "vrf_requested_slot",
+            "docs": [
+              "Slot of the latest request. The retry timeout counts from it."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "vrf_seed",
+            "docs": [
+              "Seed of the latest request, the only one the draw accepts; zero",
+              "before the first."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "vrf_randomness",
+            "docs": [
+              "The randomness the winner was drawn from; zero until Drawn."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
+          },
+          {
+            "name": "winner_index",
+            "docs": [
+              "The winning entry's index, below `total_entries`. Set when Drawn."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "winner",
+            "docs": [
+              "The wallet of the `EntryPosition` that holds `winner_index`, and the",
+              "only one `claim_prize` pays. Zero until Drawn, and for good when a",
+              "raffle ends without a draw."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "drawn_at",
+            "docs": [
+              "Cluster time at which the raffle became Drawn; zero before. The claim",
+              "window and the backstop count from it, not from `end_ts`: a draw can",
+              "finish long after the raffle ended."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "membership_rules",
+            "docs": [
+              "`Config::membership_rules` at create (spec D14). Claims are checked",
+              "against these, never against `Config`."
+            ],
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "MembershipRule"
+                  }
+                },
+                3
+              ]
+            }
+          },
+          {
+            "name": "entry_cap",
+            "docs": [
+              "The cap this raffle applies: `Config::entry_cap` at create, or the",
+              "creator's lower override (spec D6)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "full_gang_bonus",
+            "docs": [
+              "`Config::full_gang_bonus` at create."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "min_duration",
+            "docs": [
+              "`Config::min_duration` at create: the bound the raffle was checked",
+              "against."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "max_duration",
+            "docs": [
+              "`Config::max_duration` at create."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "_reserved",
+            "docs": [
+              "Zero. Room for a later field on raffles that are already running."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "rules_hash",
+            "docs": [
+              "sha256 of the rules document's exact bytes (spec D20). Never zero",
+              "once `create_raffle` takes it (PIG-141), and zero until then."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "rules_uri",
+            "docs": [
+              "Where the rules document is published, `ar://<id>` today: 1 to",
+              "`MAX_RULES_URI_LEN` bytes once `create_raffle` takes it (PIG-141), and",
+              "empty until then."
+            ],
+            "type": "string"
+          },
+          {
+            "name": "title",
+            "docs": [
+              "The title, as the rules document states it: at most `MAX_TITLE_LEN`",
+              "bytes."
+            ],
+            "type": "string"
           }
         ]
       }

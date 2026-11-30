@@ -13,16 +13,18 @@
 use {
     crate::{
         harness::{
-            accept_authority, allowlist_add, allowlist_remove, creator_add, creator_remove, label,
-            set_authority, settings, update_config, Sent, Test,
+            accept_authority, allowlist_add, allowlist_remove, create_raffle,
+            create_raffle_accounts, creator_add, creator_remove, label, set_authority, settings,
+            update_config, Sent, Test,
         },
-        metaplex::token,
+        metaplex::{give, token},
     },
     anchor_lang::{
         prelude::Pubkey,
         solana_program::instruction::{AccountMeta, Instruction},
-        Event,
+        AccountDeserialize, AccountSerialize, Event,
     },
+    anchor_spl::metadata::mpl_token_metadata::accounts::Metadata,
     raffles::{
         constants::PROGRAM_DATA,
         events::{EntriesClaimed, EntryAccountsClosed, RaffleClosed, RaffleCreated},
@@ -146,6 +148,8 @@ fn the_client_derives_every_address_as_the_program_does() {
         pda::token_escrow(&raffle, &mint).0,
         Raffle::escrow_address(&raffle, &mint)
     );
+    // Token Metadata's own derivation, which the program's seeds spell out.
+    assert_eq!(pda::token_metadata(&mint), Metadata::find_pda(&mint));
     assert_eq!(
         pda::event_authority(),
         Pubkey::find_program_address(&[b"__event_authority"], &raffles::ID)
@@ -220,18 +224,23 @@ fn the_client_reads_the_events_the_program_emits() {
     }
 }
 
-/// Each of the eight instructions the program has so far, once: a config
-/// made and changed, an entry added to each registry and removed again, and
-/// the authority handed on. It returns the transactions, and the config and
-/// the two entries as the program stored them.
+/// Each of the nine instructions the program has so far, once: a config made
+/// and changed, an entry added to each registry, a raffle created on the
+/// two, the entries removed again, and the authority handed on. It returns
+/// the transactions, and the config, the two entries and the raffle as the
+/// program stored them.
 fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
     let mut test = Test::new();
     let deployer = test.deployer.insecure_clone();
     let heir = test.stranger();
-    let wallet = key(1);
+    let creator = test.stranger();
+    let wallet = creator.pubkey();
     let mint = token(&mut test, 6);
+    give(&mut test, mint, wallet, 1_000);
+    let create = create_raffle_accounts(wallet, 7, mint, PrizeKind::Mint, mint);
 
     let mut sent = vec![test.init_config(settings(0))];
+    // A pause doesn't keep the authority from seeding the registries.
     sent.push(test.send(
         &[
             update_config(
@@ -246,10 +255,24 @@ fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
         ],
         &[&deployer],
     ));
+    // It does keep a raffle from being created: lifted here, and not part of
+    // the count. An update's event is in the transaction above already.
+    test.send(
+        &[update_config(
+            deployer.pubkey(),
+            ConfigUpdate {
+                paused: Some(false),
+                ..ConfigUpdate::default()
+            },
+        )],
+        &[&deployer],
+    );
+    sent.push(test.send(&[create_raffle(&create, 7, 400)], &[&creator]));
     let accounts = [
         pda::config().0,
         pda::creator_entry(&wallet).0,
         pda::prize_entry(PrizeKind::Mint.into(), &mint).0,
+        create.raffle,
     ]
     .map(|address| test.svm.get_account(&address).unwrap().data)
     .to_vec();
@@ -273,10 +296,10 @@ fn the_client_reads_each_event_from_its_transaction() {
     let (_, sent, _) = every_instruction_once();
 
     let events: Vec<_> = sent.iter().flat_map(Sent::events).collect();
-    // One for each of the eight instructions, and no two of a kind.
-    assert_eq!(events.len(), 8);
+    // One for each of the nine instructions, and no two of a kind.
+    assert_eq!(events.len(), 9);
     let kinds: BTreeSet<&[u8]> = events.iter().map(|event| &event.data[..8]).collect();
-    assert_eq!(kinds.len(), 8);
+    assert_eq!(kinds.len(), 9);
     for event in events {
         let data = [EVENT_TAG, &event.data].concat();
         assert!(matches!(read_event(&data), Some(Ok(_))));
@@ -284,16 +307,28 @@ fn the_client_reads_each_event_from_its_transaction() {
     }
 }
 
-/// And for the accounts: the client reads `Config` and both kinds of entry
-/// as the program stores them.
+/// And for the accounts: the client reads `Config`, both kinds of entry and
+/// a `Raffle` as the program stores them.
 #[test]
 fn the_client_reads_the_accounts_the_program_stores() {
     let (_, _, accounts) = every_instruction_once();
+    assert_eq!(accounts.len(), 4);
 
     for data in accounts {
         assert!(parsers::Account::parse(&data).is_ok());
-        // An account is read whole, or not at all.
-        assert!(parsers::Account::parse(&data[..data.len() - 1]).is_err());
+        // An account is read whole, or not at all. A Raffle is allocated for
+        // its longest strings, so zero bytes follow what it holds: cut where
+        // its fields end.
+        let fields = match Raffle::try_deserialize(&mut data.as_slice()) {
+            Ok(raffle) => {
+                let mut held = Vec::new();
+                raffle.try_serialize(&mut held).unwrap();
+                assert!(held.len() < data.len());
+                held.len()
+            }
+            Err(_) => data.len(),
+        };
+        assert!(parsers::Account::parse(&data[..fields - 1]).is_err());
     }
     // Another program's account is none of ours.
     assert!(parsers::Account::parse(&[0xff; 64]).is_err());

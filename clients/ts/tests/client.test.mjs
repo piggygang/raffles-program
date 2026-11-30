@@ -13,6 +13,7 @@ import { test } from "node:test";
 import {
   createNoopSigner,
   getAddressDecoder,
+  getAddressEncoder,
   getProgramDerivedAddress,
   isSignerRole,
   isWritableRole,
@@ -121,85 +122,167 @@ test("every instruction's data is its discriminator, then its arguments", () => 
   }
 });
 
-test("every instruction's builder places the accounts as the IDL does", async () => {
-  const reference = createReference(idl);
+/**
+ * What a caller passes to an instruction's builder, and where each of its
+ * accounts then has to be: where the IDL fixes or derives it, where the
+ * generator places it, or where the caller put it.
+ */
+async function plan({ name, accounts: instructionAccounts, args }, reference, address) {
   const utf8 = new TextEncoder();
+  const input = reference.sampleFields(args);
+  const byName = new Map(instructionAccounts.map((account) => [account.name, account]));
+  const placed = new Map();
+  let atArguments = 0;
+
+  // A seed that is a field of an account, or of a struct argument: only the
+  // data could give it, so the IDL's derivation is none a builder can
+  // follow, and the caller passes the account. A `PrizeEntry` that
+  // `create_raffle` reads is one: its seeds are its own kind and address.
+  const derivable = (pda) => pda.seeds.every((seed) => seed.kind === "const" || !seed.path.includes("."));
+
+  /** A seed's bytes: a constant, an argument, or another account's address. */
+  const seedBytes = async (seed) => {
+    if (seed.kind === "const") return Uint8Array.from(seed.value);
+    if (seed.kind === "account") {
+      const account = byName.get(seed.path);
+      if (!account) throw new Error(`${name}: the seed ${JSON.stringify(seed)} names no account`);
+      return getAddressEncoder().encode(await place(account));
+    }
+    const arg = seed.kind === "arg" ? args.find((each) => each.name === seed.path) : undefined;
+    // As a seed, a key or a number is its Borsh bytes. A string or a list
+    // isn't: Borsh puts its length in front.
+    if (!arg || !(arg.type === "pubkey" || /^[iu](8|16|32|64|128)$/.test(arg.type))) {
+      throw new Error(`${name}: the seed ${JSON.stringify(seed)} isn't covered`);
+    }
+    return reference.fieldBytes([], [arg], input);
+  };
+
+  /** The address the IDL derives: under the program, or under the one it names. */
+  const derive = async (pda) => {
+    let programAddress = idl.address;
+    if (pda.program) {
+      if (pda.program.kind !== "const") {
+        throw new Error(`${name}: an address under a program that ${pda.program.kind} names isn't covered`);
+      }
+      programAddress = getAddressDecoder().decode(Uint8Array.from(pda.program.value));
+    }
+    const seeds = [];
+    for (const seed of pda.seeds) seeds.push(await seedBytes(seed));
+    return (await getProgramDerivedAddress({ programAddress, seeds }))[0];
+  };
+
+  const locate = async (account) => {
+    if (account.accounts) throw new Error(`${name}: nested accounts aren't covered`);
+    // The IDL fixes the address, so the caller passes nothing.
+    if (account.address) return account.address;
+    // Nor for an address the IDL derives, an optional account's included:
+    // the builder places what it can.
+    if (account.pda && derivable(account.pda)) return derive(account.pda);
+    // The IDL doesn't say where it is, and the generator places it at the
+    // address one of the arguments names.
+    const atArgument = ARGUMENT_ACCOUNTS.find(
+      (each) => each.instruction === name && each.account === account.name,
+    );
+    if (atArgument) {
+      atArguments += 1;
+      return input[camelCase(atArgument.argument)];
+    }
+    // Anchor's two event accounts, which the IDL names without an address:
+    // the generator places them (docs/events.md, section 1).
+    if (account.name === "event_authority") {
+      return (
+        await getProgramDerivedAddress({ programAddress: idl.address, seeds: [utf8.encode("__event_authority")] })
+      )[0];
+    }
+    if (account.name === "program") return idl.address;
+    const given = address();
+    input[camelCase(account.name)] = account.signer ? createNoopSigner(given) : given;
+    return given;
+  };
+
+  /** Each account once: a seed can name one that comes later. */
+  async function place(account) {
+    if (!placed.has(account.name)) {
+      // Reserved first, so a derivation that named itself would stop here.
+      placed.set(account.name, undefined);
+      placed.set(account.name, await locate(account));
+    }
+    const where = placed.get(account.name);
+    if (where === undefined) throw new Error(`${name}: ${account.name} derives from itself`);
+    return where;
+  }
+
+  const expected = [];
+  for (const account of instructionAccounts) expected.push(await place(account));
+  return { input, expected, atArguments };
+}
+
+/** Addresses no two accounts of a test share. */
+function addresses() {
   let next = 0;
-  /** An address no other account of the test has. */
-  const address = () => {
+  return () => {
     next += 1;
     return getAddressDecoder().decode(Uint8Array.from({ length: 32 }, (_, index) => (next * 17 + index) % 256));
   };
-  const derived = async (seeds) => (await getProgramDerivedAddress({ programAddress: idl.address, seeds }))[0];
+}
+
+test("every instruction's builder places the accounts as the IDL does", async () => {
+  const reference = createReference(idl);
+  const address = addresses();
   let atArguments = 0;
 
-  for (const { name, accounts: instructionAccounts, args } of instructions) {
+  for (const instruction of instructions) {
+    const { name, accounts: instructionAccounts } = instruction;
     const type = pascalCase(name);
-    const input = reference.sampleFields(args);
-    /** A seed's bytes: a constant, or one of the instruction's arguments. */
-    const seedBytes = (seed) => {
-      if (seed.kind === "const") return Uint8Array.from(seed.value);
-      const arg = seed.kind === "arg" ? args.find((each) => each.name === seed.path) : undefined;
-      // As a seed, a key or a number is its Borsh bytes. A string or a list
-      // isn't: Borsh puts its length in front. Nor is another account's
-      // field covered, which the caller doesn't pass.
-      if (!arg || !(arg.type === "pubkey" || /^[iu](8|16|32|64|128)$/.test(arg.type))) {
-        throw new Error(`${name}: the seed ${JSON.stringify(seed)} isn't covered`);
-      }
-      return reference.fieldBytes([], [arg], input);
-    };
-    const expected = [];
-    for (const account of instructionAccounts) {
-      if (account.accounts) throw new Error(`${name}: nested accounts aren't covered`);
-      const atArgument = ARGUMENT_ACCOUNTS.find(
-        (each) => each.instruction === name && each.account === account.name,
-      );
-      if (account.address) {
-        // The IDL fixes the address, so the caller passes nothing.
-        expected.push(account.address);
-      } else if (account.pda) {
-        // Nor for an address the IDL derives. So far each is made of
-        // constants and of the arguments the caller passes anyway, as a
-        // registry entry's is: any other seed fails here until it is covered.
-        if (account.pda.program) {
-          throw new Error(`${name}: ${account.name} derives under another program, which isn't covered`);
-        }
-        expected.push(await derived(account.pda.seeds.map(seedBytes)));
-      } else if (atArgument) {
-        // The IDL doesn't say where it is, and the generator places it at
-        // the address one of the arguments names.
-        expected.push(input[camelCase(atArgument.argument)]);
-        atArguments += 1;
-      } else if (account.name === "event_authority") {
-        // Anchor's two event accounts, which the IDL names without an
-        // address: the generator places them (docs/events.md, section 1).
-        expected.push(await derived([utf8.encode("__event_authority")]));
-      } else if (account.name === "program") {
-        expected.push(idl.address);
-      } else {
-        const given = address();
-        input[camelCase(account.name)] = account.signer ? createNoopSigner(given) : given;
-        expected.push(given);
-      }
-    }
+    const { input, expected, atArguments: placedAtArguments } = await plan(instruction, reference, address);
+    atArguments += placedAtArguments;
 
     const build = client[`get${type}InstructionAsync`] ?? exported(`get${type}Instruction`);
-    const instruction = await build(input);
+    const built = await build(input);
 
-    assert.equal(instruction.programAddress, idl.address, name);
+    assert.equal(built.programAddress, idl.address, name);
     assert.deepEqual(
-      instruction.accounts.map((account) => account.address),
+      built.accounts.map((account) => account.address),
       expected,
       name,
     );
     instructionAccounts.forEach((account, index) => {
-      const { role } = instruction.accounts[index];
+      const { role } = built.accounts[index];
       assert.equal(isSignerRole(role), account.signer === true, `${name}: ${account.name} signs`);
       assert.equal(isWritableRole(role), account.writable === true, `${name}: ${account.name} is writable`);
     });
   }
   // Every account the generator places is one the IDL still has.
   assert.equal(atArguments, ARGUMENT_ACCOUNTS.length);
+});
+
+test("an optional account that isn't passed is the program's own address", async () => {
+  const reference = createReference(idl);
+  const address = addresses();
+
+  for (const instruction of instructions) {
+    const { name, accounts: instructionAccounts } = instruction;
+    if (!instructionAccounts.some((account) => account.optional)) continue;
+    const { input, expected } = await plan(instruction, reference, address);
+    // The builder that derives nothing: every account by its address, but
+    // for the optional ones.
+    instructionAccounts.forEach((account, index) => {
+      const key = camelCase(account.name);
+      if (account.optional) delete input[key];
+      else input[key] ??= expected[index];
+    });
+
+    const built = exported(`get${pascalCase(name)}Instruction`)(input);
+
+    instructionAccounts.forEach((account, index) => {
+      const { address: placed, role } = built.accounts[index];
+      if (!account.optional) return assert.equal(placed, expected[index], `${name}: ${account.name}`);
+      // Anchor reads the program's address in an optional account's place
+      // as none. It is never written, and signs nothing.
+      assert.equal(placed, idl.address, `${name}: ${account.name}`);
+      assert.equal(isSignerRole(role) || isWritableRole(role), false, `${name}: ${account.name}`);
+    });
+  }
 });
 
 test("every error has its code", () => {

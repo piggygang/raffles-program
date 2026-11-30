@@ -16,18 +16,30 @@ import { renderVisitor } from "@codama/renderers-js";
 import {
   addPdasVisitor,
   argumentValueNode,
+  assertIsNode,
+  bottomUpTransformerVisitor,
+  camelCase,
   constantPdaSeedNodeFromString,
   createFromRoot,
   deduplicateIdenticalDefinedTypesVisitor,
+  getAllInstructions,
+  getAllPdas,
   getCommonInstructionAccountDefaultRules,
+  instructionAccountNode,
+  instructionNode,
+  isNode,
+  pdaNode,
+  pdaSeedValueNode,
   pdaValueNode,
   programIdValueNode,
   setFixedAccountSizesVisitor,
   setInstructionAccountDefaultValuesVisitor,
   transformU8ArraysToBytesVisitor,
+  variablePdaSeedNode,
 } from "codama";
 
 import { ARGUMENT_ACCOUNTS } from "./argument-accounts.mjs";
+import { SEED_NAMES } from "./seed-names.mjs";
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const idlPath = join(packageDir, "..", "..", "idls", "raffles.json");
@@ -47,7 +59,77 @@ if (idl.metadata.version !== version) {
 // keeps what the IDL says: `init_config` takes `settings`, a `ConfigSettings`,
 // as the Rust client and docs/instructions.md have it.
 const codama = createFromRoot(rootNodeFromAnchorWithoutDefaultVisitor(idl));
+
+// An address has one function. Codama names a seed after the argument or the
+// account its value comes from, so an address that two instructions derive
+// from differently named values would get two: scripts/seed-names.mjs gives
+// such a seed the name it has elsewhere.
+for (const { instruction, account, seed } of SEED_NAMES) {
+  const seeds = idl.instructions
+    .find((each) => each.name === instruction)
+    ?.accounts.find((each) => each.name === account)?.pda?.seeds;
+  if (!seeds?.some((each) => each.kind !== "const" && each.path === seed)) {
+    throw new Error(
+      `scripts/seed-names.mjs names the seed ${seed} of ${instruction}'s ${account}, ` +
+        "but the IDL derives no such account from it",
+    );
+  }
+}
+codama.update(
+  bottomUpTransformerVisitor(
+    SEED_NAMES.map(({ instruction, account, seed, named }) => ({
+      select: `[instructionNode]${camelCase(instruction)}`,
+      transform: (node) => {
+        assertIsNode(node, "instructionNode");
+        const [from, to] = [camelCase(seed), camelCase(named)];
+        return instructionNode({
+          ...node,
+          accounts: node.accounts.map((each) => {
+            const value = each.defaultValue;
+            if (each.name !== camelCase(account) || !isNode(value, "pdaValueNode")) return each;
+            assertIsNode(value.pda, "pdaNode");
+            return instructionAccountNode({
+              ...each,
+              defaultValue: pdaValueNode(
+                pdaNode({
+                  ...value.pda,
+                  seeds: value.pda.seeds.map((definition) =>
+                    isNode(definition, "variablePdaSeedNode") && definition.name === from
+                      ? variablePdaSeedNode(to, definition.type, definition.docs)
+                      : definition,
+                  ),
+                }),
+                value.seeds.map((given) => (given.name === from ? pdaSeedValueNode(to, given.value) : given)),
+                value.programId,
+              ),
+            });
+          }),
+        });
+      },
+    })),
+  ),
+);
+
 codama.update(extractPdasVisitor());
+
+// Codama gives an address it finds derived in two ways a second function,
+// named after an instruction, and only logs that it did. An address function
+// is named after an account, so anything else is a seed that
+// scripts/seed-names.mjs has to name.
+{
+  const accountNames = new Set(
+    getAllInstructions(codama.getRoot()).flatMap((each) => each.accounts.map((account) => account.name)),
+  );
+  const strays = getAllPdas(codama.getRoot())
+    .map((each) => each.name)
+    .filter((name) => !accountNames.has(name));
+  if (strays.length > 0) {
+    throw new Error(
+      `the IDL derives one address in two ways, which made the address function(s) ${strays.join(", ")}: ` +
+        "give the seed one name in scripts/seed-names.mjs",
+    );
+  }
+}
 codama.update(deduplicateIdenticalDefinedTypesVisitor());
 codama.update(setFixedAccountSizesVisitor());
 codama.update(setInstructionAccountDefaultValuesVisitor(getCommonInstructionAccountDefaultRules()));
