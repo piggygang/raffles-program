@@ -270,7 +270,7 @@ Removes an entry from the Prize Allowlist: it closes the `PrizeEntry` for a kind
 
 - **It gates the next `create_raffle`, and nothing else.** A raffle that holds such a prize runs on. The prize is in escrow, and the raffle keeps no reference to the entry (spec E-C7).
 - **It takes neither the mint nor the collection.** An entry can go, whatever became of what it admitted.
-- **It closes one entry.** The entry of another kind for the same address stays.
+- **It closes one entry.** The entry of another kind for the same address stays. So does every other entry that admits the same prize: an NFT with a `Mint` entry of its own stays a prize for as long as its collection has a `Collection` entry.
 - **The rent goes to the authority that removes,** as for a `CreatorEntry`.
 
 ### create_raffle
@@ -324,6 +324,7 @@ Anchor does the first seven before the program runs: it reads the accounts, crea
 - **It isn't complete** (PIG-141, PIG-142).
   - PIG-141 adds the end time, the cap override, the draw fee with its vault, the copy of `Config` and the rules, each with its arguments. Until then `end_ts`, `vault_bump`, `draw_fee_lamports`, the rules, the cap, the bonus and the bounds, `rules_hash`, `rules_uri` and `title` are zero or empty, and so is the event's `description`.
   - With `end_ts` at zero a raffle has ended from the start ([account model](account-model.md), section 7). So no claim could enter a raffle that has no rules to enter it under. Nothing moves its prize yet: `reclaim_prize` returns the prize of an ended raffle without an entry to its creator (PIG-82).
+  - So this build isn't one to deploy. A prize escrowed with it stays in escrow until a program that has `reclaim_prize` is deployed in its place.
   - PIG-142 adds Core prizes.
 - **The registries are read here, and nowhere else.** The create reads both entries and writes neither, and the Raffle holds no reference to them. Removing a creator or delisting a prize gates the next create, and changes nothing for a raffle that exists (spec E-C6, E-C7).
 - **The authority needs no entry, and gets no way around the allowlist** (registries RD4, RD5). The authority is whoever `Config.authority` names when the create runs. The event's `created_by_authority` says which way the creator was admitted, and its `allowlist_kind` and `allowlist_address` which entry admitted the prize.
@@ -540,7 +541,7 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - A `PrizeEntry`'s seeds are its own `kind` and `address` there (registries §5). [Releases](releases.md), section 7, has what that means for the IDL and the clients.
   - The Raffle is written whole, by `Raffle::new`: a field the create doesn't set is zero because the code says so.
 - **`create_raffle`, the rest (PIG-141).**
-  - It takes the end time, the cap override, the draw fee, the rules and the description, and `Raffle::new` takes what it then writes: `end_ts`, `vault_bump`, `draw_fee_lamports`, the copy of `Config`, `rules_hash`, `rules_uri` and `title`. The tests that pin those at zero change with it.
+  - It takes the end time, the cap override, the draw fee, the rules and the description, and `Raffle::new` takes what it then writes: `end_ts`, `vault_bump`, `draw_fee_lamports`, the copy of `Config`, `rules_hash`, `rules_uri` and `title`. The tests that pin those at zero change with it, and the comments on `Raffle` that say they are zero go.
   - It copies the rules, the cap, the bonus and the bounds from `Config::settings` onto the raffle, and checks the duration and the cap override against that copy.
   - Until it lands, a raffle has ended from the start and nothing can enter it. `claim_entries` (PIG-84) waits for it.
   - The largest create is 591 bytes today. The vault is one more account, 33 bytes, and the new arguments come out of the rest: a creator that sets a priority fee, and a vault transaction, have less.

@@ -69,9 +69,9 @@ pub mod raffles {
         instructions::allowlist_add::handle_allowlist_add(ctx, kind, address)
     }
 
-    /// Removes the Prize Allowlist's entry for `kind` and `address`: what it
-    /// admitted is the prize of no further raffle. The raffles that hold such
-    /// a prize run on.
+    /// Removes the Prize Allowlist's entry for `kind` and `address`: it
+    /// admits no further prize. A prize that another entry admits can still
+    /// be raffled, and the raffles that hold a prize it admitted run on.
     pub fn allowlist_remove(
         ctx: Context<AllowlistRemove>,
         kind: u8,

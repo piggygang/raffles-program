@@ -132,8 +132,16 @@ impl Test {
             &self.svm.latest_blockhash(),
         );
         let account_keys = message.account_keys.clone();
+        // The payer signs once, also where a caller names it among `signers`:
+        // a helper that takes whoever has to sign may be given the payer.
+        let payer = self.payer.pubkey();
         let signers: Vec<&Keypair> = std::iter::once(&self.payer)
-            .chain(signers.iter().copied())
+            .chain(
+                signers
+                    .iter()
+                    .copied()
+                    .filter(|signer| signer.pubkey() != payer),
+            )
             .collect();
         // LiteSVM takes a transaction of any size, and a cluster doesn't.
         let bytes = wire_size(&message);
@@ -359,10 +367,10 @@ pub fn custom_error(failed: &FailedTransactionMetadata) -> u32 {
     }
 }
 
-/// The account that Anchor blames for a failed transaction, by its name in
-/// the instruction's accounts: the one whose check failed before the handler
-/// ran. `None` for an error that a handler raised, or another program. An
-/// error's number alone doesn't say which account it is about.
+/// The account that a failed transaction's error names, by its name in the
+/// instruction's accounts. `None` when the error names no account, or comes
+/// from another program. An error's number alone doesn't say which account
+/// it is about.
 pub fn failed_account(failed: &FailedTransactionMetadata) -> Option<String> {
     failed.meta.logs.iter().find_map(|line| {
         let (_, rest) = line.split_once("AnchorError caused by account: ")?;

@@ -95,6 +95,13 @@ byte_enum! {
 /// The creator pays its rent and gets it back from `close_raffle`. The Raffle
 /// PDA is also the escrow's authority: it signs the prize out to the winner,
 /// or back to the creator, and to nobody else.
+///
+/// `create_raffle` doesn't take the end time, the draw fee, the rules or the
+/// copy of `Config` yet (PIG-141). Until it does, a raffle holds zero for
+/// `end_ts`, `vault_bump`, `draw_fee_lamports`, `membership_rules`,
+/// `entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` and
+/// `rules_hash`, and an empty `rules_uri` and `title`. What those fields say
+/// of their values below holds from then on.
 #[account]
 #[derive(Debug, PartialEq, Eq, InitSpace)]
 pub struct Raffle {
@@ -176,10 +183,12 @@ pub struct Raffle {
     pub max_duration: u32,
     /// Zero. Room for a later field on raffles that are already running.
     pub _reserved: [u8; 32],
-    /// sha256 of the rules document's exact bytes (spec D20). Never zero.
+    /// sha256 of the rules document's exact bytes (spec D20). Never zero
+    /// once `create_raffle` takes it (PIG-141), and zero until then.
     pub rules_hash: [u8; 32],
     /// Where the rules document is published, `ar://<id>` today: 1 to
-    /// `MAX_RULES_URI_LEN` bytes.
+    /// `MAX_RULES_URI_LEN` bytes once `create_raffle` takes it (PIG-141), and
+    /// empty until then.
     #[max_len(MAX_RULES_URI_LEN)]
     pub rules_uri: String,
     /// The title, as the rules document states it: at most `MAX_TITLE_LEN`

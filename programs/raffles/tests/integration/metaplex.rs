@@ -582,6 +582,23 @@ fn token_metadata_creates_an_nft() {
     assert_eq!(held(&test, &nft), 1);
 }
 
+/// The payer signs every transaction of a test. A helper that takes whoever
+/// has to sign may be given the payer, and names it a second time: the
+/// harness signs for it once, where a transaction would refuse two.
+#[test]
+fn the_payer_signs_once_where_a_helper_names_it_too() {
+    let mut test = Test::new();
+    let payer = test.payer.insecure_clone();
+    let collection = collection_nft(&mut test);
+    // The payer holds what the builders mint.
+    let item = collection_item(&mut test, collection, true);
+    assert_eq!(held(&test, &item), 1);
+
+    burn_nft(&mut test, item, &payer, collection);
+
+    assert_eq!(mint(&test, &item).supply, 0);
+}
+
 #[test]
 fn token_metadata_creates_a_token() {
     let mut test = Test::new();

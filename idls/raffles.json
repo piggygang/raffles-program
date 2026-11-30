@@ -171,9 +171,9 @@
     {
       "name": "allowlist_remove",
       "docs": [
-        "Removes the Prize Allowlist's entry for `kind` and `address`: what it",
-        "admitted is the prize of no further raffle. The raffles that hold such",
-        "a prize run on."
+        "Removes the Prize Allowlist's entry for `kind` and `address`: it",
+        "admits no further prize. A prize that another entry admits can still",
+        "be raffled, and the raffles that hold a prize it admitted run on."
       ],
       "discriminator": [
         30,
@@ -2325,7 +2325,14 @@
         "",
         "The creator pays its rent and gets it back from `close_raffle`. The Raffle",
         "PDA is also the escrow's authority: it signs the prize out to the winner,",
-        "or back to the creator, and to nobody else."
+        "or back to the creator, and to nobody else.",
+        "",
+        "`create_raffle` doesn't take the end time, the draw fee, the rules or the",
+        "copy of `Config` yet (PIG-141). Until it does, a raffle holds zero for",
+        "`end_ts`, `vault_bump`, `draw_fee_lamports`, `membership_rules`,",
+        "`entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` and",
+        "`rules_hash`, and an empty `rules_uri` and `title`. What those fields say",
+        "of their values below holds from then on."
       ],
       "type": {
         "kind": "struct",
@@ -2578,7 +2585,8 @@
           {
             "name": "rules_hash",
             "docs": [
-              "sha256 of the rules document's exact bytes (spec D20). Never zero."
+              "sha256 of the rules document's exact bytes (spec D20). Never zero",
+              "once `create_raffle` takes it (PIG-141), and zero until then."
             ],
             "type": {
               "array": [
@@ -2591,7 +2599,8 @@
             "name": "rules_uri",
             "docs": [
               "Where the rules document is published, `ar://<id>` today: 1 to",
-              "`MAX_RULES_URI_LEN` bytes."
+              "`MAX_RULES_URI_LEN` bytes once `create_raffle` takes it (PIG-141), and",
+              "empty until then."
             ],
             "type": "string"
           },

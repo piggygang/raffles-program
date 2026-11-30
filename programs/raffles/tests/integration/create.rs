@@ -219,9 +219,8 @@ impl Create {
         }
     }
 
-    /// `fail` for a create that the program's handler refuses, with the
-    /// number of its error. Anchor has let every account through by then, so
-    /// it blames none.
+    /// `fail` for a create that the program refuses with an error of its
+    /// own, which names no account: the number of that error.
     fn refused(&self, test: &mut Test, creator: &Keypair) -> u32 {
         let failed = self.fail(test, creator);
         let logs = failed.meta.pretty_logs();
@@ -230,9 +229,10 @@ impl Create {
         custom_error(&failed)
     }
 
-    /// `fail` for a create that fails at one of its accounts, before the
-    /// handler has its say: `account` is the one that is blamed. An error's
-    /// number alone could be another account's.
+    /// `fail` for a create whose error names one of its accounts, which has
+    /// to be `account`: Anchor's, for an account that isn't what its place
+    /// asks for, and the program's for the metadata it needed and wasn't
+    /// given. The number alone could be about another account.
     fn refused_at(&self, test: &mut Test, creator: &Keypair, account: &str) -> u32 {
         let failed = self.fail(test, creator);
         let logs = failed.meta.pretty_logs();

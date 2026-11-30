@@ -165,6 +165,8 @@ An asset, or a collection of them, that may be a prize (registries §3). The acc
 
 One raffle. The creator pays its rent and `close_raffle` returns it. The Raffle PDA is the escrow's authority: the program signs with the Raffle's seeds to move the prize, and with the vault's own seeds to pay for the draw.
 
+`create_raffle` doesn't take the end time, the draw fee, the rules or the copy of `Config` yet (PIG-141). Until it does, a raffle holds zero for `end_ts`, `vault_bump`, `draw_fee_lamports`, `membership_rules`, `entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` and `rules_hash`, and an empty `rules_uri` and `title`. What the notes below say of those fields holds from then on.
+
 | Offset | Field | Type | Bytes | Notes |
 | ---: | --- | --- | ---: | --- |
 | 0 | discriminator | `[u8; 8]` | 8 | `8f853fad8a0a8ec8` |
@@ -197,8 +199,8 @@ One raffle. The creator pays its rent and `close_raffle` returns it. The Raffle 
 | 513 | `min_duration` | `u32` | 4 | `Config`'s at create: the bound the raffle was checked against |
 | 517 | `max_duration` | `u32` | 4 | `Config`'s at create |
 | 521 | `_reserved` | `[u8; 32]` | 32 | |
-| 553 | `rules_hash` | `[u8; 32]` | 32 | sha256 of the rules document's exact bytes (spec D20). Never zero. |
-| 585 | `rules_uri` | `String` | 4 + length, up to 100 | Where the rules document is published: 1 to 96 bytes, `ar://<id>` today |
+| 553 | `rules_hash` | `[u8; 32]` | 32 | sha256 of the rules document's exact bytes (spec D20). Never zero once PIG-141 lands, and zero until then. |
+| 585 | `rules_uri` | `String` | 4 + length, up to 100 | Where the rules document is published: 1 to 96 bytes once PIG-141 lands, and empty until then. `ar://<id>` today. |
 | 589 + `rules_uri` length | `title` | `String` | 4 + length, up to 68 | The title, as the rules document states it: at most 64 bytes |
 | | **total** | | **753** | With both strings at their longest. The account is always allocated at this size. |
 
