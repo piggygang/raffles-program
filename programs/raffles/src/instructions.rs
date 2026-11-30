@@ -6,6 +6,7 @@
 pub mod accept_authority;
 pub mod allowlist_add;
 pub mod allowlist_remove;
+pub mod create_raffle;
 pub mod creator_add;
 pub mod creator_remove;
 pub mod init_config;
@@ -13,8 +14,8 @@ pub mod set_authority;
 pub mod update_config;
 
 pub use {
-    accept_authority::*, allowlist_add::*, allowlist_remove::*, creator_add::*, creator_remove::*,
-    init_config::*, set_authority::*, update_config::*,
+    accept_authority::*, allowlist_add::*, allowlist_remove::*, create_raffle::*, creator_add::*,
+    creator_remove::*, init_config::*, set_authority::*, update_config::*,
 };
 
 #[cfg(test)]
@@ -50,6 +51,7 @@ mod tests {
             "creator_remove" => CreatorRemove,
             "allowlist_add" => AllowlistAdd,
             "allowlist_remove" => AllowlistRemove,
+            "create_raffle" => CreateRaffle,
         ];
 
         INSTRUCTIONS.assert_table("## 2. The instructions", "", &rows);

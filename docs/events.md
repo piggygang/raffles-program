@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted ([instructions](instructions.md)). Every other one lands with its instruction's issue. |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated` ([instructions](instructions.md)). Every other one lands with its instruction's issue. |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -378,10 +378,11 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - `CreatorAdded.label` is the entry's 32 bytes, padding included.
   - An add's event has what the new entry holds. A remove's names the entry it closed: its fields are the instruction's arguments, which the seeds tie to the entry.
   - A transaction that changes the registries several times, as a Squads proposal for a new partner does, emits an event for each change, in the order they ran ([instructions](instructions.md), section 7).
-- **`create_raffle` (PIG-85, PIG-141, PIG-142).**
-  - `created_by_authority` is true exactly when the creator is `Config.authority`, whether or not it also has a `CreatorEntry`.
+- **`create_raffle` (PIG-85, PIG-141, PIG-142).** PIG-85 landed the event, with the first two below.
+  - `created_by_authority` is true exactly when the creator is `Config.authority`, whether or not it also has a `CreatorEntry`, and whether or not it passed one.
   - `allowlist_kind` and `allowlist_address` are the `PrizeEntry` the instruction was given.
-  - `description` rides in the event and the instruction's data only. PIG-141 sets its limit, which `create_raffle`'s transaction size bounds.
+  - Every field named like one of the Raffle's is read from the Raffle once it is written. So the fields PIG-141 fills are zero until it lands, as they are in the account: `end_ts`, `draw_fee_lamports`, the rules, the cap, the bonus and the bounds, `rules_hash`, `rules_uri` and `title`.
+  - `description` rides in the event and the instruction's data only, and is empty until PIG-141 takes it as an argument. PIG-141 sets its limit, which `create_raffle`'s transaction size bounds: the largest create is 591 bytes of 1,232 today ([instructions](instructions.md), section 3).
 - **`claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145).**
   - `nfts` are the mints and assets in the order of `rule_indexes`. A Token Metadata pig's mint comes from its token account, since the claim isn't passed the mint (PIG-133 §6).
   - `range.start` is `total_entries` before the claim, also when `count` is zero.

@@ -191,6 +191,54 @@ fn the_seed_prefixes_are_the_idls_constants() {
     );
 }
 
+/// The seeds the IDL gives `account` of `instruction`, and the program it
+/// derives the address under: the raffles program, unless it names another.
+/// `value` is what a seed that isn't a constant stands for: an argument, an
+/// account's address, or a field of an account.
+fn derived(
+    idl: &serde_json::Value,
+    instruction: &str,
+    account: &str,
+    value: &dyn Fn(&str) -> Vec<u8>,
+) -> (Pubkey, u8) {
+    let bytes = |seed: &serde_json::Value| -> Vec<u8> {
+        seed["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|byte| u8::try_from(byte.as_u64().unwrap()).unwrap())
+            .collect()
+    };
+    let pda = &idl["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["name"] == instruction)
+        .unwrap()["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["name"] == account)
+        .unwrap()["pda"];
+    let seeds: Vec<Vec<u8>> = pda["seeds"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the IDL gives {instruction}'s {account} no seeds"))
+        .iter()
+        .map(|seed| match seed["kind"].as_str().unwrap() {
+            "const" => bytes(seed),
+            "arg" | "account" => value(seed["path"].as_str().unwrap()),
+            other => panic!("a seed of kind {other}"),
+        })
+        .collect();
+    let seeds: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+    let program = match pda["program"]["kind"].as_str() {
+        None => ID,
+        Some("const") => Pubkey::try_from(bytes(&pda["program"]).as_slice()).unwrap(),
+        Some(other) => panic!("a program of kind {other}"),
+    };
+    Pubkey::find_program_address(&seeds, &program)
+}
+
 /// A registry entry's address derives from its instruction's arguments, and
 /// the IDL says how: the seeds it gives `creator_entry` and `prize_entry`.
 /// `pda` is written by hand, and derives the same address from the same
@@ -210,48 +258,93 @@ fn the_registry_entries_are_where_the_idl_derives_them() {
         "kind" => vec![kind],
         other => panic!("no argument {other}"),
     };
-    let derived = |instruction: &str, account: &str| {
-        let seeds: Vec<Vec<u8>> = idl["instructions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|each| each["name"] == instruction)
-            .unwrap()["accounts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|each| each["name"] == account)
-            .unwrap()["pda"]["seeds"]
-            .as_array()
-            .unwrap_or_else(|| panic!("the IDL gives {instruction}'s {account} no seeds"))
-            .iter()
-            .map(|seed| match seed["kind"].as_str().unwrap() {
-                "const" => seed["value"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|byte| u8::try_from(byte.as_u64().unwrap()).unwrap())
-                    .collect(),
-                "arg" => argument(seed["path"].as_str().unwrap()),
-                other => panic!("a seed of kind {other}"),
-            })
-            .collect();
-        let seeds: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
-        Pubkey::find_program_address(&seeds, &ID)
-    };
 
     for instruction in ["creator_add", "creator_remove"] {
         assert_eq!(
-            derived(instruction, "creator_entry"),
+            derived(&idl, instruction, "creator_entry", &argument),
             pda::creator_entry(&wallet),
             "{instruction}"
         );
     }
     for instruction in ["allowlist_add", "allowlist_remove"] {
         assert_eq!(
-            derived(instruction, "prize_entry"),
+            derived(&idl, instruction, "prize_entry", &argument),
             pda::prize_entry(kind, &address),
             "{instruction}"
         );
     }
+}
+
+/// `create_raffle` derives its addresses from its accounts and its `nonce`,
+/// and two of them under other programs: the prize's Token Metadata account
+/// and the Raffle's associated token account. `pda` has each one.
+#[test]
+fn the_accounts_of_create_raffle_are_where_the_idl_derives_them() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let (creator, prize_mint, address, kind, nonce) = (
+        Pubkey::new_from_array([7; 32]),
+        Pubkey::new_from_array([8; 32]),
+        Pubkey::new_from_array([9; 32]),
+        0_u8,
+        0x0807_0605_0403_0201_u64,
+    );
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    // An account as a seed is its address, and an argument its bytes. The
+    // prize's entry is the one address made of an account's own fields: no
+    // client can derive it without the entry, and `pda` takes the two values.
+    let value = |path: &str| match path {
+        "creator" => creator.to_bytes().to_vec(),
+        "prize_mint" => prize_mint.to_bytes().to_vec(),
+        "raffle" => raffle.to_bytes().to_vec(),
+        "nonce" => nonce.to_le_bytes().to_vec(),
+        "prize_entry.kind" => vec![kind],
+        "prize_entry.address" => address.to_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+    let at = |account: &str| derived(&idl, "create_raffle", account, &value);
+
+    assert_eq!(at("config"), pda::config());
+    assert_eq!(at("creator_entry"), pda::creator_entry(&creator));
+    assert_eq!(at("prize_entry"), pda::prize_entry(kind, &address));
+    assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+    assert_eq!(at("prize_metadata"), pda::token_metadata(&prize_mint));
+    assert_eq!(at("escrow"), pda::token_escrow(&raffle, &prize_mint));
+}
+
+/// An optional account that isn't there is the program's own address in its
+/// place: Anchor's convention, which the client follows for `create_raffle`'s
+/// two.
+#[test]
+fn an_optional_account_that_is_not_passed_is_the_programs_address() {
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let accounts = |creator_entry, prize_metadata| client::accounts::CreateRaffle {
+        creator: key(1),
+        config: pda::config().0,
+        creator_entry,
+        prize_entry: key(2),
+        raffle: key(3),
+        prize_mint: key(4),
+        prize_metadata,
+        creator_token: key(5),
+        escrow: key(6),
+        token_program: key(7),
+        associated_token_program: key(8),
+        system_program: key(9),
+        event_authority: pda::event_authority().0,
+        program: ID,
+    };
+
+    let without = accounts(None, None).to_account_metas(None);
+    let with = accounts(Some(key(10)), Some(key(11))).to_account_metas(None);
+
+    // The same accounts in the same places, whichever are there.
+    assert_eq!(without.len(), with.len());
+    for (index, name) in [(2, "creator_entry"), (6, "prize_metadata")] {
+        assert_eq!(without[index].pubkey, ID, "{name}");
+        assert!(
+            !without[index].is_signer && !without[index].is_writable,
+            "{name}"
+        );
+    }
+    assert_eq!((with[2].pubkey, with[6].pubkey), (key(10), key(11)));
 }

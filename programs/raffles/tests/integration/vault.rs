@@ -1,6 +1,7 @@
 //! The authority as a Squads vault (registries §6): every instruction of the
 //! authority, run as a vault transaction of the Squads v4 program that
-//! mainnet runs.
+//! mainnet runs. A vault creates raffles too: the authority's for a DAO
+//! Drop, and a partner's own as a creator of the registry.
 //!
 //! A vault holds no key. It signs only inside Squads'
 //! `vault_transaction_execute`, once enough of the multisig's members have
@@ -10,20 +11,22 @@
 use {
     crate::{
         harness::{
-            accept_authority, allowlist_add, allowlist_remove, creator_add, creator_remove,
-            decode_event, init_config, label, set_authority, settings, update_config, Sent, Test,
+            accept_authority, allowlist_add, allowlist_remove, create_raffle,
+            create_raffle_accounts, creator_add, creator_remove, decode_event, init_config, label,
+            set_authority, settings, update_config, Sent, Test,
         },
-        metaplex::{collection_nft, core_collection, token},
+        metaplex::{collection_item, collection_nft, core_collection, give, nft, token},
         squads::{self, Vault},
     },
-    anchor_lang::{error::ErrorCode, prelude::Pubkey},
+    anchor_lang::{error::ErrorCode, prelude::Pubkey, solana_program::program_pack::Pack},
+    anchor_spl::token::spl_token,
     raffles::{
         error::RaffleError,
         events::{
             AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
-            CreatorRemoved, PrizeAllowlisted, PrizeDelisted,
+            CreatorRemoved, PrizeAllowlisted, PrizeDelisted, RaffleCreated,
         },
-        state::{Config, ConfigUpdate, CreatorEntry, PrizeEntry, PrizeKind},
+        state::{Config, ConfigUpdate, CreatorEntry, EscrowKind, PrizeEntry, PrizeKind, Raffle},
     },
     raffles_client::pda,
     solana_keypair::Keypair,
@@ -36,6 +39,16 @@ fn assert_emitted_under_the_vault(sent: &Sent) {
     let events = sent.events();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].stack_height, 3);
+}
+
+/// A vault's create runs inside Squads' one instruction, with Squads' own
+/// work on top, so it has far less compute to spare than a wallet's. The
+/// whole transaction, the last approval included, has to stay within what
+/// that one instruction gets by default: then whoever executes it needs no
+/// budget instruction.
+fn assert_fits_one_instructions_compute(sent: &Sent) {
+    let units = sent.meta.compute_units_consumed;
+    assert!(units < 200_000, "{units}");
 }
 
 fn pause() -> ConfigUpdate {
@@ -343,6 +356,131 @@ fn a_vault_onboards_a_partner_in_one_transaction() {
             address: token,
         }
     );
+}
+
+/// A DAO Drop is the vault's own raffle (spec §4). The vault gets no way
+/// around the allowlist, so its proposal lists the prize and creates the
+/// raffle in one vault transaction (registries RD5). The vault needs no
+/// `CreatorEntry`, signs the prize over, and pays for what the two
+/// instructions create.
+#[test]
+fn a_vault_allowlists_a_prize_and_raffles_it_in_one_transaction() {
+    let (mut test, vault) = handed_over();
+    let prize = nft(&mut test);
+    // The vault holds the prize in its own associated token account.
+    give(&mut test, prize, vault.address, 1);
+    let mut accounts = create_raffle_accounts(vault.address, 1, prize, PrizeKind::Mint, prize);
+    accounts.creator_entry = None;
+    accounts.prize_metadata = None;
+    let before = test.lamports(&vault.address);
+
+    let sent = vault.run_all(
+        &mut test,
+        &[
+            allowlist_add(vault.address, PrizeKind::Mint, prize),
+            create_raffle(&accounts, 1, 1),
+        ],
+    );
+
+    let (address, bump) = pda::raffle(&vault.address, 1);
+    assert_eq!(address, accounts.raffle);
+    let raffle = test.raffle(&address).unwrap();
+    // Cluster time is zero here: no test of the vault sets it.
+    assert_eq!(
+        raffle,
+        Raffle::new(bump, vault.address, 1, EscrowKind::Token, prize, 1, 0)
+    );
+    assert_eq!(test.tokens(&accounts.escrow), 1);
+    assert_eq!(test.tokens(&accounts.creator_token), 0);
+    assert_eq!(test.token_account(&accounts.escrow).unwrap().owner, address);
+    // The entry's rent, the Raffle's and the escrow's.
+    let rents: u64 = [
+        PrizeEntry::SPACE,
+        Raffle::SPACE,
+        spl_token::state::Account::LEN,
+    ]
+    .iter()
+    .map(|&space| test.svm.minimum_balance_for_rent_exemption(space))
+    .sum();
+    assert_eq!(test.lamports(&vault.address), before - rents);
+
+    let events = sent.events();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|event| event.stack_height == 3));
+    assert_eq!(
+        decode_event::<PrizeAllowlisted>(&events[0].data),
+        PrizeAllowlisted {
+            kind: PrizeKind::Mint.into(),
+            address: prize,
+        }
+    );
+    let created = decode_event::<RaffleCreated>(&events[1].data);
+    assert_eq!(created.raffle, address);
+    assert_eq!(created.creator, vault.address);
+    assert!(created.created_by_authority);
+    assert_eq!(
+        (created.allowlist_kind, created.allowlist_address),
+        (PrizeKind::Mint.into(), prize)
+    );
+    assert_fits_one_instructions_compute(&sent);
+}
+
+/// A partner can create from a Squads vault of its own (registries §7b): an
+/// address off the curve, with an entry like any other creator's. The largest
+/// create there is, a collection's NFT under an entry of the registry, fits
+/// a vault transaction.
+#[test]
+fn a_partners_vault_creates_a_raffle_with_its_entry() {
+    let mut test = Test::new();
+    test.init_config(settings(0));
+    let deployer = test.deployer.insecure_clone();
+    let partner = Vault::new(&mut test);
+    assert!(!partner.address.is_on_curve());
+    let collection = collection_nft(&mut test);
+    let item = collection_item(&mut test, collection, true);
+    give(&mut test, item, partner.address, 1);
+    let accounts =
+        create_raffle_accounts(partner.address, 1, item, PrizeKind::Collection, collection);
+
+    // Before the partner is onboarded, its vault creates nothing.
+    let mut without_entry =
+        create_raffle_accounts(partner.address, 1, item, PrizeKind::Collection, collection);
+    without_entry.creator_entry = None;
+    test.send(
+        &[allowlist_add(
+            deployer.pubkey(),
+            PrizeKind::Collection,
+            collection,
+        )],
+        &[&deployer],
+    );
+    assert_eq!(
+        partner.run_err(&mut test, create_raffle(&without_entry, 1, 1)),
+        u32::from(RaffleError::CreatorNotApproved)
+    );
+
+    test.send(
+        &[creator_add(
+            deployer.pubkey(),
+            partner.address,
+            label("Partner X"),
+        )],
+        &[&deployer],
+    );
+    let sent = partner.run(&mut test, create_raffle(&accounts, 1, 1));
+
+    let raffle = test.raffle(&accounts.raffle).unwrap();
+    assert_eq!(raffle.creator, partner.address);
+    assert_eq!(raffle.prize_mint, item);
+    assert_eq!(test.tokens(&accounts.escrow), 1);
+    let created = sent.event::<RaffleCreated>();
+    assert!(!created.created_by_authority);
+    assert_eq!(
+        (created.allowlist_kind, created.allowlist_address),
+        (PrizeKind::Collection.into(), collection)
+    );
+    assert_emitted_under_the_vault(&sent);
+    assert_fits_one_instructions_compute(&sent);
 }
 
 /// Rotating the GM bot's key is one proposal too (registries §7f): the new

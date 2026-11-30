@@ -79,4 +79,14 @@ pub mod raffles {
     ) -> Result<()> {
         instructions::allowlist_remove::handle_allowlist_remove(ctx, kind, address)
     }
+
+    /// Creates a raffle and escrows its prize: `prize_amount` base units of
+    /// the prize mint, which an entry of the Prize Allowlist has to admit.
+    /// The creator is the authority, or a wallet of the Creator Registry.
+    /// `nonce` is the creator's own number for the raffle: with the creator
+    /// it makes the raffle's address, so a creator uses each one once at a
+    /// time.
+    pub fn create_raffle(ctx: Context<CreateRaffle>, nonce: u64, prize_amount: u64) -> Result<()> {
+        instructions::create_raffle::handle_create_raffle(ctx, nonce, prize_amount)
+    }
 }
