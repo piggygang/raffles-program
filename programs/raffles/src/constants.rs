@@ -1,7 +1,8 @@
 //! PDA seed prefixes, the timers the spec fixes, the limits that size the
-//! accounts, and the one address the program reads that isn't its own.
-//! `#[constant]` also publishes a value in the IDL, which knows no `usize`, so
-//! the limits clients need are `u8`.
+//! accounts and the arguments, what the draw fee is made of, and the one
+//! address the program reads that isn't its own. `#[constant]` also publishes
+//! a value in the IDL, which knows no `usize`, so what clients need has a
+//! sized type.
 
 use anchor_lang::{prelude::*, solana_program::bpf_loader_upgradeable};
 
@@ -99,6 +100,32 @@ pub const MAX_RULES_URI_LEN: u8 = 96;
 #[constant]
 pub const MAX_TITLE_LEN: u8 = 64;
 
+/// The longest description `create_raffle` takes, in bytes. No account keeps
+/// it: it is in the instruction's data and in `RaffleCreated`. The largest
+/// create still has to fit a Squads vault transaction with it.
+#[constant]
+pub const MAX_DESCRIPTION_LEN: u8 = 100;
+
+// The draw fee: what a creator puts into its raffle's vault at create
+// (`Raffle::draw_fee`). The provider is ORAO VRF (PIG-114).
+
+/// Randomness requests the draw fee pays for: the first, and the re-requests
+/// after it. A re-request is made while the request before it is still
+/// pending, so the fee covers this many at once.
+#[constant]
+pub const DRAW_FEE_REQUESTS: u8 = 3;
+
+/// What the draw fee holds for the provider's own fee, per request: ORAO's on
+/// mainnet. Devnet's is lower.
+#[constant]
+pub const VRF_REQUEST_FEE_LAMPORTS: u64 = 500_000;
+
+/// Bytes of the provider's request account while it is pending. The vault
+/// pays its rent with each request, and has most of it back once the request
+/// is fulfilled.
+#[constant]
+pub const VRF_REQUEST_SPACE: u16 = 749;
+
 #[cfg(test)]
 mod tests {
     use {
@@ -187,10 +214,27 @@ mod tests {
             ("MAX_ENTRY_RANGES", u64::try_from(MAX_ENTRY_RANGES).unwrap()),
             ("MAX_RULES_URI_LEN", u64::from(MAX_RULES_URI_LEN)),
             ("MAX_TITLE_LEN", u64::from(MAX_TITLE_LEN)),
+            ("MAX_DESCRIPTION_LEN", u64::from(MAX_DESCRIPTION_LEN)),
+            ("DRAW_FEE_REQUESTS", u64::from(DRAW_FEE_REQUESTS)),
+            ("VRF_REQUEST_FEE_LAMPORTS", VRF_REQUEST_FEE_LAMPORTS),
+            ("VRF_REQUEST_SPACE", u64::from(VRF_REQUEST_SPACE)),
         ]
         .map(|(name, value)| format!("| `{name}` | {} |", grouped(value)));
 
         assert_table("## 6. Constants", "", &rows);
+    }
+
+    /// The rent in the draw fee is of the account ORAO allocates for a
+    /// request before it is fulfilled, its discriminator included: ORAO's own
+    /// figure, which this build is held to. ORAO's fee is in its network
+    /// state, a cluster's account: 500,000 lamports on mainnet when PIG-114
+    /// read it.
+    #[test]
+    fn a_requests_space_is_what_orao_allocates_for_a_pending_request() {
+        assert_eq!(
+            usize::from(VRF_REQUEST_SPACE),
+            8 + orao_solana_vrf::state::RandomnessV2::PENDING_SIZE
+        );
     }
 
     #[test]

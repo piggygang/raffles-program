@@ -175,7 +175,9 @@ where
 ///   field with its type and size, and the total: those rows and no others
 ///
 /// An `Option` is one byte, then its value if it has one. The sample has to
-/// give each one a value, so the table can say how long that makes it.
+/// give each one a value, so the table can say how long that makes it. A
+/// `String` is its length in four bytes, then its text. The sample has to
+/// carry each one at its longest, so the table can say how long that is.
 pub fn assert_arguments<T>(name: &str, sample: &T, fields: &[Field])
 where
     T: AnchorSerialize + AnchorDeserialize + PartialEq + Debug,
@@ -201,6 +203,9 @@ where
                 );
                 least += 1;
                 format!("| `{field_name}` | `{ty}` | 1 or {len} |")
+            } else if ty == "String" {
+                least += 4;
+                format!("| `{field_name}` | `{ty}` | 4 + length, up to {len} |")
             } else {
                 least += len;
                 format!("| `{field_name}` | `{ty}` | {len} |")

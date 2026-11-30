@@ -57,6 +57,20 @@ pub enum RaffleError {
     PrizeNotNft,
     #[msg("the prize amount is zero")]
     InvalidPrizeAmount,
+    #[msg("the raffle's end isn't between the shortest and the longest duration from now")]
+    InvalidDuration,
+    #[msg("the raffle's entry cap isn't between 1 and the config's")]
+    InvalidRaffleCap,
+    #[msg("the Full Gang bonus isn't the config's")]
+    FullGangBonusMismatch,
+    #[msg("the rules hash is all zero")]
+    InvalidRulesHash,
+    #[msg("the rules URI is empty, or longer than the program allows")]
+    InvalidRulesUri,
+    #[msg("the title is empty, or longer than the program allows")]
+    InvalidTitle,
+    #[msg("the description is longer than the program allows")]
+    InvalidDescription,
 }
 
 #[cfg(test)]
@@ -93,6 +107,13 @@ mod tests {
         RaffleError::PrizeCollectionUnverified,
         RaffleError::PrizeNotNft,
         RaffleError::InvalidPrizeAmount,
+        RaffleError::InvalidDuration,
+        RaffleError::InvalidRaffleCap,
+        RaffleError::FullGangBonusMismatch,
+        RaffleError::InvalidRulesHash,
+        RaffleError::InvalidRulesUri,
+        RaffleError::InvalidTitle,
+        RaffleError::InvalidDescription,
     ];
 
     #[test]
@@ -126,5 +147,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::InvalidPrizeAddress), 6019);
         assert_eq!(u32::from(RaffleError::CreatorNotApproved), 6020);
         assert_eq!(u32::from(RaffleError::InvalidPrizeAmount), 6024);
+        assert_eq!(u32::from(RaffleError::InvalidDuration), 6025);
+        assert_eq!(u32::from(RaffleError::InvalidDescription), 6031);
     }
 }

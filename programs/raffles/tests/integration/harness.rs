@@ -19,10 +19,13 @@ use {
         LiteSVM,
     },
     raffles::{
-        constants::PROGRAM_DATA,
+        constants::{
+            DRAW_FEE_REQUESTS, MAX_DESCRIPTION_LEN, MAX_RULES_URI_LEN, MAX_TITLE_LEN, PROGRAM_DATA,
+            VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE,
+        },
         state::{
             Config, ConfigSettings, ConfigUpdate, CreatorEntry, MembershipRule, PrizeEntry,
-            PrizeKind, Raffle, RuleKind,
+            PrizeKind, Raffle, RaffleTerms, RuleKind,
         },
     },
     raffles_client::{pda, EVENT_TAG},
@@ -227,11 +230,27 @@ impl Test {
         key
     }
 
-    /// Sets the cluster time, which an entry records when it is added.
+    /// Sets the cluster time, which an entry records when it is added, and
+    /// which a raffle's end is counted from.
     pub fn set_time(&mut self, unix_timestamp: i64) {
         let mut clock: Clock = self.svm.get_sysvar();
         clock.unix_timestamp = unix_timestamp;
         self.svm.set_sysvar(&clock);
+    }
+
+    /// The cluster time: zero until a test sets it.
+    pub fn now(&self) -> i64 {
+        self.svm.get_sysvar::<Clock>().unix_timestamp
+    }
+
+    /// The draw fee a create moves into its raffle's vault at this VM's rent
+    /// (docs/account-model.md, section 3): what three requests cost while
+    /// all of them are pending, and the least the vault itself may hold.
+    pub fn draw_fee(&self) -> u64 {
+        let rent = |space| self.svm.minimum_balance_for_rent_exemption(space);
+        u64::from(DRAW_FEE_REQUESTS)
+            * (VRF_REQUEST_FEE_LAMPORTS + rent(usize::from(VRF_REQUEST_SPACE)))
+            + rent(0)
     }
 
     /// An account of the program's, away from the config's seed, that reads
@@ -283,6 +302,15 @@ pub fn wire_size(message: &Message) -> usize {
         + (length(keys) + 32 * keys)
         + 32
         + (length(message.instructions.len()) + instructions)
+}
+
+/// `1232` as the documents write it: `1,232`.
+pub fn grouped(number: usize) -> String {
+    let digits = number.to_string();
+    match digits.len() {
+        0..=3 => digits,
+        length => format!("{},{}", &digits[..length - 3], &digits[length - 3..]),
+    }
 }
 
 /// A transaction that went through.
@@ -432,6 +460,32 @@ pub fn settings(seed: u8) -> ConfigSettings {
     }
 }
 
+/// Terms that `settings` admit for a raffle created at `now`: a week, the
+/// config's own cap and bonus, and a rules document where the generators
+/// publish one (rules §2). A test changes what it is about.
+pub fn terms(now: i64) -> RaffleTerms {
+    RaffleTerms {
+        end_ts: now + 7 * 86_400,
+        entry_cap: 10,
+        full_gang_bonus: 3,
+        rules_hash: [9; 32],
+        rules_uri: "ar://bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U".into(),
+        title: "Piggy Gang #4521".into(),
+        description: "Hold a Piggy, win a Piggy.".into(),
+    }
+}
+
+/// `terms` with every string at its longest: what the largest create has in
+/// its data.
+pub fn longest_terms(now: i64) -> RaffleTerms {
+    RaffleTerms {
+        rules_uri: "u".repeat(usize::from(MAX_RULES_URI_LEN)),
+        title: "t".repeat(usize::from(MAX_TITLE_LEN)),
+        description: "d".repeat(usize::from(MAX_DESCRIPTION_LEN)),
+        ..terms(now)
+    }
+}
+
 /// `text` as a `CreatorEntry`'s label: padded with zero bytes.
 pub fn label(text: &str) -> [u8; CreatorEntry::LABEL_LEN] {
     let mut label = [0; CreatorEntry::LABEL_LEN];
@@ -577,7 +631,8 @@ pub fn allowlist_remove(authority: Pubkey, kind: impl Into<u8>, address: Pubkey)
 ///
 /// The two optional accounts are both there: the creator's entry, which the
 /// authority leaves out, and the prize's metadata, which only a `Collection`
-/// entry reads. A test changes what it is about.
+/// entry reads. The vault is the raffle's own. A test changes what it is
+/// about.
 pub fn create_raffle_accounts(
     creator: Pubkey,
     nonce: u64,
@@ -592,6 +647,7 @@ pub fn create_raffle_accounts(
         creator_entry: Some(pda::creator_entry(&creator).0),
         prize_entry: pda::prize_entry(kind.into(), &address).0,
         raffle,
+        vault: pda::vault(&raffle).0,
         prize_mint,
         prize_metadata: Some(pda::token_metadata(&prize_mint).0),
         creator_token: get_associated_token_address(&creator, &prize_mint),
@@ -610,12 +666,14 @@ pub fn create_raffle(
     accounts: &raffles::accounts::CreateRaffle,
     nonce: u64,
     prize_amount: u64,
+    terms: &RaffleTerms,
 ) -> Instruction {
     Instruction::new_with_bytes(
         raffles::ID,
         &raffles::instruction::CreateRaffle {
             nonce,
             prize_amount,
+            terms: terms.clone(),
         }
         .data(),
         accounts.to_account_metas(None),

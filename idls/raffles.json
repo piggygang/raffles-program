@@ -266,12 +266,16 @@
     {
       "name": "create_raffle",
       "docs": [
-        "Creates a raffle and escrows its prize: `prize_amount` base units of",
-        "the prize mint, which an entry of the Prize Allowlist has to admit.",
-        "The creator is the authority, or a wallet of the Creator Registry.",
-        "`nonce` is the creator's own number for the raffle: with the creator",
-        "it makes the raffle's address, so a creator uses each one once at a",
-        "time."
+        "Creates a raffle, escrows its prize and pays for its draw. The prize",
+        "is `prize_amount` base units of the prize mint, which an entry of the",
+        "Prize Allowlist has to admit. The creator is the authority, or a",
+        "wallet of the Creator Registry. `nonce` is the creator's own number",
+        "for the raffle: with the creator it makes the raffle's address, so a",
+        "creator uses each one once at a time. `terms` are what the raffle's",
+        "rules document states: when it ends, its entry cap, the Full Gang",
+        "bonus and its title, with the document's hash and URI and the",
+        "organizer's description. The raffle keeps the config's membership",
+        "rules, bonus and duration bounds as they are at that moment."
       ],
       "discriminator": [
         226,
@@ -288,9 +292,9 @@
           "name": "creator",
           "docs": [
             "Creates the raffle: `Config.authority`, or a wallet with an entry in",
-            "the Creator Registry. It pays the Raffle's rent and the escrow's, and",
-            "signs the prize over. A reclaimed prize and the rent return to it and",
-            "to nobody else."
+            "the Creator Registry. It pays the Raffle's rent, the escrow's and the",
+            "draw fee, and signs the prize over. A reclaimed prize, the rent and",
+            "what the draw leaves of the fee return to it and to nobody else."
           ],
           "writable": true,
           "signer": true
@@ -401,6 +405,34 @@
               {
                 "kind": "arg",
                 "path": "nonce"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "The raffle's draw-fee vault: a system account without data, which the",
+            "creator funds here and the draw pays the VRF provider from. Its",
+            "address is known before the raffle exists, so anyone can have sent",
+            "lamports to it already."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle"
               }
             ]
           }
@@ -643,6 +675,14 @@
         {
           "name": "prize_amount",
           "type": "u64"
+        },
+        {
+          "name": "terms",
+          "type": {
+            "defined": {
+              "name": "RaffleTerms"
+            }
+          }
         }
       ]
     },
@@ -1434,6 +1474,41 @@
       "code": 6024,
       "name": "InvalidPrizeAmount",
       "msg": "the prize amount is zero"
+    },
+    {
+      "code": 6025,
+      "name": "InvalidDuration",
+      "msg": "the raffle's end isn't between the shortest and the longest duration from now"
+    },
+    {
+      "code": 6026,
+      "name": "InvalidRaffleCap",
+      "msg": "the raffle's entry cap isn't between 1 and the config's"
+    },
+    {
+      "code": 6027,
+      "name": "FullGangBonusMismatch",
+      "msg": "the Full Gang bonus isn't the config's"
+    },
+    {
+      "code": 6028,
+      "name": "InvalidRulesHash",
+      "msg": "the rules hash is all zero"
+    },
+    {
+      "code": 6029,
+      "name": "InvalidRulesUri",
+      "msg": "the rules URI is empty, or longer than the program allows"
+    },
+    {
+      "code": 6030,
+      "name": "InvalidTitle",
+      "msg": "the title is empty, or longer than the program allows"
+    },
+    {
+      "code": 6031,
+      "name": "InvalidDescription",
+      "msg": "the description is longer than the program allows"
     }
   ],
   "types": [
@@ -2325,14 +2400,7 @@
         "",
         "The creator pays its rent and gets it back from `close_raffle`. The Raffle",
         "PDA is also the escrow's authority: it signs the prize out to the winner,",
-        "or back to the creator, and to nobody else.",
-        "",
-        "`create_raffle` doesn't take the end time, the draw fee, the rules or the",
-        "copy of `Config` yet (PIG-141). Until it does, a raffle holds zero for",
-        "`end_ts`, `vault_bump`, `draw_fee_lamports`, `membership_rules`,",
-        "`entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` and",
-        "`rules_hash`, and an empty `rules_uri` and `title`. What those fields say",
-        "of their values below holds from then on."
+        "or back to the creator, and to nobody else."
       ],
       "type": {
         "kind": "struct",
@@ -2543,8 +2611,8 @@
           {
             "name": "entry_cap",
             "docs": [
-              "The cap this raffle applies: `Config::entry_cap` at create, or the",
-              "creator's lower override (spec D6)."
+              "The cap this raffle applies: the one its creator set, at most",
+              "`Config::entry_cap` at create (spec D6)."
             ],
             "type": "u8"
           },
@@ -2585,8 +2653,7 @@
           {
             "name": "rules_hash",
             "docs": [
-              "sha256 of the rules document's exact bytes (spec D20). Never zero",
-              "once `create_raffle` takes it (PIG-141), and zero until then."
+              "sha256 of the rules document's exact bytes (spec D20). Never zero."
             ],
             "type": {
               "array": [
@@ -2599,15 +2666,14 @@
             "name": "rules_uri",
             "docs": [
               "Where the rules document is published, `ar://<id>` today: 1 to",
-              "`MAX_RULES_URI_LEN` bytes once `create_raffle` takes it (PIG-141), and",
-              "empty until then."
+              "`MAX_RULES_URI_LEN` bytes."
             ],
             "type": "string"
           },
           {
             "name": "title",
             "docs": [
-              "The title, as the rules document states it: at most `MAX_TITLE_LEN`",
+              "The title, as the rules document states it: 1 to `MAX_TITLE_LEN`",
               "bytes."
             ],
             "type": "string"
@@ -2792,6 +2858,86 @@
       }
     },
     {
+      "name": "RaffleTerms",
+      "docs": [
+        "What a creator decides about its raffle beyond the prize, as",
+        "`create_raffle` takes it.",
+        "",
+        "The end time, the cap, the bonus and the title are the ones the raffle's",
+        "rules document states, and the hash and the URI are that document's own",
+        "(rules §4). The program can't read the document. It holds the terms to",
+        "`Config` instead: a create that states a cap, a bonus or an end which",
+        "`Config` no longer allows fails, and no raffle contradicts its own rules",
+        "(rules §7, spec E-I7)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "end_ts",
+            "docs": [
+              "Cluster time at which entries close and the draw opens. Counted from",
+              "the create, it is `Config`'s shortest duration away at the least and",
+              "its longest at the most."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "entry_cap",
+            "docs": [
+              "The per-wallet cap the raffle applies: 1 to `Config::entry_cap` (spec",
+              "D6). A GM raffle takes 1."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "full_gang_bonus",
+            "docs": [
+              "The Full Gang bonus the rules document states. It has to be",
+              "`Config`'s: a creator doesn't choose it."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "rules_hash",
+            "docs": [
+              "sha256 of the rules document's exact bytes: never all zero (spec D20)."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "rules_uri",
+            "docs": [
+              "Where the rules document is published: 1 to `MAX_RULES_URI_LEN` bytes.",
+              "The program doesn't read the scheme."
+            ],
+            "type": "string"
+          },
+          {
+            "name": "title",
+            "docs": [
+              "The title, as the rules document states it: 1 to `MAX_TITLE_LEN`",
+              "bytes."
+            ],
+            "type": "string"
+          },
+          {
+            "name": "description",
+            "docs": [
+              "The organizer's free text: at most `MAX_DESCRIPTION_LEN` bytes, or",
+              "none. The Raffle doesn't keep it: `RaffleCreated` carries it."
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    {
       "name": "WinnerDrawn",
       "docs": [
         "The randomness arrived and the winner is recorded: the raffle is Drawn."
@@ -2887,6 +3033,16 @@
       "value": "[99, 114, 101, 97, 116, 111, 114]"
     },
     {
+      "name": "DRAW_FEE_REQUESTS",
+      "docs": [
+        "Randomness requests the draw fee pays for: the first, and the re-requests",
+        "after it. A re-request is made while the request before it is still",
+        "pending, so the fee covers this many at once."
+      ],
+      "type": "u8",
+      "value": "3"
+    },
+    {
       "name": "FULL_GANG",
       "docs": [
         "`EntryPosition::collections_seen` once an NFT of every membership rule is",
@@ -2894,6 +3050,16 @@
       ],
       "type": "u8",
       "value": "7"
+    },
+    {
+      "name": "MAX_DESCRIPTION_LEN",
+      "docs": [
+        "The longest description `create_raffle` takes, in bytes. No account keeps",
+        "it: it is in the instruction's data and in `RaffleCreated`. The largest",
+        "create still has to fit a Squads vault transaction with it."
+      ],
+      "type": "u8",
+      "value": "100"
     },
     {
       "name": "MAX_ENTRY_CAP",
@@ -2962,6 +3128,25 @@
       ],
       "type": "bytes",
       "value": "[118, 97, 117, 108, 116]"
+    },
+    {
+      "name": "VRF_REQUEST_FEE_LAMPORTS",
+      "docs": [
+        "What the draw fee holds for the provider's own fee, per request: ORAO's on",
+        "mainnet. Devnet's is lower."
+      ],
+      "type": "u64",
+      "value": "500000"
+    },
+    {
+      "name": "VRF_REQUEST_SPACE",
+      "docs": [
+        "Bytes of the provider's request account while it is pending. The vault",
+        "pays its rent with each request, and has most of it back once the request",
+        "is fulfilled."
+      ],
+      "type": "u16",
+      "value": "749"
     }
   ]
 }

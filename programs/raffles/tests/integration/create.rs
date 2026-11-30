@@ -1,18 +1,17 @@
 //! `create_raffle` (docs/instructions.md): who may create a raffle, what
-//! admits its prize, what the Raffle and its escrow hold afterwards, each way
-//! the create fails, and the event it emits.
+//! admits its prize, what its terms have to be, what the Raffle, its escrow
+//! and its vault hold afterwards, each way the create fails, and the event it
+//! emits.
 //!
-//! The end time, the draw fee, the rules and the copy of `Config` land with
-//! PIG-141, and Core prizes with PIG-142. Until then a raffle holds zero for
-//! each of the first, which the tests here pin, and no Core asset is a prize.
+//! Core prizes land with PIG-142: until then no Core asset is a prize.
 
 use {
     crate::{
         harness::{
             accept_authority, allowlist_add, allowlist_remove, create_raffle,
             create_raffle_accounts, creator_add, creator_remove, custom_error, decode_event,
-            failed_account, failed_program, label, set_authority, settings, update_config,
-            wire_size, Sent, Test, LAMPORTS_PER_SOL, MAX_TRANSACTION_BYTES,
+            failed_account, failed_program, grouped, label, longest_terms, set_authority, settings,
+            terms, update_config, wire_size, Sent, Test, LAMPORTS_PER_SOL, MAX_TRANSACTION_BYTES,
         },
         metaplex::{
             burn_nft, collection_asset, collection_item, collection_nft, core_collection,
@@ -38,11 +37,12 @@ use {
     },
     litesvm::types::FailedTransactionMetadata,
     raffles::{
+        constants::MAX_DESCRIPTION_LEN,
         error::RaffleError,
         events::RaffleCreated,
         state::{
-            CancelReason, ConfigUpdate, EscrowKind, MembershipRule, PrizeEntry, PrizeKind, Raffle,
-            RaffleState,
+            CancelReason, ConfigSettings, ConfigUpdate, Creation, EscrowKind, PrizeEntry,
+            PrizeKind, Raffle, RaffleState, RaffleTerms,
         },
     },
     raffles_client::pda,
@@ -57,6 +57,7 @@ const INSTRUCTIONS: &str = include_str!("../../../../docs/instructions.md");
 
 /// Cluster time in these tests: what a raffle's `start_ts` has to be.
 const NOW: i64 = 1_794_000_000;
+const DAY: i64 = 86_400;
 /// The nonce of a test's raffle, unless the test is about nonces.
 const NONCE: u64 = 0x0807_0605_0403_0201;
 
@@ -112,6 +113,29 @@ fn rent(test: &Test, space: usize) -> u64 {
     test.svm.minimum_balance_for_rent_exemption(space)
 }
 
+/// A fungible token that the allowlist lists by its mint, and 1,000 of it in
+/// `owner`'s hands: a prize for as many raffles as a test creates.
+fn listed_token(test: &mut Test, authority: &Keypair, owner: Pubkey) -> Pubkey {
+    let mint = token(test, 6);
+    give(test, mint, owner, 1_000);
+    allowlist(test, authority, PrizeKind::Mint, mint);
+    mint
+}
+
+/// Terms with everything wrong that terms can have wrong at `NOW`, each of
+/// which has an error of its own (docs/instructions.md, section 4).
+fn no_terms() -> RaffleTerms {
+    RaffleTerms {
+        end_ts: NOW,
+        entry_cap: 0,
+        full_gang_bonus: 4,
+        rules_hash: [0; 32],
+        rules_uri: String::new(),
+        title: String::new(),
+        description: "d".repeat(usize::from(MAX_DESCRIPTION_LEN) + 1),
+    }
+}
+
 /// The bytes of a Raffle's account: the raffle, then zero bytes up to the
 /// size every Raffle is allocated at.
 fn stored(raffle: &Raffle) -> Vec<u8> {
@@ -122,54 +146,20 @@ fn stored(raffle: &Raffle) -> Vec<u8> {
     data
 }
 
-/// The event of the create that left `raffle` at `address`. A field named
-/// like one of the Raffle's holds what the account holds, and the other three
-/// say why the create was let through.
-fn created_event(
-    address: Pubkey,
-    raffle: &Raffle,
-    created_by_authority: bool,
-    allowlist_kind: PrizeKind,
-    allowlist_address: Pubkey,
-) -> RaffleCreated {
-    RaffleCreated {
-        raffle: address,
-        creator: raffle.creator,
-        nonce: raffle.nonce,
-        created_by_authority,
-        escrow_kind: raffle.escrow_kind,
-        prize_mint: raffle.prize_mint,
-        prize_amount: raffle.prize_amount,
-        allowlist_kind: allowlist_kind.into(),
-        allowlist_address,
-        start_ts: raffle.start_ts,
-        end_ts: raffle.end_ts,
-        draw_fee_lamports: raffle.draw_fee_lamports,
-        membership_rules: raffle.membership_rules,
-        entry_cap: raffle.entry_cap,
-        full_gang_bonus: raffle.full_gang_bonus,
-        min_duration: raffle.min_duration,
-        max_duration: raffle.max_duration,
-        rules_hash: raffle.rules_hash,
-        rules_uri: raffle.rules_uri.clone(),
-        title: raffle.title.clone(),
-        // PIG-141 takes it as an argument. Until then there is none.
-        description: String::new(),
-    }
-}
-
 /// One `create_raffle`: its accounts and its arguments. A test changes what
 /// it is about.
 struct Create {
     accounts: raffles::accounts::CreateRaffle,
     nonce: u64,
     prize_amount: u64,
+    terms: RaffleTerms,
 }
 
 impl Create {
     /// By `creator`, with `NONCE`: `prize_amount` of `prize_mint` out of the
     /// creator's associated token account, admitted by the entry for `kind`
-    /// and `address`. Both optional accounts are passed.
+    /// and `address`, on terms that the settings admit at `NOW`. Both
+    /// optional accounts are passed.
     fn new(
         creator: Pubkey,
         prize_mint: Pubkey,
@@ -192,7 +182,14 @@ impl Create {
             accounts: create_raffle_accounts(creator, nonce, prize_mint, kind, address),
             nonce,
             prize_amount,
+            terms: terms(NOW),
         }
+    }
+
+    /// On `terms` instead.
+    fn on(mut self, terms: RaffleTerms) -> Self {
+        self.terms = terms;
+        self
     }
 
     /// Without the creator's entry: what the authority passes.
@@ -202,7 +199,7 @@ impl Create {
     }
 
     fn instruction(&self) -> Instruction {
-        create_raffle(&self.accounts, self.nonce, self.prize_amount)
+        create_raffle(&self.accounts, self.nonce, self.prize_amount, &self.terms)
     }
 
     fn send(&self, test: &mut Test, creator: &Keypair) -> Sent {
@@ -211,7 +208,8 @@ impl Create {
 
     /// The failure of a create that mustn't go through. The create is one
     /// instruction, so the runtime leaves nothing of one that fails: no
-    /// raffle, no escrow, and the prize where it was (spec E-C4).
+    /// raffle, no escrow, no fee in the vault, and the prize where it was
+    /// (spec E-C4, E-C9).
     fn fail(&self, test: &mut Test, creator: &Keypair) -> Box<FailedTransactionMetadata> {
         match test.try_send(&[self.instruction()], &[creator]) {
             Ok(sent) => panic!("the create went through:\n{}", sent.meta.pretty_logs()),
@@ -246,43 +244,92 @@ impl Create {
         test.raffle(&self.accounts.raffle)
     }
 
-    /// What the create has to leave at the raffle's address.
-    fn expected(&self) -> Raffle {
+    /// What the create has to leave at the raffle's address, when it runs
+    /// at `NOW` under the config as `test` has it.
+    fn expected(&self, test: &Test) -> Raffle {
         let (address, bump) = pda::raffle(&self.accounts.creator, self.nonce);
         assert_eq!(address, self.accounts.raffle);
         Raffle::new(
-            bump,
-            self.accounts.creator,
-            self.nonce,
-            EscrowKind::Token,
-            self.accounts.prize_mint,
-            self.prize_amount,
-            NOW,
+            Creation {
+                bump,
+                vault_bump: pda::vault(&address).1,
+                creator: self.accounts.creator,
+                nonce: self.nonce,
+                escrow_kind: EscrowKind::Token,
+                prize_mint: self.accounts.prize_mint,
+                prize_amount: self.prize_amount,
+                start_ts: NOW,
+                draw_fee_lamports: test.draw_fee(),
+            },
+            &test.config().settings(),
+            &self.terms,
         )
+    }
+
+    /// The event the create has to emit for the `raffle` it left. A field
+    /// named like one of the Raffle's holds what the account holds. Three
+    /// others say why the create was let through, and the description is the
+    /// one the create was given: the event is where it stays.
+    fn event(
+        &self,
+        raffle: &Raffle,
+        created_by_authority: bool,
+        allowlist_kind: PrizeKind,
+        allowlist_address: Pubkey,
+    ) -> RaffleCreated {
+        RaffleCreated {
+            raffle: self.accounts.raffle,
+            creator: raffle.creator,
+            nonce: raffle.nonce,
+            created_by_authority,
+            escrow_kind: raffle.escrow_kind,
+            prize_mint: raffle.prize_mint,
+            prize_amount: raffle.prize_amount,
+            allowlist_kind: allowlist_kind.into(),
+            allowlist_address,
+            start_ts: raffle.start_ts,
+            end_ts: raffle.end_ts,
+            draw_fee_lamports: raffle.draw_fee_lamports,
+            membership_rules: raffle.membership_rules,
+            entry_cap: raffle.entry_cap,
+            full_gang_bonus: raffle.full_gang_bonus,
+            min_duration: raffle.min_duration,
+            max_duration: raffle.max_duration,
+            rules_hash: raffle.rules_hash,
+            rules_uri: raffle.rules_uri.clone(),
+            title: raffle.title.clone(),
+            description: self.terms.description.clone(),
+        }
     }
 }
 
-// A raffle and its escrow.
+// A raffle, its escrow and its vault.
 
 #[test]
-fn create_raffle_creates_the_raffle_and_escrows_its_prize() {
+fn create_raffle_creates_the_raffle_escrows_its_prize_and_funds_its_draw() {
     let (mut test, deployer) = initialized();
     let creator = partner(&mut test, &deployer);
     let prize = listed_nft(&mut test, &deployer, creator.pubkey());
     let create = Create::new(creator.pubkey(), prize, PrizeKind::Mint, prize, 1);
     let (address, bump) = pda::raffle(&creator.pubkey(), NONCE);
     let escrow = pda::token_escrow(&address, &prize).0;
+    let (vault, vault_bump) = pda::vault(&address);
     let before = test.lamports(&creator.pubkey());
     assert!(test.raffle(&address).is_none());
     assert!(test.token_account(&escrow).is_none());
+    assert!(test.svm.get_account(&vault).is_none());
+    // What three requests cost while all of them are pending, and the least
+    // the vault itself may hold: the constants of the draw fee, written out.
+    let draw_fee = 3 * (500_000 + rent(&test, 749)) + rent(&test, 0);
+    assert_eq!(draw_fee, test.draw_fee());
 
     let sent = create.send(&mut test, &creator);
 
-    // Every field: what the create gives the raffle, and zero for what
-    // nothing has happened to yet, or what PIG-141 will fill.
+    // Every field: the creator and its prize, the terms it set, the
+    // config's settings as they were, and zero for what hasn't happened yet.
     let raffle = Raffle {
         bump,
-        vault_bump: 0,
+        vault_bump,
         creator: creator.pubkey(),
         nonce: NONCE,
         state: RaffleState::Active.into(),
@@ -292,10 +339,10 @@ fn create_raffle_creates_the_raffle_and_escrows_its_prize() {
         prize_mint: prize,
         prize_amount: 1,
         start_ts: NOW,
-        end_ts: 0,
+        end_ts: NOW + 7 * DAY,
         total_entries: 0,
         open_entry_accounts: 0,
-        draw_fee_lamports: 0,
+        draw_fee_lamports: draw_fee,
         draw_requested_at: 0,
         vrf_requests: 0,
         vrf_requested_slot: 0,
@@ -304,18 +351,19 @@ fn create_raffle_creates_the_raffle_and_escrows_its_prize() {
         winner_index: 0,
         winner: Pubkey::default(),
         drawn_at: 0,
-        membership_rules: [MembershipRule::default(); 3],
-        entry_cap: 0,
-        full_gang_bonus: 0,
-        min_duration: 0,
-        max_duration: 0,
+        membership_rules: settings(0).membership_rules,
+        entry_cap: 10,
+        full_gang_bonus: 3,
+        min_duration: 3_600,
+        max_duration: 2_592_000,
         _reserved: [0; 32],
-        rules_hash: [0; 32],
-        rules_uri: String::new(),
-        title: String::new(),
+        rules_hash: [9; 32],
+        rules_uri: "ar://bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U".into(),
+        title: "Piggy Gang #4521".into(),
     };
     assert_eq!(test.raffle(&address), Some(raffle.clone()));
-    assert_eq!(raffle, create.expected());
+    assert_eq!(raffle, create.expected(&test));
+    assert!(raffle.is_live(NOW) && !raffle.has_ended(NOW));
     // The account is exactly the raffle, at the size every Raffle has, and
     // holds its rent.
     let account = test.svm.get_account(&address).unwrap();
@@ -347,21 +395,39 @@ fn create_raffle_creates_the_raffle_and_escrows_its_prize() {
     // account is empty.
     assert_eq!(mint(&test, &prize).supply, 1);
     assert_eq!(test.tokens(&create.accounts.creator_token), 0);
-    // The creator paid both rents, and nothing else: the payer covered the
-    // fee.
     let escrow_account = test.svm.get_account(&escrow).unwrap();
     assert_eq!(
         escrow_account.lamports,
         rent(&test, spl_token::state::Account::LEN)
     );
+
+    // The draw fee is in the raffle's vault (spec R14): a system account
+    // without data, at the address the Raffle's bump is of. Only the program
+    // signs for it.
+    assert_eq!(
+        (vault, vault_bump),
+        Raffle::find_vault_address(&create.accounts.raffle)
+    );
+    assert_eq!(vault, create.accounts.vault);
+    let vault_account = test.svm.get_account(&vault).unwrap();
+    assert_eq!(vault_account.owner, system_program::ID);
+    assert!(vault_account.data.is_empty() && !vault_account.executable);
+    assert_eq!(vault_account.lamports, draw_fee);
+
+    // The creator paid both rents and the draw fee, and nothing else: the
+    // payer covered the transaction's fee.
     assert_eq!(
         test.lamports(&creator.pubkey()),
-        before - account.lamports - escrow_account.lamports
+        before - account.lamports - escrow_account.lamports - draw_fee
     );
 
     assert_eq!(
         sent.event::<RaffleCreated>(),
-        created_event(address, &raffle, false, PrizeKind::Mint, prize)
+        create.event(&raffle, false, PrizeKind::Mint, prize)
+    );
+    assert_eq!(
+        sent.event::<RaffleCreated>().description,
+        "Hold a Piggy, win a Piggy."
     );
     // Right under the instruction a wallet sent.
     assert_eq!(sent.events()[0].stack_height, 2);
@@ -381,19 +447,13 @@ fn a_token_prize_is_escrowed_by_its_amount() {
     let sent = create.send(&mut test, &creator);
 
     let raffle = create.raffle(&test).unwrap();
-    assert_eq!(raffle, create.expected());
+    assert_eq!(raffle, create.expected(&test));
     assert_eq!(raffle.prize_amount, 250_000_000);
     assert_eq!(test.tokens(&create.accounts.escrow), 250_000_000);
     assert_eq!(test.tokens(&create.accounts.creator_token), 550_000_000);
     assert_eq!(
         sent.event::<RaffleCreated>(),
-        created_event(
-            create.accounts.raffle,
-            &raffle,
-            false,
-            PrizeKind::Mint,
-            prize
-        )
+        create.event(&raffle, false, PrizeKind::Mint, prize)
     );
 }
 
@@ -417,7 +477,7 @@ fn a_sol_prize_is_wrapped_sol() {
 
     create.send(&mut test, &creator);
 
-    assert_eq!(create.raffle(&test), Some(create.expected()));
+    assert_eq!(create.raffle(&test), Some(create.expected(&test)));
     let escrow = test.token_account(&create.accounts.escrow).unwrap();
     assert!(escrow.is_native());
     assert_eq!(escrow.amount, 2 * LAMPORTS_PER_SOL);
@@ -461,7 +521,7 @@ fn a_mint_entry_admits_a_token_without_metadata() {
 
         create.send(&mut test, &creator);
 
-        assert_eq!(create.raffle(&test), Some(create.expected()));
+        assert_eq!(create.raffle(&test), Some(create.expected(&test)));
         assert_eq!(test.tokens(&create.accounts.escrow), 1_000_000_000);
     }
 }
@@ -564,19 +624,24 @@ fn a_creator_escrows_only_what_it_holds() {
 }
 
 /// Anchor creates the Raffle and the escrow at the creator's cost before the
-/// program checks anything. A creator that can't pay for either fails there,
-/// with the system program's error, and nothing is created.
+/// program checks anything, and the program moves the draw fee last. A
+/// creator that can't pay for one of the three fails there, with the system
+/// program's error, and nothing is created: no raffle exists whose draw isn't
+/// paid for (spec E-C9).
 ///
 /// A creator that can pay, and would be left with less than an account may
 /// hold, fails too, in the runtime and with no program's error: an account is
 /// empty, or it holds the rent of an account without data.
 #[test]
-fn a_creator_without_the_rent_creates_nothing() {
+fn a_creator_without_the_rent_and_the_draw_fee_creates_nothing() {
     let (mut test, deployer) = initialized();
     let raffle_rent = rent(&test, Raffle::SPACE);
     let rents = raffle_rent + rent(&test, spl_token::state::Account::LEN);
+    let draw_fee = test.draw_fee();
     let least = rent(&test, 0);
-    // A creator of the registry with `balance` lamports, and its create.
+    // A creator of the registry with `balance` lamports, and its create: how
+    // it went, what the creator then has, and whether anything is at the
+    // raffle's three addresses.
     let mut create_with = |balance: u64| {
         let creator = Keypair::new();
         test.svm.airdrop(&creator.pubkey(), balance).unwrap();
@@ -591,21 +656,37 @@ fn a_creator_without_the_rent_creates_nothing() {
         let prize = listed_nft(&mut test, &deployer, creator.pubkey());
         let create = Create::new(creator.pubkey(), prize, PrizeKind::Mint, prize, 1);
         let result = test.try_send(&[create.instruction()], &[&creator]);
-        (result, test.lamports(&creator.pubkey()))
+        let created = [
+            create.accounts.raffle,
+            create.accounts.escrow,
+            create.accounts.vault,
+        ]
+        .map(|address| test.svm.get_account(&address).is_some());
+        (result, test.lamports(&creator.pubkey()), created)
     };
 
-    // One lamport short of the Raffle's rent, and one short of both rents:
-    // the system program's "insufficient funds".
-    for balance in [raffle_rent - 1, rents - 1] {
-        let (result, _) = create_with(balance);
+    // One lamport short of the Raffle's rent and of both rents, both rents
+    // and nothing for the fee, and one lamport short of the fee: the system
+    // program's "insufficient funds".
+    for balance in [
+        raffle_rent - 1,
+        rents - 1,
+        rents,
+        rents + least,
+        rents + draw_fee - 1,
+    ] {
+        let (result, left, created) = create_with(balance);
         let failed = result.unwrap_err();
         assert_eq!(failed_program(&failed), system_program::ID, "{balance}");
         assert_eq!(custom_error(&failed), 1, "{balance}");
+        // The rents that Anchor had paid by then are the creator's again.
+        assert_eq!(left, balance);
+        assert_eq!(created, [false; 3], "{balance}");
     }
 
-    // Both rents and a remainder that no account may hold.
+    // The rents, the fee and a remainder that no account may hold.
     for left in [1, least - 1] {
-        let (result, _) = create_with(rents + left);
+        let (result, _, created) = create_with(rents + draw_fee + left);
         let failed = result.unwrap_err();
         assert!(
             matches!(
@@ -615,14 +696,16 @@ fn a_creator_without_the_rent_creates_nothing() {
             "{left}: {:?}",
             failed.err
         );
+        assert_eq!(created, [false; 3], "{left}");
     }
 
-    // Both rents to the lamport, which empties the creator, and both with
-    // the least an account holds on top.
+    // All of it to the lamport, which empties the creator, and with the
+    // least an account holds on top.
     for left in [0, least] {
-        let (result, balance) = create_with(rents + left);
+        let (result, balance, created) = create_with(rents + draw_fee + left);
         assert!(result.is_ok(), "{left}");
         assert_eq!(balance, left);
+        assert_eq!(created, [true; 3], "{left}");
     }
 }
 
@@ -670,7 +753,7 @@ fn an_escrow_that_the_issuer_froze_takes_no_prize() {
 /// A raffle's address is known before the raffle exists: the rules document
 /// names it (rules §5). So anyone can create its escrow first, and a create
 /// that insisted on creating it would fail. The creator then pays the
-/// Raffle's rent only.
+/// Raffle's rent and the draw fee, and no rent for the escrow.
 #[test]
 fn an_escrow_that_exists_already_is_no_obstacle() {
     let (mut test, deployer) = initialized();
@@ -687,11 +770,11 @@ fn an_escrow_that_exists_already_is_no_obstacle() {
 
     create.send(&mut test, &creator);
 
-    assert_eq!(create.raffle(&test), Some(create.expected()));
+    assert_eq!(create.raffle(&test), Some(create.expected(&test)));
     assert_eq!(test.tokens(&create.accounts.escrow), 1);
     assert_eq!(
         test.lamports(&creator.pubkey()),
-        before - rent(&test, Raffle::SPACE)
+        before - rent(&test, Raffle::SPACE) - test.draw_fee()
     );
 }
 
@@ -718,17 +801,20 @@ fn tokens_already_in_the_escrow_are_not_the_prize() {
     assert_eq!(sent.event::<RaffleCreated>().prize_amount, 400);
 }
 
-/// Anyone can send lamports to the raffle's address and to its escrow's
-/// before either exists. That must not keep the raffle from being created: a
-/// plain create fails on an address that already holds lamports. The creator
-/// pays what is missing.
+/// Anyone can send lamports to the raffle's address, to its escrow's and to
+/// its vault's before any of them exists. That must not keep the raffle from
+/// being created: a plain create fails on an address that already holds
+/// lamports. For the Raffle and the escrow the creator pays what is missing
+/// of the rent. The vault takes the whole draw fee on top of what it was
+/// sent: the fee is what the creator pays, and what the Raffle records.
 #[test]
 fn lamports_sent_to_the_raffles_addresses_are_no_obstacle() {
-    for more_than_the_rent in [false, true] {
+    for more_than_is_due in [false, true] {
         let (mut test, deployer) = initialized();
         let creator = partner(&mut test, &deployer);
         let prize = listed_nft(&mut test, &deployer, creator.pubkey());
         let create = Create::new(creator.pubkey(), prize, PrizeKind::Mint, prize, 1);
+        let draw_fee = test.draw_fee();
         let rents = [
             (create.accounts.raffle, rent(&test, Raffle::SPACE)),
             (
@@ -736,32 +822,35 @@ fn lamports_sent_to_the_raffles_addresses_are_no_obstacle() {
                 rent(&test, spl_token::state::Account::LEN),
             ),
         ];
-        // Twice an account's rent, or the least an empty address can be sent,
-        // which is less than either rent.
-        let sent = |rent: u64| {
-            if more_than_the_rent {
-                2 * rent
-            } else {
-                test.svm.minimum_balance_for_rent_exemption(0)
-            }
-        };
+        // Twice what an address is due, or the least an empty address can be
+        // sent, which is less than either rent and than the fee.
+        let least = rent(&test, 0);
+        let sent = |due: u64| if more_than_is_due { 2 * due } else { least };
         let gifts = rents.map(|(address, rent)| (address, rent, sent(rent)));
         for (address, rent, gift) in gifts {
-            assert!(more_than_the_rent || gift < rent);
+            assert!(more_than_is_due || gift < rent);
             test.svm.airdrop(&address, gift).unwrap();
         }
+        let vault_gift = sent(draw_fee);
+        assert!(more_than_is_due || vault_gift < draw_fee);
+        test.svm
+            .airdrop(&create.accounts.vault, vault_gift)
+            .unwrap();
         let before = test.lamports(&creator.pubkey());
 
         create.send(&mut test, &creator);
 
-        assert_eq!(create.raffle(&test), Some(create.expected()));
+        assert_eq!(create.raffle(&test), Some(create.expected(&test)));
         assert_eq!(test.tokens(&create.accounts.escrow), 1);
         let mut paid = 0;
         for (address, rent, gift) in gifts {
             assert_eq!(test.lamports(&address), rent.max(gift));
             paid += rent.saturating_sub(gift);
         }
-        assert_eq!(test.lamports(&creator.pubkey()), before - paid);
+        // The gift is in the vault with the fee, and isn't counted as fee.
+        assert_eq!(test.lamports(&create.accounts.vault), vault_gift + draw_fee);
+        assert_eq!(create.raffle(&test).unwrap().draw_fee_lamports, draw_fee);
+        assert_eq!(test.lamports(&creator.pubkey()), before - paid - draw_fee);
     }
 }
 
@@ -825,8 +914,13 @@ fn a_creator_uses_a_nonce_once_at_a_time() {
     first.send(&mut test, &creator);
     let raffle = test.svm.get_account(&first.accounts.raffle).unwrap();
 
-    // Another prize amount doesn't make it another raffle.
-    let again = Create::new(creator.pubkey(), prize, PrizeKind::Mint, prize, 100);
+    // Another prize amount and other terms don't make it another raffle.
+    let again = Create::new(creator.pubkey(), prize, PrizeKind::Mint, prize, 100).on(RaffleTerms {
+        end_ts: NOW + DAY,
+        entry_cap: 1,
+        title: "GM #2".into(),
+        ..terms(NOW)
+    });
     let failed = test
         .try_send(&[again.instruction()], &[&creator])
         .unwrap_err();
@@ -835,10 +929,11 @@ fn a_creator_uses_a_nonce_once_at_a_time() {
     // before the program checks anything.
     assert_eq!(failed_program(&failed), system_program::ID);
     assert_eq!(custom_error(&failed), 0);
-    // The first raffle is as it was, and so is its escrow.
+    // The first raffle is as it was, and so are its escrow and its vault.
     assert_eq!(test.svm.get_account(&first.accounts.raffle), Some(raffle));
     assert_eq!(test.tokens(&first.accounts.escrow), 400);
     assert_eq!(test.tokens(&first.accounts.creator_token), 600);
+    assert_eq!(test.lamports(&first.accounts.vault), test.draw_fee());
 }
 
 /// Each nonce is a raffle of its own, and so is each creator's use of one. A
@@ -871,7 +966,7 @@ fn each_creator_and_nonce_is_a_raffle_of_its_own() {
     );
 
     for create in &creates {
-        assert_eq!(create.raffle(&test), Some(create.expected()));
+        assert_eq!(create.raffle(&test), Some(create.expected(&test)));
         assert_eq!(test.tokens(&create.accounts.escrow), create.prize_amount);
     }
     let [a, b, c] = creates.map(|create| (create.accounts.raffle, create.accounts.escrow));
@@ -938,17 +1033,11 @@ fn the_authority_creates_without_an_entry() {
         let sent = create.send(&mut test, &deployer);
 
         let raffle = create.raffle(&test).unwrap();
-        assert_eq!(raffle, create.expected());
+        assert_eq!(raffle, create.expected(&test));
         assert_eq!(raffle.creator, deployer.pubkey());
         assert_eq!(
             sent.event::<RaffleCreated>(),
-            created_event(
-                create.accounts.raffle,
-                &raffle,
-                true,
-                PrizeKind::Mint,
-                prize
-            )
+            create.event(&raffle, true, PrizeKind::Mint, prize)
         );
     }
     // Creating made it no entry.
@@ -1191,7 +1280,7 @@ fn a_removed_creator_keeps_its_raffle_and_creates_no_other() {
     );
     let second = Create::with_nonce(creator.pubkey(), 2, prize, PrizeKind::Mint, prize, 400);
     second.send(&mut test, &creator);
-    assert_eq!(second.raffle(&test), Some(second.expected()));
+    assert_eq!(second.raffle(&test), Some(second.expected(&test)));
 }
 
 /// Registries RD4: creating without an entry belongs to whoever is the
@@ -1253,18 +1342,12 @@ fn a_collection_entry_admits_an_nft_of_its_collection() {
     let sent = create.send(&mut test, &creator);
 
     let raffle = create.raffle(&test).unwrap();
-    assert_eq!(raffle, create.expected());
+    assert_eq!(raffle, create.expected(&test));
     assert_eq!(raffle.prize_mint, item);
     assert_eq!(test.tokens(&create.accounts.escrow), 1);
     assert_eq!(
         sent.event::<RaffleCreated>(),
-        created_event(
-            create.accounts.raffle,
-            &raffle,
-            false,
-            PrizeKind::Collection,
-            collection
-        )
+        create.event(&raffle, false, PrizeKind::Collection, collection)
     );
 
     // A second NFT of the collection needs no entry either.
@@ -1870,7 +1953,794 @@ fn the_programs_of_a_create_are_the_ones_it_names() {
     create().send(&mut test, &creator);
 }
 
-// The registries, the pause and the config.
+// The terms.
+
+/// Spec E-C3: counted from the create, a raffle's end is the config's
+/// shortest duration away at the least and its longest at the most. The
+/// raffle keeps the bounds it was checked against.
+#[test]
+fn a_raffle_ends_within_the_configs_duration_bounds() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_token(&mut test, &deployer, creator.pubkey());
+    let (shortest, longest) = (3_600, 2_592_000);
+    assert_eq!(
+        (test.config().min_duration, test.config().max_duration),
+        (3_600, 2_592_000)
+    );
+    let mut nonce = 0;
+    let mut ending = |end_ts: i64| {
+        nonce += 1;
+        Create::with_nonce(creator.pubkey(), nonce, prize, PrizeKind::Mint, prize, 10).on(
+            RaffleTerms {
+                end_ts,
+                ..terms(NOW)
+            },
+        )
+    };
+
+    for end_ts in [NOW + shortest, NOW + longest] {
+        let create = ending(end_ts);
+
+        let sent = create.send(&mut test, &creator);
+
+        let raffle = create.raffle(&test).unwrap();
+        assert_eq!((raffle.start_ts, raffle.end_ts), (NOW, end_ts));
+        assert_eq!(
+            (raffle.min_duration, raffle.max_duration),
+            (3_600, 2_592_000)
+        );
+        assert!(raffle.is_live(end_ts - 1) && raffle.has_ended(end_ts));
+        let event = sent.event::<RaffleCreated>();
+        assert_eq!((event.start_ts, event.end_ts), (NOW, end_ts));
+    }
+    for end_ts in [
+        NOW + shortest - 1,
+        NOW + longest + 1,
+        // Now and before it: a raffle that would have ended already.
+        NOW,
+        NOW - 1,
+        0,
+        i64::MIN,
+        i64::MAX,
+    ] {
+        let create = ending(end_ts);
+
+        assert_eq!(
+            create.refused(&mut test, &creator),
+            u32::from(RaffleError::InvalidDuration),
+            "{end_ts}"
+        );
+        assert!(create.raffle(&test).is_none());
+    }
+}
+
+/// The bounds count from the cluster time at which the create runs, not from
+/// when it was signed. A create that waits, as a Squads proposal does, fails
+/// once its end is closer than the shortest duration, and one that still
+/// runs starts when it runs.
+#[test]
+fn the_duration_counts_from_the_cluster_time_of_the_create() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_token(&mut test, &deployer, creator.pubkey());
+    // A week from `NOW`.
+    let create = Create::new(creator.pubkey(), prize, PrizeKind::Mint, prize, 10);
+    let end_ts = create.terms.end_ts;
+
+    test.set_time(end_ts - 3_599);
+    assert_eq!(
+        create.refused(&mut test, &creator),
+        u32::from(RaffleError::InvalidDuration)
+    );
+
+    test.set_time(end_ts - 3_600);
+    create.send(&mut test, &creator);
+
+    let raffle = create.raffle(&test).unwrap();
+    assert_eq!((raffle.start_ts, raffle.end_ts), (end_ts - 3_600, end_ts));
+}
+
+/// Spec E-A4, D6: a raffle applies the cap its creator sets, 1 to the
+/// config's. A GM raffle takes 1. The bound is the config's cap as it is when
+/// the create runs.
+#[test]
+fn a_raffle_applies_the_cap_its_creator_sets_under_the_configs() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_token(&mut test, &deployer, creator.pubkey());
+    assert_eq!(test.config().entry_cap, 10);
+    let mut nonce = 0;
+    let mut capped = |entry_cap: u8| {
+        nonce += 1;
+        Create::with_nonce(creator.pubkey(), nonce, prize, PrizeKind::Mint, prize, 10).on(
+            RaffleTerms {
+                entry_cap,
+                ..terms(NOW)
+            },
+        )
+    };
+
+    for entry_cap in [1, 5, 10] {
+        let create = capped(entry_cap);
+
+        let sent = create.send(&mut test, &creator);
+
+        assert_eq!(create.raffle(&test).unwrap().entry_cap, entry_cap);
+        assert_eq!(sent.event::<RaffleCreated>().entry_cap, entry_cap);
+        // The cap is the raffle's own: the config keeps its.
+        assert_eq!(test.config().entry_cap, 10);
+    }
+    for entry_cap in [0, 11, u8::MAX] {
+        assert_eq!(
+            capped(entry_cap).refused(&mut test, &creator),
+            u32::from(RaffleError::InvalidRaffleCap),
+            "{entry_cap}"
+        );
+    }
+
+    // The config lowers its cap: a create that still takes more fails, where
+    // its rules document says more than the raffle could hold.
+    test.send(
+        &[update_config(
+            deployer.pubkey(),
+            ConfigUpdate {
+                entry_cap: Some(5),
+                ..ConfigUpdate::default()
+            },
+        )],
+        &[&deployer],
+    );
+    for entry_cap in [6, 10] {
+        assert_eq!(
+            capped(entry_cap).refused(&mut test, &creator),
+            u32::from(RaffleError::InvalidRaffleCap),
+            "{entry_cap}"
+        );
+    }
+    for entry_cap in [1, 5] {
+        let create = capped(entry_cap);
+        create.send(&mut test, &creator);
+        assert_eq!(create.raffle(&test).unwrap().entry_cap, entry_cap);
+    }
+}
+
+/// A creator doesn't choose the Full Gang bonus: a raffle takes the
+/// config's. The create states the one its rules document gives, and fails
+/// when the config has another, so that no raffle contradicts its published
+/// rules (rules §7).
+#[test]
+fn a_create_states_the_configs_full_gang_bonus() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_token(&mut test, &deployer, creator.pubkey());
+    assert_eq!(test.config().full_gang_bonus, 3);
+    let mut nonce = 0;
+    let mut stating = |full_gang_bonus: u8| {
+        nonce += 1;
+        Create::with_nonce(creator.pubkey(), nonce, prize, PrizeKind::Mint, prize, 10).on(
+            RaffleTerms {
+                full_gang_bonus,
+                ..terms(NOW)
+            },
+        )
+    };
+
+    for full_gang_bonus in [0, 2, 4, u8::MAX] {
+        assert_eq!(
+            stating(full_gang_bonus).refused(&mut test, &creator),
+            u32::from(RaffleError::FullGangBonusMismatch),
+            "{full_gang_bonus}"
+        );
+    }
+    let create = stating(3);
+    create.send(&mut test, &creator);
+    assert_eq!(create.raffle(&test).unwrap().full_gang_bonus, 3);
+
+    // The config turns the bonus off. A create whose document still
+    // promises three entries fails, and one that says none goes through.
+    test.send(
+        &[update_config(
+            deployer.pubkey(),
+            ConfigUpdate {
+                full_gang_bonus: Some(0),
+                ..ConfigUpdate::default()
+            },
+        )],
+        &[&deployer],
+    );
+    assert_eq!(
+        stating(3).refused(&mut test, &creator),
+        u32::from(RaffleError::FullGangBonusMismatch)
+    );
+    let create = stating(0);
+    let sent = create.send(&mut test, &creator);
+    assert_eq!(create.raffle(&test).unwrap().full_gang_bonus, 0);
+    assert_eq!(sent.event::<RaffleCreated>().full_gang_bonus, 0);
+}
+
+/// Spec E-C8: every raffle carries published rules. A create without a URI,
+/// or with a hash of all zero bytes, is refused. What the URI says is the
+/// rules page's to check (rules §2): the program takes 1 to 96 bytes.
+#[test]
+fn a_raffle_without_published_rules_is_refused() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_token(&mut test, &deployer, creator.pubkey());
+    let mut nonce = 0;
+    let mut on = |terms: RaffleTerms| {
+        nonce += 1;
+        Create::with_nonce(creator.pubkey(), nonce, prize, PrizeKind::Mint, prize, 10).on(terms)
+    };
+    let published_at = |rules_uri: String| RaffleTerms {
+        rules_uri,
+        ..terms(NOW)
+    };
+    let hashed = |rules_hash: [u8; 32]| RaffleTerms {
+        rules_hash,
+        ..terms(NOW)
+    };
+
+    for rules_uri in [String::new(), "u".repeat(97)] {
+        assert_eq!(
+            on(published_at(rules_uri.clone())).refused(&mut test, &creator),
+            u32::from(RaffleError::InvalidRulesUri),
+            "{rules_uri}"
+        );
+    }
+    assert_eq!(
+        on(hashed([0; 32])).refused(&mut test, &creator),
+        u32::from(RaffleError::InvalidRulesHash)
+    );
+
+    // One byte and 96 of them, another scheme than the generators write, and
+    // a hash that is one bit away from none.
+    let mut hash = [0; 32];
+    hash[31] = 1;
+    for terms in [
+        published_at("u".into()),
+        published_at("u".repeat(96)),
+        published_at("https://example.com/rules.md".into()),
+        hashed(hash),
+    ] {
+        let create = on(terms);
+
+        let sent = create.send(&mut test, &creator);
+
+        let raffle = create.raffle(&test).unwrap();
+        assert_eq!(
+            (&raffle.rules_uri, raffle.rules_hash),
+            (&create.terms.rules_uri, create.terms.rules_hash)
+        );
+        let event = sent.event::<RaffleCreated>();
+        assert_eq!(
+            (event.rules_uri, event.rules_hash),
+            (raffle.rules_uri, raffle.rules_hash)
+        );
+    }
+}
+
+/// A raffle has a title, which the Raffle keeps: the rules page checks the
+/// document's against it (rules §4). The description is the organizer's free
+/// text, and can be left out. No account keeps it: the event is where it is.
+#[test]
+fn a_raffle_has_a_title_and_the_event_its_description() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_token(&mut test, &deployer, creator.pubkey());
+    let mut nonce = 0;
+    let mut on = |terms: RaffleTerms| {
+        nonce += 1;
+        Create::with_nonce(creator.pubkey(), nonce, prize, PrizeKind::Mint, prize, 10).on(terms)
+    };
+    let titled = |title: String| RaffleTerms {
+        title,
+        ..terms(NOW)
+    };
+    let described = |description: String| RaffleTerms {
+        description,
+        ..terms(NOW)
+    };
+
+    for title in [String::new(), "t".repeat(65)] {
+        assert_eq!(
+            on(titled(title.clone())).refused(&mut test, &creator),
+            u32::from(RaffleError::InvalidTitle),
+            "{title}"
+        );
+    }
+    assert_eq!(
+        on(described("d".repeat(101))).refused(&mut test, &creator),
+        u32::from(RaffleError::InvalidDescription)
+    );
+
+    // Lengths are in bytes: sixteen pigs are a title of 64, and twenty-five a
+    // description of 100.
+    for terms in [
+        titled("t".into()),
+        titled("🐷".repeat(16)),
+        described(String::new()),
+        described("🐷".repeat(25)),
+    ] {
+        let create = on(terms);
+
+        let sent = create.send(&mut test, &creator);
+
+        let raffle = create.raffle(&test).unwrap();
+        assert_eq!(raffle.title, create.terms.title);
+        let event = sent.event::<RaffleCreated>();
+        assert_eq!(event.title, create.terms.title);
+        assert_eq!(event.description, create.terms.description);
+    }
+    assert_eq!(
+        on(titled("🐷".repeat(17))).refused(&mut test, &creator),
+        u32::from(RaffleError::InvalidTitle)
+    );
+    assert_eq!(
+        on(described("🐷".repeat(26))).refused(&mut test, &creator),
+        u32::from(RaffleError::InvalidDescription)
+    );
+
+    // The Raffle holds the title and not the description.
+    let create = on(RaffleTerms {
+        title: "A title to look for".into(),
+        description: "A description to look for".into(),
+        ..terms(NOW)
+    });
+    create.send(&mut test, &creator);
+    let data = test.svm.get_account(&create.accounts.raffle).unwrap().data;
+    let holds = |text: &str| {
+        data.windows(text.len())
+            .any(|window| window == text.as_bytes())
+    };
+    assert!(holds("A title to look for"));
+    assert!(!holds("A description to look for"));
+}
+
+/// A string is UTF-8: Borsh reads nothing else as one. A create whose data
+/// doesn't read as its arguments fails in Anchor, before any account is
+/// read, and so does one whose data stops short.
+#[test]
+fn a_create_whose_data_is_not_its_arguments_is_refused() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_nft(&mut test, &deployer, creator.pubkey());
+    let create = Create::new(creator.pubkey(), prize, PrizeKind::Mint, prize, 1);
+    let title = create.terms.title.as_bytes();
+    let at = |data: &[u8]| {
+        data.windows(title.len())
+            .position(|window| window == title)
+            .unwrap()
+    };
+
+    // A byte that no UTF-8 has, where the title starts.
+    let mut not_text = create.instruction();
+    let position = at(&not_text.data);
+    not_text.data[position] = 0xff;
+    // The description's last byte is missing.
+    let mut cut_short = create.instruction();
+    cut_short.data.pop();
+
+    for (what, instruction) in [("not UTF-8", not_text), ("cut short", cut_short)] {
+        let failed = test.try_send(&[instruction], &[&creator]).unwrap_err();
+
+        assert_eq!(failed_program(&failed), raffles::ID, "{what}");
+        assert_eq!(
+            custom_error(&failed),
+            u32::from(ErrorCode::InstructionDidNotDeserialize),
+            "{what}"
+        );
+        assert_eq!(failed_account(&failed), None, "{what}");
+        assert!(create.raffle(&test).is_none());
+    }
+
+    create.send(&mut test, &creator);
+}
+
+/// The terms are the last thing the program checks before it writes: after
+/// the pause, the creator, the prize and the amount, and in the order of
+/// their fields (docs/instructions.md, section 4). Then the prize moves, and
+/// then the draw fee.
+#[test]
+fn a_creates_terms_are_checked_after_its_prize_and_before_anything_moves() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_token(&mut test, &deployer, creator.pubkey());
+    let unlisted = nft(&mut test);
+    give(&mut test, unlisted, creator.pubkey(), 1);
+    let mut nonce = 0;
+    let mut create = |prize_mint, address, amount, terms: RaffleTerms| {
+        nonce += 1;
+        Create::with_nonce(
+            creator.pubkey(),
+            nonce,
+            prize_mint,
+            PrizeKind::Mint,
+            address,
+            amount,
+        )
+        .on(terms)
+    };
+
+    // A prize that its entry doesn't admit, and an amount of zero, each with
+    // terms that are all wrong.
+    assert_eq!(
+        create(unlisted, prize, 1, no_terms()).refused(&mut test, &creator),
+        u32::from(RaffleError::PrizeNotAllowlisted)
+    );
+    assert_eq!(
+        create(prize, prize, 0, no_terms()).refused(&mut test, &creator),
+        u32::from(RaffleError::InvalidPrizeAmount)
+    );
+
+    // The terms, one field after the other, with more of the prize than the
+    // creator holds: the terms come before the prize moves.
+    let good = terms(NOW);
+    let mut wrong = no_terms();
+    let mut refused = |terms: &RaffleTerms| {
+        create(prize, prize, 5_000, terms.clone()).refused(&mut test, &creator)
+    };
+    assert_eq!(refused(&wrong), u32::from(RaffleError::InvalidDuration));
+    wrong.end_ts = good.end_ts;
+    assert_eq!(refused(&wrong), u32::from(RaffleError::InvalidRaffleCap));
+    wrong.entry_cap = good.entry_cap;
+    assert_eq!(
+        refused(&wrong),
+        u32::from(RaffleError::FullGangBonusMismatch)
+    );
+    wrong.full_gang_bonus = good.full_gang_bonus;
+    assert_eq!(refused(&wrong), u32::from(RaffleError::InvalidRulesHash));
+    wrong.rules_hash = good.rules_hash;
+    assert_eq!(refused(&wrong), u32::from(RaffleError::InvalidRulesUri));
+    wrong.rules_uri = good.rules_uri.clone();
+    assert_eq!(refused(&wrong), u32::from(RaffleError::InvalidTitle));
+    wrong.title = good.title.clone();
+    assert_eq!(refused(&wrong), u32::from(RaffleError::InvalidDescription));
+    wrong.description = good.description.clone();
+    assert_eq!(wrong, good);
+
+    // With terms that hold, the prize is what fails: the Token program's
+    // `InsufficientFunds`.
+    let failed = create(prize, prize, 5_000, good.clone()).fail(&mut test, &creator);
+    assert_eq!(failed_program(&failed), spl_token::ID);
+    assert_eq!(custom_error(&failed), 1);
+
+    // The prize moves before the fee does. A creator with the rents and
+    // without the fee gets the Token program's error for a prize it doesn't
+    // hold, and the system program's once it holds it.
+    let poor = Keypair::new();
+    let rents = rent(&test, Raffle::SPACE) + rent(&test, spl_token::state::Account::LEN);
+    test.svm.airdrop(&poor.pubkey(), rents).unwrap();
+    test.send(
+        &[creator_add(
+            deployer.pubkey(),
+            poor.pubkey(),
+            label("Partner Y"),
+        )],
+        &[&deployer],
+    );
+    give(&mut test, prize, poor.pubkey(), 100);
+    let by_the_poor = |amount| Create::new(poor.pubkey(), prize, PrizeKind::Mint, prize, amount);
+    let failed = by_the_poor(101).fail(&mut test, &poor);
+    assert_eq!(failed_program(&failed), spl_token::ID);
+    assert_eq!(custom_error(&failed), 1);
+    let failed = by_the_poor(100).fail(&mut test, &poor);
+    assert_eq!(failed_program(&failed), system_program::ID);
+    assert_eq!(custom_error(&failed), 1);
+    assert_eq!(test.tokens(&by_the_poor(100).accounts.creator_token), 100);
+}
+
+// The draw fee and its vault.
+
+/// The draw fee goes to the raffle's own vault, the account at
+/// `[b"vault", raffle]`, and to no other account in its place.
+#[test]
+fn the_draw_fee_goes_to_the_raffles_own_vault() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_nft(&mut test, &deployer, creator.pubkey());
+    let create = || Create::new(creator.pubkey(), prize, PrizeKind::Mint, prize, 1);
+    let other_raffle = pda::raffle(&creator.pubkey(), NONCE + 1).0;
+
+    // Accounts of the system program's that aren't this raffle's vault:
+    // another raffle's, the creator's own wallet, and an address with
+    // nothing at it.
+    for elsewhere in [
+        pda::vault(&other_raffle).0,
+        creator.pubkey(),
+        Keypair::new().pubkey(),
+    ] {
+        let mut wrong = create();
+        wrong.accounts.vault = elsewhere;
+        assert_eq!(
+            wrong.refused_at(&mut test, &creator, "vault"),
+            u32::from(ErrorCode::ConstraintSeeds),
+            "{elsewhere}"
+        );
+    }
+
+    // An account of another program's: the config, and the prize's mint.
+    for elsewhere in [pda::config().0, prize] {
+        let mut wrong = create();
+        wrong.accounts.vault = elsewhere;
+        assert_eq!(
+            wrong.refused_at(&mut test, &creator, "vault"),
+            u32::from(ErrorCode::AccountNotSystemOwned),
+            "{elsewhere}"
+        );
+    }
+
+    // The vault itself, which the instruction doesn't let be written.
+    let mut instruction = create().instruction();
+    let vault = instruction
+        .accounts
+        .iter_mut()
+        .find(|meta| meta.pubkey == create().accounts.vault)
+        .unwrap();
+    vault.is_writable = false;
+    let failed = test.try_send(&[instruction], &[&creator]).unwrap_err();
+    assert_eq!(custom_error(&failed), u32::from(ErrorCode::ConstraintMut));
+    assert_eq!(failed_account(&failed).as_deref(), Some("vault"));
+
+    create().send(&mut test, &creator);
+    assert_eq!(test.lamports(&create().accounts.vault), test.draw_fee());
+}
+
+/// Every raffle pays the same for its draw, whatever its prize, its terms
+/// and its creator: the fee is the program's to set, and no argument's.
+#[test]
+fn every_raffle_pays_the_same_draw_fee() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let token_prize = listed_token(&mut test, &deployer, creator.pubkey());
+    let (collection, item) = listed_collection(&mut test, &deployer, creator.pubkey());
+    give(&mut test, token_prize, deployer.pubkey(), 1_000);
+    let draw_fee = test.draw_fee();
+
+    let creates = [
+        (
+            &creator,
+            Create::with_nonce(
+                creator.pubkey(),
+                1,
+                token_prize,
+                PrizeKind::Mint,
+                token_prize,
+                1_000,
+            )
+            .on(RaffleTerms {
+                end_ts: NOW + 3_600,
+                entry_cap: 1,
+                ..terms(NOW)
+            }),
+        ),
+        (
+            &creator,
+            Create::with_nonce(
+                creator.pubkey(),
+                2,
+                item,
+                PrizeKind::Collection,
+                collection,
+                1,
+            )
+            .on(longest_terms(NOW)),
+        ),
+        (
+            &deployer,
+            Create::with_nonce(
+                deployer.pubkey(),
+                1,
+                token_prize,
+                PrizeKind::Mint,
+                token_prize,
+                1,
+            )
+            .without_entry(),
+        ),
+    ];
+
+    for (signer, create) in &creates {
+        let sent = create.send(&mut test, signer);
+
+        assert_eq!(test.lamports(&create.accounts.vault), draw_fee);
+        assert_eq!(create.raffle(&test).unwrap().draw_fee_lamports, draw_fee);
+        assert_eq!(sent.event::<RaffleCreated>().draw_fee_lamports, draw_fee);
+    }
+    // A vault each.
+    let [a, b, c] = creates.map(|(_, create)| create.accounts.vault);
+    assert!(a != b && a != c && b != c);
+}
+
+/// The figures the documents give are at today's rent, 5,080 lamports per
+/// byte, and LiteSVM still has the rate from before it dropped. The program
+/// reads the Rent sysvar: at today's rate a create fronts what the documents
+/// say (docs/account-model.md, section 3).
+#[test]
+fn at_todays_rent_a_create_fronts_what_the_documents_say() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_nft(&mut test, &deployer, creator.pubkey());
+    let at_the_old_rate = test.draw_fee();
+    test.svm
+        .set_sysvar(&solana_rent::Rent::with_lamports_per_byte(5_080));
+    assert_eq!(rent(&test, 0), 128 * 5_080);
+    let create = Create::new(creator.pubkey(), prize, PrizeKind::Mint, prize, 1);
+    let before = test.lamports(&creator.pubkey());
+
+    create.send(&mut test, &creator);
+
+    let (raffle, escrow, draw_fee) = (
+        test.lamports(&create.accounts.raffle),
+        test.lamports(&create.accounts.escrow),
+        test.lamports(&create.accounts.vault),
+    );
+    assert_eq!(
+        (raffle, escrow, draw_fee),
+        (4_475_480, 1_488_440, 15_515_720)
+    );
+    assert!(draw_fee < at_the_old_rate);
+    assert_eq!(create.raffle(&test).unwrap().draw_fee_lamports, draw_fee);
+    let fronted = before - test.lamports(&creator.pubkey());
+    assert_eq!(fronted, raffle + escrow + draw_fee);
+    assert_eq!(fronted, 21_479_640);
+    for figure in [
+        "4,475,480 for the Raffle",
+        "1,488,440 for the escrow",
+        "The draw fee is 15,515,720 lamports",
+        "21,479,640 lamports",
+    ] {
+        assert!(INSTRUCTIONS.contains(figure), "{figure}");
+    }
+}
+
+// The config's settings.
+
+/// Spec E-A2, D14: a raffle is checked against the settings as they are at
+/// its create, and keeps them. A later change of the config reaches no
+/// raffle that exists: not its rules, its cap, its bonus or its bounds. A
+/// raffle created afterwards gets the settings as they then are.
+#[test]
+fn a_config_change_reaches_no_raffle_that_exists() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_token(&mut test, &deployer, creator.pubkey());
+    let before = settings(0);
+    // A cap of its own, a week to run, and the bonus of three.
+    let first = Create::with_nonce(creator.pubkey(), 1, prize, PrizeKind::Mint, prize, 400).on(
+        RaffleTerms {
+            entry_cap: 7,
+            ..terms(NOW)
+        },
+    );
+    first.send(&mut test, &creator);
+    let addresses = [
+        first.accounts.raffle,
+        first.accounts.escrow,
+        first.accounts.vault,
+    ];
+    let live = addresses.map(|address| test.svm.get_account(&address).unwrap());
+    let raffle = first.raffle(&test).unwrap();
+    assert_eq!(raffle, first.expected(&test));
+
+    // Every setting changes, to values the first raffle's terms don't fit:
+    // other rules, a cap below its own, another bonus, and bounds it is
+    // outside of. A pause on top, which is lifted again.
+    let after = ConfigSettings {
+        paused: false,
+        membership_rules: settings(100).membership_rules,
+        entry_cap: 5,
+        full_gang_bonus: 1,
+        min_duration: 60,
+        max_duration: 86_400,
+    };
+    let update = |paused| ConfigUpdate {
+        paused: Some(paused),
+        membership_rules: Some(after.membership_rules),
+        entry_cap: Some(after.entry_cap),
+        full_gang_bonus: Some(after.full_gang_bonus),
+        min_duration: Some(after.min_duration),
+        max_duration: Some(after.max_duration),
+    };
+    for paused in [true, false] {
+        test.send(
+            &[update_config(deployer.pubkey(), update(paused))],
+            &[&deployer],
+        );
+    }
+    assert_eq!(test.config().settings(), after);
+
+    // The raffle, its escrow and its vault are as they were, byte for byte.
+    assert_eq!(
+        addresses.map(|address| test.svm.get_account(&address).unwrap()),
+        live
+    );
+    let unchanged = first.raffle(&test).unwrap();
+    assert_eq!(unchanged, raffle);
+    assert_eq!(unchanged.membership_rules, before.membership_rules);
+    assert_eq!(
+        (unchanged.entry_cap, unchanged.full_gang_bonus),
+        (7, before.full_gang_bonus)
+    );
+    assert_eq!(
+        (unchanged.min_duration, unchanged.max_duration),
+        (before.min_duration, before.max_duration)
+    );
+
+    // The same terms create no second raffle: the config no longer admits
+    // them.
+    let again = Create::with_nonce(creator.pubkey(), 2, prize, PrizeKind::Mint, prize, 400)
+        .on(first.terms.clone());
+    assert_eq!(
+        again.refused(&mut test, &creator),
+        u32::from(RaffleError::InvalidDuration)
+    );
+    // Terms it does admit make a raffle under the settings as they now are.
+    let second = Create::with_nonce(creator.pubkey(), 2, prize, PrizeKind::Mint, prize, 400).on(
+        RaffleTerms {
+            end_ts: NOW + 3_600,
+            entry_cap: 5,
+            full_gang_bonus: 1,
+            ..terms(NOW)
+        },
+    );
+    let sent = second.send(&mut test, &creator);
+    let created = second.raffle(&test).unwrap();
+    assert_eq!(created, second.expected(&test));
+    assert_eq!(created.membership_rules, after.membership_rules);
+    assert_eq!((created.entry_cap, created.full_gang_bonus), (5, 1));
+    assert_eq!((created.min_duration, created.max_duration), (60, 86_400));
+    assert_eq!(
+        sent.event::<RaffleCreated>(),
+        second.event(&created, false, PrizeKind::Mint, prize)
+    );
+    // And the first is still what it was.
+    assert_eq!(first.raffle(&test), Some(raffle));
+}
+
+/// Each raffle has its own copy. A second change of the config leaves two
+/// raffles of two different settings, next to each other.
+#[test]
+fn raffles_of_different_settings_run_next_to_each_other() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let prize = listed_token(&mut test, &deployer, creator.pubkey());
+    let mut created = Vec::new();
+    for (nonce, seed, entry_cap, full_gang_bonus) in [(1, 0, 10, 3), (2, 50, 4, 0), (3, 100, 1, 9)]
+    {
+        test.send(
+            &[update_config(
+                deployer.pubkey(),
+                ConfigUpdate {
+                    membership_rules: Some(settings(seed).membership_rules),
+                    entry_cap: Some(entry_cap),
+                    full_gang_bonus: Some(full_gang_bonus),
+                    ..ConfigUpdate::default()
+                },
+            )],
+            &[&deployer],
+        );
+        let create = Create::with_nonce(creator.pubkey(), nonce, prize, PrizeKind::Mint, prize, 10)
+            .on(RaffleTerms {
+                entry_cap,
+                full_gang_bonus,
+                ..terms(NOW)
+            });
+        create.send(&mut test, &creator);
+        created.push((create, seed, entry_cap, full_gang_bonus));
+    }
+
+    for (create, seed, entry_cap, full_gang_bonus) in created {
+        let raffle = create.raffle(&test).unwrap();
+        assert_eq!(raffle.membership_rules, settings(seed).membership_rules);
+        assert_eq!(
+            (raffle.entry_cap, raffle.full_gang_bonus),
+            (entry_cap, full_gang_bonus)
+        );
+    }
+}
+
+// The registries and the pause.
 
 /// A remove and a create in one transaction run in their order (registries
 /// §5): an entry is gone for the create that follows its remove, and there
@@ -1909,7 +2779,7 @@ fn a_remove_and_a_create_in_one_transaction_run_in_their_order() {
 
     // The create first: the raffle is there, and both entries are gone.
     let sent = test.send(&[create.instruction(), remove_creator, delist], &signers);
-    assert_eq!(create.raffle(&test), Some(create.expected()));
+    assert_eq!(create.raffle(&test), Some(create.expected(&test)));
     assert_eq!(test.tokens(&create.accounts.escrow), 400);
     assert!(test.creator_entry(&creator.pubkey()).is_none());
     assert!(test.prize_entry(PrizeKind::Mint, &prize).is_none());
@@ -2022,8 +2892,11 @@ fn the_pause_is_the_first_of_the_programs_own_checks() {
     // An entry can be added under a pause, and a prize allowlisted.
     let prize = listed_nft(&mut test, &deployer, stranger.pubkey());
 
-    // A wallet outside the registry, with a prize of zero.
-    let create = Create::new(stranger.pubkey(), prize, PrizeKind::Mint, prize, 0).without_entry();
+    // A wallet outside the registry, with a prize of zero and terms that no
+    // config admits.
+    let create = Create::new(stranger.pubkey(), prize, PrizeKind::Mint, prize, 0)
+        .without_entry()
+        .on(no_terms());
 
     assert_eq!(
         create.refused(&mut test, &stranger),
@@ -2032,9 +2905,12 @@ fn the_pause_is_the_first_of_the_programs_own_checks() {
 }
 
 /// A create with several things wrong fails at the first that is checked
-/// (docs/instructions.md, section 3). Anchor reads the accounts, creates the
-/// Raffle and its escrow, and checks the other accounts. Only then does the
-/// program check the pause, the creator, the prize and the amount.
+/// (docs/instructions.md, section 3). Anchor reads the arguments and the
+/// accounts, creates the Raffle and its escrow, and checks the other
+/// accounts. Only then does the program check the pause, the creator, the
+/// prize, the amount and the terms
+/// (`a_creates_terms_are_checked_after_its_prize_and_before_anything_moves`
+/// has the last three).
 #[test]
 fn a_create_fails_at_the_first_thing_that_is_checked() {
     let (mut test, deployer) = initialized();
@@ -2068,12 +2944,29 @@ fn a_create_fails_at_the_first_thing_that_is_checked() {
         &[&deployer],
     );
 
-    // The accounts are read before the Raffle is created: a nonce in use,
-    // and a prize without an entry.
+    // The arguments are read before any account is: data that stops short,
+    // with a prize that has no entry.
     let no_entry = Create::with_nonce(creator.pubkey(), 1, unlisted, PrizeKind::Mint, unlisted, 1);
+    let mut cut_short = no_entry.instruction();
+    cut_short.data.pop();
+    let failed = test.try_send(&[cut_short], &[&creator]).unwrap_err();
+    assert_eq!(
+        custom_error(&failed),
+        u32::from(ErrorCode::InstructionDidNotDeserialize)
+    );
+
+    // The accounts are read before the Raffle is created: a nonce in use,
+    // with a prize without an entry, and with an account in the vault's
+    // place that isn't the system program's.
     assert_eq!(
         no_entry.refused_at(&mut test, &creator, "prize_entry"),
         u32::from(ErrorCode::AccountNotInitialized)
+    );
+    let mut no_system_account = create(1, 100);
+    no_system_account.accounts.vault = pda::config().0;
+    assert_eq!(
+        no_system_account.refused_at(&mut test, &creator, "vault"),
+        u32::from(ErrorCode::AccountNotSystemOwned)
     );
 
     // The Raffle's address is checked before it is paid for: a creator
@@ -2096,25 +2989,45 @@ fn a_create_fails_at_the_first_thing_that_is_checked() {
     );
 
     // The Raffle is created before the other accounts are checked: a nonce
-    // in use, and a token account that isn't the creator's.
+    // in use, with a token account that isn't the creator's, and with a
+    // system account that isn't the raffle's vault.
     let mut in_use = create(1, 100);
     in_use.accounts.creator_token = payers;
     let failed = in_use.fail(&mut test, &creator);
     assert_eq!(failed_program(&failed), system_program::ID);
     assert_eq!(custom_error(&failed), 0);
+    let mut in_use = create(1, 100);
+    in_use.accounts.vault = creator.pubkey();
+    let failed = in_use.fail(&mut test, &creator);
+    assert_eq!(failed_program(&failed), system_program::ID);
+    assert_eq!(custom_error(&failed), 0);
 
-    // The other accounts are checked before the pause: a free nonce, and the
-    // same token account.
+    // The other accounts are checked before the pause: a free nonce, with
+    // the same token account, and with the same vault.
     let mut not_its_own = create(2, 100);
     not_its_own.accounts.creator_token = payers;
     assert_eq!(
         not_its_own.refused_at(&mut test, &creator, "creator_token"),
         u32::from(ErrorCode::ConstraintTokenOwner)
     );
-
-    // And the pause before the prize is moved: more than the creator holds.
+    let mut not_its_vault = create(2, 100);
+    not_its_vault.accounts.vault = creator.pubkey();
     assert_eq!(
-        create(2, 5_000).refused(&mut test, &creator),
+        not_its_vault.refused_at(&mut test, &creator, "vault"),
+        u32::from(ErrorCode::ConstraintSeeds)
+    );
+    // The vault's address comes before the creator's token account, as the
+    // accounts are ordered.
+    not_its_vault.accounts.creator_token = payers;
+    assert_eq!(
+        not_its_vault.refused_at(&mut test, &creator, "vault"),
+        u32::from(ErrorCode::ConstraintSeeds)
+    );
+
+    // And the pause before the terms are read and the prize is moved: terms
+    // that are all wrong, and more than the creator holds.
+    assert_eq!(
+        create(2, 5_000).on(no_terms()).refused(&mut test, &creator),
         u32::from(RaffleError::Paused)
     );
 }
@@ -2190,7 +3103,7 @@ fn a_prize_is_allowlisted_and_raffled_in_one_transaction() {
         &[&deployer],
     );
 
-    assert_eq!(create.raffle(&test), Some(create.expected()));
+    assert_eq!(create.raffle(&test), Some(create.expected(&test)));
     let events = sent.events();
     assert_eq!(events.len(), 2);
     assert_eq!(
@@ -2209,48 +3122,65 @@ fn a_prize_is_allowlisted_and_raffled_in_one_transaction() {
     );
 }
 
+/// The compute budget program's instruction with `data`: a wallet puts two
+/// of them in front of a transaction to set its compute-unit limit and its
+/// priority fee.
+fn compute_budget(data: Vec<u8>) -> Instruction {
+    let program = Pubkey::from_str_const("ComputeBudget111111111111111111111111111111");
+    Instruction::new_with_bytes(program, &data, vec![])
+}
+
+/// `SetComputeUnitLimit` and `SetComputeUnitPrice`, the price in
+/// micro-lamports per unit.
+fn priority_fee(units: u32, price: u64) -> [Instruction; 2] {
+    [
+        compute_budget([&[2][..], &units.to_le_bytes()].concat()),
+        compute_budget([&[3][..], &price.to_le_bytes()].concat()),
+    ]
+}
+
 /// The largest create there is: an entry for the creator, a collection's
-/// metadata to read, and an escrow to create. It fits one transaction with
-/// room to spare, and the compute budget an instruction has by default, so a
+/// metadata to read, an escrow to create, and every string at its longest.
+/// It fits one transaction, also behind the two instructions that set a
+/// priority fee, and the compute budget an instruction has by default, so a
 /// creator's transaction needs no budget instruction.
 #[test]
 fn the_largest_create_fits_a_transaction_and_the_default_compute_budget() {
     let (mut test, deployer) = initialized();
     let creator = partner(&mut test, &deployer);
     let (collection, item) = listed_collection(&mut test, &deployer, creator.pubkey());
-    let create = Create::new(creator.pubkey(), item, PrizeKind::Collection, collection, 1);
+    let create = Create::new(creator.pubkey(), item, PrizeKind::Collection, collection, 1)
+        .on(longest_terms(NOW));
     assert!(create.accounts.creator_entry.is_some() && create.accounts.prize_metadata.is_some());
+    let [limit, price] = priority_fee(200_000, 1_000);
 
-    // As a creator sends it: one instruction, and the creator pays the fee.
-    let message = Message::new_with_blockhash(
-        &[create.instruction()],
-        Some(&creator.pubkey()),
-        &test.svm.latest_blockhash(),
-    );
-    let bytes = wire_size(&message);
-    let sent = create.send(&mut test, &creator);
+    // As a creator sends it: the creator pays the fee. On its own, and with
+    // a priority fee.
+    let size = |instructions: &[Instruction]| {
+        let message = Message::new_with_blockhash(
+            instructions,
+            Some(&creator.pubkey()),
+            &test.svm.latest_blockhash(),
+        );
+        wire_size(&message)
+    };
+    let data = create.instruction().data.len();
+    let bytes = size(&[create.instruction()]);
+    let with_a_priority_fee = size(&[limit.clone(), price.clone(), create.instruction()]);
+    let sent = test.send(&[limit, price, create.instruction()], &[&creator]);
 
-    // The figures docs/instructions.md gives. What PIG-141 adds to the
-    // arguments comes out of the difference.
-    assert_eq!(bytes, 591);
-    assert!(
-        INSTRUCTIONS.contains(&format!(
-            "{bytes} bytes of the {}",
-            grouped(MAX_TRANSACTION_BYTES)
-        )),
-        "{bytes}"
-    );
+    // The figures docs/instructions.md gives.
+    assert_eq!((data, bytes, with_a_priority_fee), (338, 939, 991));
+    for figure in [
+        format!("`create_raffle`'s data is 80 to {data} bytes"),
+        format!("{bytes} bytes of the {}", grouped(MAX_TRANSACTION_BYTES)),
+        format!("{with_a_priority_fee} with a priority fee"),
+    ] {
+        assert!(INSTRUCTIONS.contains(&figure), "{figure}");
+    }
+    assert_eq!(create.raffle(&test), Some(create.expected(&test)));
     // The Token program of a cluster may cost more than the one LiteSVM
     // runs, so the bar is half of the budget.
     let units = sent.meta.compute_units_consumed;
     assert!(units < 100_000, "{units}");
-}
-
-/// `1232` as the document writes it: `1,232`.
-fn grouped(number: usize) -> String {
-    let digits = number.to_string();
-    match digits.len() {
-        0..=3 => digits,
-        length => format!("{},{}", &digits[..length - 3], &digits[length - 3..]),
-    }
 }

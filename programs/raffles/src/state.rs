@@ -87,6 +87,8 @@ mod tests {
             testing::{assert_table, doc_says, grouped},
             *,
         },
+        crate::constants::{DRAW_FEE_REQUESTS, VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE},
+        anchor_lang::prelude::Rent,
         anchor_spl::token::TokenAccount,
     };
 
@@ -155,6 +157,34 @@ mod tests {
             )),
             "{creator}"
         );
+        // The draw fee at that rate, part by part: a request's rent, what a
+        // fulfilled one returns of it, the vault's own, and the whole.
+        let (pending, fulfilled) = (rent(usize::from(VRF_REQUEST_SPACE)), rent(137));
+        let fee = Raffle::draw_fee(&Rent::with_lamports_per_byte(LAMPORTS_PER_BYTE));
+        assert_eq!(
+            fee,
+            u64::from(DRAW_FEE_REQUESTS) * (VRF_REQUEST_FEE_LAMPORTS + pending) + rent(0)
+        );
+        for sentence in [
+            format!(
+                "The draw fee is {} lamports (0.0155 SOL): three randomness requests at {} \
+                 lamports of the provider's fee and {} of rent each, and the vault's own {}",
+                grouped(fee),
+                grouped(VRF_REQUEST_FEE_LAMPORTS),
+                grouped(pending),
+                grouped(rent(0))
+            ),
+            format!(
+                "Together a creator fronts {} lamports",
+                grouped(rent(Raffle::SPACE) + rent(TokenAccount::LEN) + fee)
+            ),
+            format!(
+                "a fulfilled request has returned {} of its rent",
+                grouped(pending - fulfilled)
+            ),
+        ] {
+            assert!(doc_says(&sentence), "{sentence}");
+        }
         let authority = grouped(20 * rent(CreatorEntry::SPACE) + 60 * rent(PrizeEntry::SPACE));
         assert!(
             doc_says(&format!(

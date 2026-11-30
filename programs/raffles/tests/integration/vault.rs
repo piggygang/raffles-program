@@ -12,8 +12,8 @@ use {
     crate::{
         harness::{
             accept_authority, allowlist_add, allowlist_remove, create_raffle,
-            create_raffle_accounts, creator_add, creator_remove, decode_event, init_config, label,
-            set_authority, settings, update_config, Sent, Test,
+            create_raffle_accounts, creator_add, creator_remove, decode_event, grouped,
+            init_config, label, longest_terms, set_authority, settings, update_config, Sent, Test,
         },
         metaplex::{collection_item, collection_nft, core_collection, give, nft, token},
         squads::{self, Vault},
@@ -26,12 +26,16 @@ use {
             AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
             CreatorRemoved, PrizeAllowlisted, PrizeDelisted, RaffleCreated,
         },
-        state::{Config, ConfigUpdate, CreatorEntry, EscrowKind, PrizeEntry, PrizeKind, Raffle},
+        state::{
+            Config, ConfigUpdate, Creation, CreatorEntry, EscrowKind, PrizeEntry, PrizeKind, Raffle,
+        },
     },
     raffles_client::pda,
     solana_keypair::Keypair,
     solana_signer::Signer,
 };
+
+const INSTRUCTIONS: &str = include_str!("../../../../docs/instructions.md");
 
 /// The transaction's one event sits under the instruction the vault ran,
 /// which sits under the instruction that signed for the vault.
@@ -362,7 +366,7 @@ fn a_vault_onboards_a_partner_in_one_transaction() {
 /// around the allowlist, so its proposal lists the prize and creates the
 /// raffle in one vault transaction (registries RD5). The vault needs no
 /// `CreatorEntry`, signs the prize over, and pays for what the two
-/// instructions create.
+/// instructions create and for the raffle's draw.
 #[test]
 fn a_vault_allowlists_a_prize_and_raffles_it_in_one_transaction() {
     let (mut test, vault) = handed_over();
@@ -372,28 +376,52 @@ fn a_vault_allowlists_a_prize_and_raffles_it_in_one_transaction() {
     let mut accounts = create_raffle_accounts(vault.address, 1, prize, PrizeKind::Mint, prize);
     accounts.creator_entry = None;
     accounts.prize_metadata = None;
+    // Cluster time is zero here: no test of the vault sets it. Every string
+    // is at its longest: the two instructions still fit one vault
+    // transaction.
+    let terms = longest_terms(test.now());
+    let instructions = [
+        allowlist_add(vault.address, PrizeKind::Mint, prize),
+        create_raffle(&accounts, 1, 1, &terms),
+    ];
+    let bytes = vault.creation_bytes(&test, &instructions);
     let before = test.lamports(&vault.address);
 
-    let sent = vault.run_all(
-        &mut test,
-        &[
-            allowlist_add(vault.address, PrizeKind::Mint, prize),
-            create_raffle(&accounts, 1, 1),
-        ],
-    );
+    let sent = vault.run_all(&mut test, &instructions);
+
+    // The figure docs/instructions.md gives for a DAO Drop.
+    assert_eq!(bytes, 1_213);
+    let figure = format!("a DAO Drop's two instructions one of {}", grouped(bytes));
+    assert!(INSTRUCTIONS.contains(&figure), "{figure}");
 
     let (address, bump) = pda::raffle(&vault.address, 1);
     assert_eq!(address, accounts.raffle);
     let raffle = test.raffle(&address).unwrap();
-    // Cluster time is zero here: no test of the vault sets it.
+    let draw_fee = test.draw_fee();
     assert_eq!(
         raffle,
-        Raffle::new(bump, vault.address, 1, EscrowKind::Token, prize, 1, 0)
+        Raffle::new(
+            Creation {
+                bump,
+                vault_bump: pda::vault(&address).1,
+                creator: vault.address,
+                nonce: 1,
+                escrow_kind: EscrowKind::Token,
+                prize_mint: prize,
+                prize_amount: 1,
+                start_ts: 0,
+                draw_fee_lamports: draw_fee,
+            },
+            &settings(0),
+            &terms,
+        )
     );
     assert_eq!(test.tokens(&accounts.escrow), 1);
     assert_eq!(test.tokens(&accounts.creator_token), 0);
     assert_eq!(test.token_account(&accounts.escrow).unwrap().owner, address);
-    // The entry's rent, the Raffle's and the escrow's.
+    // The entry's rent, the Raffle's and the escrow's, and the draw fee,
+    // which is in the raffle's own vault: the one of the program's, not of
+    // Squads'.
     let rents: u64 = [
         PrizeEntry::SPACE,
         Raffle::SPACE,
@@ -402,7 +430,8 @@ fn a_vault_allowlists_a_prize_and_raffles_it_in_one_transaction() {
     .iter()
     .map(|&space| test.svm.minimum_balance_for_rent_exemption(space))
     .sum();
-    assert_eq!(test.lamports(&vault.address), before - rents);
+    assert_eq!(test.lamports(&accounts.vault), draw_fee);
+    assert_eq!(test.lamports(&vault.address), before - rents - draw_fee);
 
     let events = sent.events();
     assert_eq!(events.len(), 2);
@@ -427,8 +456,9 @@ fn a_vault_allowlists_a_prize_and_raffles_it_in_one_transaction() {
 
 /// A partner can create from a Squads vault of its own (registries §7b): an
 /// address off the curve, with an entry like any other creator's. The largest
-/// create there is, a collection's NFT under an entry of the registry, fits
-/// a vault transaction.
+/// create there is, a collection's NFT under an entry of the registry with
+/// every string at its longest, fits a vault transaction, and the transaction
+/// that creates it.
 #[test]
 fn a_partners_vault_creates_a_raffle_with_its_entry() {
     let mut test = Test::new();
@@ -454,8 +484,9 @@ fn a_partners_vault_creates_a_raffle_with_its_entry() {
         )],
         &[&deployer],
     );
+    let terms = longest_terms(test.now());
     assert_eq!(
-        partner.run_err(&mut test, create_raffle(&without_entry, 1, 1)),
+        partner.run_err(&mut test, create_raffle(&without_entry, 1, 1, &terms)),
         u32::from(RaffleError::CreatorNotApproved)
     );
 
@@ -467,7 +498,15 @@ fn a_partners_vault_creates_a_raffle_with_its_entry() {
         )],
         &[&deployer],
     );
-    let sent = partner.run(&mut test, create_raffle(&accounts, 1, 1));
+    let create = create_raffle(&accounts, 1, 1, &terms);
+    let bytes = partner.creation_bytes(&test, std::slice::from_ref(&create));
+    let sent = partner.run(&mut test, create);
+
+    // The figure docs/instructions.md gives for the largest create: nearly
+    // all of the 1,232 bytes a transaction has.
+    assert_eq!(bytes, 1_225);
+    let figure = format!("a `vault_transaction_create` of {} bytes", grouped(bytes));
+    assert!(INSTRUCTIONS.contains(&figure), "{figure}");
 
     let raffle = test.raffle(&accounts.raffle).unwrap();
     assert_eq!(raffle.creator, partner.address);
