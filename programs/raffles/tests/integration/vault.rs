@@ -10,17 +10,23 @@
 use {
     crate::{
         harness::{
-            accept_authority, init_config, set_authority, settings, update_config, Sent, Test,
+            accept_authority, allowlist_add, allowlist_remove, creator_add, creator_remove,
+            decode_event, init_config, label, set_authority, settings, update_config, Sent, Test,
         },
+        metaplex::{collection_nft, core_collection, token},
         squads::{self, Vault},
     },
     anchor_lang::{error::ErrorCode, prelude::Pubkey},
     raffles::{
         error::RaffleError,
-        events::{AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated},
-        state::{Config, ConfigUpdate},
+        events::{
+            AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
+            CreatorRemoved, PrizeAllowlisted, PrizeDelisted,
+        },
+        state::{Config, ConfigUpdate, CreatorEntry, PrizeEntry, PrizeKind},
     },
     raffles_client::pda,
+    solana_keypair::Keypair,
     solana_signer::Signer,
 };
 
@@ -209,6 +215,257 @@ fn a_vault_that_holds_the_upgrade_authority_initializes() {
     assert_eq!(test.lamports(&pda::config().0), rent);
     assert_eq!(sent.event::<ConfigInitialized>().authority, vault.address);
     assert_emitted_under_the_vault(&sent);
+}
+
+/// A registry change on mainnet (registries §7): the vault signs, pays the
+/// entry's rent from its own balance, and gets it back when it removes the
+/// entry.
+#[test]
+fn a_vault_adds_and_removes_a_creator() {
+    let (mut test, vault) = handed_over();
+    let wallet = Keypair::new().pubkey();
+    let rent = test
+        .svm
+        .minimum_balance_for_rent_exemption(CreatorEntry::SPACE);
+    let before = test.lamports(&vault.address);
+
+    let sent = vault.run(
+        &mut test,
+        creator_add(vault.address, wallet, label("Partner X")),
+    );
+
+    let entry = test.creator_entry(&wallet).unwrap();
+    assert_eq!((entry.wallet, entry.label), (wallet, label("Partner X")));
+    assert_eq!(test.lamports(&vault.address), before - rent);
+    assert_eq!(
+        sent.event::<CreatorAdded>(),
+        CreatorAdded {
+            wallet,
+            label: label("Partner X"),
+        }
+    );
+    assert_emitted_under_the_vault(&sent);
+
+    let sent = vault.run(&mut test, creator_remove(vault.address, wallet));
+
+    assert!(test.creator_entry(&wallet).is_none());
+    assert_eq!(test.lamports(&vault.address), before);
+    assert_eq!(sent.event::<CreatorRemoved>(), CreatorRemoved { wallet });
+    assert_emitted_under_the_vault(&sent);
+}
+
+#[test]
+fn a_vault_allowlists_and_delists_a_prize_of_each_kind() {
+    let (mut test, vault) = handed_over();
+    let rent = test
+        .svm
+        .minimum_balance_for_rent_exemption(PrizeEntry::SPACE);
+    let prizes = [
+        (PrizeKind::Collection, collection_nft(&mut test)),
+        (PrizeKind::Mint, token(&mut test, 6)),
+        (PrizeKind::CoreCollection, core_collection(&mut test)),
+    ];
+
+    for (kind, address) in prizes {
+        let before = test.lamports(&vault.address);
+
+        let sent = vault.run(&mut test, allowlist_add(vault.address, kind, address));
+
+        let entry = test.prize_entry(kind, &address).unwrap();
+        assert_eq!((entry.kind, entry.address), (kind.into(), address));
+        assert_eq!(test.lamports(&vault.address), before - rent);
+        assert_eq!(
+            sent.event::<PrizeAllowlisted>(),
+            PrizeAllowlisted {
+                kind: kind.into(),
+                address,
+            }
+        );
+        assert_emitted_under_the_vault(&sent);
+
+        let sent = vault.run(&mut test, allowlist_remove(vault.address, kind, address));
+
+        assert!(test.prize_entry(kind, &address).is_none(), "{kind:?}");
+        assert_eq!(test.lamports(&vault.address), before);
+        assert_eq!(
+            sent.event::<PrizeDelisted>(),
+            PrizeDelisted {
+                kind: kind.into(),
+                address,
+            }
+        );
+        assert_emitted_under_the_vault(&sent);
+    }
+}
+
+/// Onboarding a partner is one proposal (registries §7b): the creator and
+/// the entries its prizes need, in one vault transaction. Each change has
+/// its event, in the order the changes ran.
+#[test]
+fn a_vault_onboards_a_partner_in_one_transaction() {
+    let (mut test, vault) = handed_over();
+    let partner = Keypair::new().pubkey();
+    let (nft, token) = (collection_nft(&mut test), token(&mut test, 6));
+
+    let sent = vault.run_all(
+        &mut test,
+        &[
+            creator_add(vault.address, partner, label("Partner X")),
+            allowlist_add(vault.address, PrizeKind::Collection, nft),
+            allowlist_add(vault.address, PrizeKind::Mint, token),
+        ],
+    );
+
+    assert!(test.creator_entry(&partner).is_some());
+    assert!(test.prize_entry(PrizeKind::Collection, &nft).is_some());
+    assert!(test.prize_entry(PrizeKind::Mint, &token).is_some());
+    let events = sent.events();
+    assert_eq!(events.len(), 3);
+    assert!(events.iter().all(|event| event.stack_height == 3));
+    assert_eq!(
+        decode_event::<CreatorAdded>(&events[0].data),
+        CreatorAdded {
+            wallet: partner,
+            label: label("Partner X"),
+        }
+    );
+    assert_eq!(
+        decode_event::<PrizeAllowlisted>(&events[1].data),
+        PrizeAllowlisted {
+            kind: PrizeKind::Collection.into(),
+            address: nft,
+        }
+    );
+    assert_eq!(
+        decode_event::<PrizeAllowlisted>(&events[2].data),
+        PrizeAllowlisted {
+            kind: PrizeKind::Mint.into(),
+            address: token,
+        }
+    );
+}
+
+/// Rotating the GM bot's key is one proposal too (registries §7f): the new
+/// key in, then the old one out. The vault pays the new entry's rent first
+/// and has the old one's back in the same transaction, so the rotation costs
+/// it nothing.
+#[test]
+fn a_vault_rotates_a_creators_key_in_one_transaction() {
+    let (mut test, vault) = handed_over();
+    let (old, new) = (Keypair::new().pubkey(), Keypair::new().pubkey());
+    vault.run(&mut test, creator_add(vault.address, old, label("GM bot")));
+    let before = test.lamports(&vault.address);
+
+    let sent = vault.run_all(
+        &mut test,
+        &[
+            creator_add(vault.address, new, label("GM bot")),
+            creator_remove(vault.address, old),
+        ],
+    );
+
+    assert!(test.creator_entry(&new).is_some());
+    assert!(test.creator_entry(&old).is_none());
+    assert_eq!(test.lamports(&vault.address), before);
+    let events = sent.events();
+    assert_eq!(events.len(), 2);
+    assert_eq!(decode_event::<CreatorAdded>(&events[0].data).wallet, new);
+    assert_eq!(
+        decode_event::<CreatorRemoved>(&events[1].data),
+        CreatorRemoved { wallet: old }
+    );
+}
+
+/// The bootstrap (registries §7a): the deployer's key seeds the registries
+/// and then hands the authority on. The vault inherits the entries: it
+/// removes what the deployer paid for, and their rent is the vault's.
+#[test]
+fn a_vault_inherits_the_registries_the_deployer_seeded() {
+    let mut test = Test::new();
+    let vault = Vault::new(&mut test);
+    let deployer = test.deployer.insecure_clone();
+    let gm_bot = Keypair::new().pubkey();
+    let mint = token(&mut test, 9);
+    test.init_config(settings(0));
+    test.send(
+        &[
+            creator_add(deployer.pubkey(), gm_bot, label("GM bot")),
+            allowlist_add(deployer.pubkey(), PrizeKind::Mint, mint),
+            set_authority(deployer.pubkey(), vault.address),
+        ],
+        &[&deployer],
+    );
+    let seeded = (
+        test.creator_entry(&gm_bot),
+        test.prize_entry(PrizeKind::Mint, &mint),
+    );
+
+    vault.run(&mut test, accept_authority(vault.address));
+
+    // The entries are as the deployer left them, and the deployer is out.
+    assert_eq!(
+        (
+            test.creator_entry(&gm_bot),
+            test.prize_entry(PrizeKind::Mint, &mint),
+        ),
+        seeded
+    );
+    for instruction in [
+        creator_add(deployer.pubkey(), deployer.pubkey(), label("Deployer")),
+        creator_remove(deployer.pubkey(), gm_bot),
+        allowlist_remove(deployer.pubkey(), PrizeKind::Mint, mint),
+    ] {
+        let error = test.send_err(&[instruction], &[&deployer]);
+        assert_eq!(error, u32::from(RaffleError::Unauthorized));
+    }
+    let rent = test
+        .svm
+        .minimum_balance_for_rent_exemption(CreatorEntry::SPACE)
+        + test
+            .svm
+            .minimum_balance_for_rent_exemption(PrizeEntry::SPACE);
+    let before = (
+        test.lamports(&vault.address),
+        test.lamports(&deployer.pubkey()),
+    );
+
+    vault.run_all(
+        &mut test,
+        &[
+            creator_remove(vault.address, gm_bot),
+            allowlist_remove(vault.address, PrizeKind::Mint, mint),
+        ],
+    );
+
+    assert!(test.creator_entry(&gm_bot).is_none());
+    assert!(test.prize_entry(PrizeKind::Mint, &mint).is_none());
+    assert_eq!(
+        (
+            test.lamports(&vault.address),
+            test.lamports(&deployer.pubkey()),
+        ),
+        (before.0 + rent, before.1)
+    );
+}
+
+/// What the program refuses a wallet, it refuses a vault: the members'
+/// approvals are no way around a check.
+#[test]
+fn a_vault_is_refused_what_the_registries_do_not_take() {
+    let (mut test, vault) = handed_over();
+    let wallet = test.stranger().pubkey();
+
+    let error = vault.run_err(
+        &mut test,
+        creator_add(vault.address, Pubkey::default(), label("Nobody")),
+    );
+    assert_eq!(error, u32::from(RaffleError::InvalidCreator));
+    let error = vault.run_err(
+        &mut test,
+        allowlist_add(vault.address, PrizeKind::Mint, wallet),
+    );
+    assert_eq!(error, u32::from(RaffleError::InvalidPrizeAddress));
+    assert!(test.prize_entry(PrizeKind::Mint, &wallet).is_none());
 }
 
 /// The members decide what the vault signs: one approval of three is below

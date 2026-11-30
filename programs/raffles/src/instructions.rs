@@ -4,11 +4,18 @@
 //! integration tests hold the list and every accounts table to the IDL.
 
 pub mod accept_authority;
+pub mod allowlist_add;
+pub mod allowlist_remove;
+pub mod creator_add;
+pub mod creator_remove;
 pub mod init_config;
 pub mod set_authority;
 pub mod update_config;
 
-pub use {accept_authority::*, init_config::*, set_authority::*, update_config::*};
+pub use {
+    accept_authority::*, allowlist_add::*, allowlist_remove::*, creator_add::*, creator_remove::*,
+    init_config::*, set_authority::*, update_config::*,
+};
 
 #[cfg(test)]
 mod tests {
@@ -39,6 +46,10 @@ mod tests {
             "update_config" => UpdateConfig,
             "set_authority" => SetAuthority,
             "accept_authority" => AcceptAuthority,
+            "creator_add" => CreatorAdd,
+            "creator_remove" => CreatorRemove,
+            "allowlist_add" => AllowlistAdd,
+            "allowlist_remove" => AllowlistRemove,
         ];
 
         INSTRUCTIONS.assert_table("## 2. The instructions", "", &rows);

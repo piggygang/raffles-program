@@ -3,15 +3,11 @@
 //! emits.
 
 use {
-    crate::harness::{
-        accept_authority, init_config, set_authority, settings, update_config, Test,
-        LAMPORTS_PER_SOL,
-    },
+    crate::harness::{accept_authority, init_config, set_authority, settings, update_config, Test},
     anchor_lang::{
         error::ErrorCode,
         prelude::Pubkey,
         solana_program::{bpf_loader_upgradeable, instruction::AccountMeta, system_program},
-        AccountSerialize,
     },
     raffles::{
         constants::MAX_ENTRY_CAP,
@@ -23,13 +19,6 @@ use {
     solana_keypair::Keypair,
     solana_signer::Signer,
 };
-
-/// A funded key that holds no authority of any kind.
-fn stranger(test: &mut Test) -> Keypair {
-    let key = Keypair::new();
-    test.svm.airdrop(&key.pubkey(), LAMPORTS_PER_SOL).unwrap();
-    key
-}
 
 fn initialized(settings: ConfigSettings) -> Test {
     let mut test = Test::new();
@@ -117,7 +106,7 @@ fn init_config_can_start_the_program_paused() {
 #[test]
 fn only_the_upgrade_authority_initializes() {
     let mut test = Test::new();
-    let stranger = stranger(&mut test);
+    let stranger = test.stranger();
 
     let error = test.send_err(&[init_config(stranger.pubkey(), settings(0))], &[&stranger]);
 
@@ -144,7 +133,7 @@ fn nobody_initializes_a_program_without_an_upgrade_authority() {
 #[test]
 fn init_config_reads_only_this_programs_program_data() {
     let mut test = Test::new();
-    let stranger = stranger(&mut test);
+    let stranger = test.stranger();
     // Another program's ProgramData, which names the stranger: what deploying
     // a program of its own would give it.
     let (other_program_data, _) =
@@ -536,7 +525,7 @@ fn an_update_that_names_nothing_leaves_the_config_as_it_is() {
 #[test]
 fn only_the_authority_updates_the_config() {
     let mut test = initialized(settings(0));
-    let stranger = stranger(&mut test);
+    let stranger = test.stranger();
     let before = test.config();
     let pause = ConfigUpdate {
         paused: Some(true),
@@ -673,7 +662,7 @@ fn update_config_needs_a_config() {
 #[test]
 fn the_config_is_the_account_at_its_seed() {
     let mut test = initialized(settings(0));
-    let stranger = stranger(&mut test);
+    let stranger = test.stranger();
     let before = test.config();
     // What each instruction is, with the stranger as its signer and
     // `account` as its config.
@@ -702,18 +691,7 @@ fn the_config_is_the_account_at_its_seed() {
 
     // An account of the program's, with a config's bytes, that names the
     // stranger as the authority and as its successor.
-    let forged = Keypair::new().pubkey();
-    let mut account = test.svm.get_account(&pda::config().0).unwrap();
-    let mut data = Vec::new();
-    Config {
-        authority: stranger.pubkey(),
-        pending_authority: stranger.pubkey(),
-        ..before.clone()
-    }
-    .try_serialize(&mut data)
-    .unwrap();
-    account.data = data;
-    test.svm.set_account(forged, account).unwrap();
+    let forged = test.forged_config(stranger.pubkey());
     for instruction in with_config(forged) {
         let error = test.send_err(&[instruction], &[&stranger]);
         assert_eq!(error, u32::from(ErrorCode::ConstraintSeeds));

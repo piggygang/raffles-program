@@ -41,6 +41,48 @@ fn read_event_reads_an_event_instruction() {
     }
 }
 
+/// The events the admin change log is made of (docs/events.md): each one of
+/// the two registries reads back as itself, field for field.
+#[test]
+fn read_event_reads_the_registry_events() {
+    let (wallet, address) = (
+        Pubkey::new_from_array([1; 32]),
+        Pubkey::new_from_array([2; 32]),
+    );
+    let mut label = [0; 32];
+    label[..6].copy_from_slice(b"GM bot");
+    // A `PrizeKind`'s byte: a Core collection.
+    let kind = 2;
+
+    match read_event(&event_instruction(&events::CreatorAdded { wallet, label })) {
+        Some(Ok(parsers::Event::CreatorAdded(event))) => {
+            assert_eq!(event.wallet, wallet);
+            // The entry's 32 bytes, padding included.
+            assert_eq!(event.label, label);
+        }
+        _ => panic!("not read as a CreatorAdded"),
+    }
+    match read_event(&event_instruction(&events::CreatorRemoved { wallet })) {
+        Some(Ok(parsers::Event::CreatorRemoved(event))) => assert_eq!(event.wallet, wallet),
+        _ => panic!("not read as a CreatorRemoved"),
+    }
+    match read_event(&event_instruction(&events::PrizeAllowlisted {
+        kind,
+        address,
+    })) {
+        Some(Ok(parsers::Event::PrizeAllowlisted(event))) => {
+            assert_eq!((event.kind, event.address), (kind, address));
+        }
+        _ => panic!("not read as a PrizeAllowlisted"),
+    }
+    match read_event(&event_instruction(&events::PrizeDelisted { kind, address })) {
+        Some(Ok(parsers::Event::PrizeDelisted(event))) => {
+            assert_eq!((event.kind, event.address), (kind, address));
+        }
+        _ => panic!("not read as a PrizeDelisted"),
+    }
+}
+
 #[test]
 fn read_event_passes_over_an_instruction_that_is_no_event() {
     // An instruction's own data starts with its discriminator, not the tag.
@@ -147,4 +189,69 @@ fn the_seed_prefixes_are_the_idls_constants() {
         pda::entry_position(&raffle, &wallet),
         Pubkey::find_program_address(&[b"position", raffle.as_ref(), wallet.as_ref()], &ID)
     );
+}
+
+/// A registry entry's address derives from its instruction's arguments, and
+/// the IDL says how: the seeds it gives `creator_entry` and `prize_entry`.
+/// `pda` is written by hand, and derives the same address from the same
+/// values.
+#[test]
+fn the_registry_entries_are_where_the_idl_derives_them() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let (wallet, address, kind) = (
+        Pubkey::new_from_array([7; 32]),
+        Pubkey::new_from_array([8; 32]),
+        2_u8,
+    );
+    // An argument as a seed: a key is its 32 bytes, and the kind its one.
+    let argument = |name: &str| match name {
+        "wallet" => wallet.to_bytes().to_vec(),
+        "address" => address.to_bytes().to_vec(),
+        "kind" => vec![kind],
+        other => panic!("no argument {other}"),
+    };
+    let derived = |instruction: &str, account: &str| {
+        let seeds: Vec<Vec<u8>> = idl["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|each| each["name"] == instruction)
+            .unwrap()["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|each| each["name"] == account)
+            .unwrap()["pda"]["seeds"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the IDL gives {instruction}'s {account} no seeds"))
+            .iter()
+            .map(|seed| match seed["kind"].as_str().unwrap() {
+                "const" => seed["value"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|byte| u8::try_from(byte.as_u64().unwrap()).unwrap())
+                    .collect(),
+                "arg" => argument(seed["path"].as_str().unwrap()),
+                other => panic!("a seed of kind {other}"),
+            })
+            .collect();
+        let seeds: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+        Pubkey::find_program_address(&seeds, &ID)
+    };
+
+    for instruction in ["creator_add", "creator_remove"] {
+        assert_eq!(
+            derived(instruction, "creator_entry"),
+            pda::creator_entry(&wallet),
+            "{instruction}"
+        );
+    }
+    for instruction in ["allowlist_add", "allowlist_remove"] {
+        assert_eq!(
+            derived(instruction, "prize_entry"),
+            pda::prize_entry(kind, &address),
+            "{instruction}"
+        );
+    }
 }

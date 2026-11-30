@@ -15,6 +15,7 @@ import { extractPdasVisitor, rootNodeFromAnchorWithoutDefaultVisitor } from "@co
 import { renderVisitor } from "@codama/renderers-js";
 import {
   addPdasVisitor,
+  argumentValueNode,
   constantPdaSeedNodeFromString,
   createFromRoot,
   deduplicateIdenticalDefinedTypesVisitor,
@@ -25,6 +26,8 @@ import {
   setInstructionAccountDefaultValuesVisitor,
   transformU8ArraysToBytesVisitor,
 } from "codama";
+
+import { ARGUMENT_ACCOUNTS } from "./argument-accounts.mjs";
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const idlPath = join(packageDir, "..", "..", "idls", "raffles.json");
@@ -68,6 +71,30 @@ codama.update(
     { account: "eventAuthority", defaultValue: pdaValueNode("eventAuthority") },
     { account: "program", defaultValue: programIdValueNode() },
   ]),
+);
+
+// An account at the address that one of the instruction's arguments names,
+// which the IDL doesn't say either (scripts/argument-accounts.mjs).
+for (const { instruction, account, argument } of ARGUMENT_ACCOUNTS) {
+  const found = idl.instructions.find((each) => each.name === instruction);
+  if (
+    !found?.accounts.some((each) => each.name === account) ||
+    !found.args.some((each) => each.name === argument && each.type === "pubkey")
+  ) {
+    throw new Error(
+      `scripts/argument-accounts.mjs places ${instruction}'s ${account} at ${argument}, ` +
+        "but the IDL has no such account, or no such address among the arguments",
+    );
+  }
+}
+codama.update(
+  setInstructionAccountDefaultValuesVisitor(
+    ARGUMENT_ACCOUNTS.map(({ instruction, account, argument }) => ({
+      instruction,
+      account,
+      defaultValue: argumentValueNode(argument),
+    })),
+  ),
 );
 
 await codama.accept(

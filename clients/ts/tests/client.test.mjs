@@ -1,8 +1,9 @@
 // The built client against the IDL it was generated from.
 //
 // Nothing here names an instruction, an account or an event: every name
-// comes from the IDL. So the tests cover whatever the program's interface
-// holds, and need no change when it grows.
+// comes from the IDL, or from the generator's list of the accounts it places
+// (scripts/argument-accounts.mjs). So the tests cover whatever the program's
+// interface holds, and need no change when it grows.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -18,6 +19,7 @@ import {
 } from "@solana/kit";
 
 import * as client from "../dist/index.js";
+import { ARGUMENT_ACCOUNTS } from "../scripts/argument-accounts.mjs";
 import { camelCase, constantCase, createReference, pascalCase } from "./reference.mjs";
 
 const idl = JSON.parse(readFileSync(new URL("../idl/raffles.json", import.meta.url), "utf8"));
@@ -129,20 +131,45 @@ test("every instruction's builder places the accounts as the IDL does", async ()
     return getAddressDecoder().decode(Uint8Array.from({ length: 32 }, (_, index) => (next * 17 + index) % 256));
   };
   const derived = async (seeds) => (await getProgramDerivedAddress({ programAddress: idl.address, seeds }))[0];
+  let atArguments = 0;
 
   for (const { name, accounts: instructionAccounts, args } of instructions) {
     const type = pascalCase(name);
     const input = reference.sampleFields(args);
+    /** A seed's bytes: a constant, or one of the instruction's arguments. */
+    const seedBytes = (seed) => {
+      if (seed.kind === "const") return Uint8Array.from(seed.value);
+      const arg = seed.kind === "arg" ? args.find((each) => each.name === seed.path) : undefined;
+      // As a seed, a key or a number is its Borsh bytes. A string or a list
+      // isn't: Borsh puts its length in front. Nor is another account's
+      // field covered, which the caller doesn't pass.
+      if (!arg || !(arg.type === "pubkey" || /^[iu](8|16|32|64|128)$/.test(arg.type))) {
+        throw new Error(`${name}: the seed ${JSON.stringify(seed)} isn't covered`);
+      }
+      return reference.fieldBytes([], [arg], input);
+    };
     const expected = [];
     for (const account of instructionAccounts) {
       if (account.accounts) throw new Error(`${name}: nested accounts aren't covered`);
-      const seeds = account.pda?.seeds ?? [];
+      const atArgument = ARGUMENT_ACCOUNTS.find(
+        (each) => each.instruction === name && each.account === account.name,
+      );
       if (account.address) {
         // The IDL fixes the address, so the caller passes nothing.
         expected.push(account.address);
-      } else if (account.pda && !account.pda.program && seeds.every((seed) => seed.kind === "const")) {
-        // So does an address made of constant seeds alone.
-        expected.push(await derived(seeds.map((seed) => Uint8Array.from(seed.value))));
+      } else if (account.pda) {
+        // Nor for an address the IDL derives. So far each is made of
+        // constants and of the arguments the caller passes anyway, as a
+        // registry entry's is: any other seed fails here until it is covered.
+        if (account.pda.program) {
+          throw new Error(`${name}: ${account.name} derives under another program, which isn't covered`);
+        }
+        expected.push(await derived(account.pda.seeds.map(seedBytes)));
+      } else if (atArgument) {
+        // The IDL doesn't say where it is, and the generator places it at
+        // the address one of the arguments names.
+        expected.push(input[camelCase(atArgument.argument)]);
+        atArguments += 1;
       } else if (account.name === "event_authority") {
         // Anchor's two event accounts, which the IDL names without an
         // address: the generator places them (docs/events.md, section 1).
@@ -171,6 +198,8 @@ test("every instruction's builder places the accounts as the IDL does", async ()
       assert.equal(isWritableRole(role), account.writable === true, `${name}: ${account.name} is writable`);
     });
   }
+  // Every account the generator places is one the IDL still has.
+  assert.equal(atArguments, ARGUMENT_ACCOUNTS.length);
 });
 
 test("every error has its code", () => {

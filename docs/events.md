@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The four config and authority events are emitted ([instructions](instructions.md)). Every other one lands with its instruction's issue. |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted ([instructions](instructions.md)). Every other one lands with its instruction's issue. |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -370,10 +370,14 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 
 - **Every instruction that emits.**
   - Its accounts struct has `#[event_cpi]`, and it calls `emit_cpi!` once, after its last change, with the values as they then are.
+  - It closes an account in its handler, before it emits. Anchor's `close` constraint would close it once the handler has returned, after the event.
   - It never emits with `emit!`, and logs nothing a reader needs.
   - An event's name and fields never change: the discriminator derives from the name, and readers decode by position. A new need gets a new event.
 - **`init_config` and `update_config` (PIG-81).** Landed. Both events carry every setting, read from `Config` after the change. The pause flag has no instruction of its own: pausing is an `update_config`, and emits `ConfigUpdated` ([instructions](instructions.md), section 5).
-- **Registry instructions (PIG-140).** `CreatorAdded.label` is the entry's 32 bytes, padding included.
+- **Registry instructions (PIG-140).** Landed.
+  - `CreatorAdded.label` is the entry's 32 bytes, padding included.
+  - An add's event has what the new entry holds. A remove's names the entry it closed: its fields are the instruction's arguments, which the seeds tie to the entry.
+  - A transaction that changes the registries several times, as a Squads proposal for a new partner does, emits an event for each change, in the order they ran ([instructions](instructions.md), section 7).
 - **`create_raffle` (PIG-85, PIG-141, PIG-142).**
   - `created_by_authority` is true exactly when the creator is `Config.authority`, whether or not it also has a `CreatorEntry`.
   - `allowlist_kind` and `allowlist_address` are the `PrizeEntry` the instruction was given.

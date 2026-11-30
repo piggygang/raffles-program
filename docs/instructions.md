@@ -2,21 +2,22 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-81 |
-| Date | 2026-11-17 |
-| Code | `programs/raffles/src/instructions`, `state/config.rs`, `state/membership_rule.rs` and `error.rs` |
-| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. Every other instruction lands with its own issue, from PIG-140 on, and gets its section here. |
-| Built on | Spec 1.6 §10, registries §4, §6 and §7, holder-proof §5, the [account model](account-model.md) and the [events](events.md) |
+| Issue | PIG-81 for the config and its authority, PIG-140 for the registries |
+| Date | 2026-11-17, and 2026-11-28 for the registries |
+| Code | `programs/raffles/src/instructions`, `state/config.rs`, `state/membership_rule.rs`, `state/creator_entry.rs`, `state/prize_entry.rs` and `error.rs` |
+| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. Every other instruction lands with its own issue, from PIG-85 on, and gets its section here. |
+| Built on | Spec 1.6 §10, registries §3 to §7, holder-proof §5, prize escrow §4, the [account model](account-model.md) and the [events](events.md) |
 
 ## Summary
 
-- **Four instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on (section 2).
+- **Eight instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on. `creator_add` and `creator_remove` keep the Creator Registry, and `allowlist_add` and `allowlist_remove` the Prize Allowlist (section 2).
 - **Only the program's upgrade authority can run `init_config`.** It is the one key known to be ours when the program is deployed, so nobody can create the config ahead of us (section 3).
 - **`update_config` changes the settings it names and no other.** A pause is 7 bytes of arguments, and can't undo a change that landed while it waited for its signatures (section 4).
 - **The authority moves in two steps.** The successor has to sign before it is the authority, so an address that can't sign never becomes one (section 7).
-- **A config edit reaches later raffles only.** A raffle copies the rules, the cap, the bonus and the bounds when it is created. The pause flag and the authority are read live (section 5).
+- **A registry is a set of accounts.** An add creates the entry of a wallet or of a prize, and a remove closes it and returns its rent to the authority. The entry existing is the permission, and only `create_raffle` reads it (section 3).
+- **A config edit reaches later raffles only,** and so does a registry change. A raffle copies the rules, the cap, the bonus and the bounds when it is created, and keeps no reference to an entry. The pause flag and the authority are read live (section 5).
 - **Each instruction emits one event,** as an inner instruction ([events](events.md)).
-- **All four stay open while the program is paused,** like every instruction of the authority (section 5).
+- **All eight stay open while the program is paused,** like every instruction of the authority (section 5).
 - **The tests hold the tables here to the code.** An instruction, an account, an argument or an error can't differ between the two (section 10).
 - **Where the design documents left a choice, section 8 records it,** and section 9 lists what each later issue has to keep true.
 
@@ -26,14 +27,15 @@
 - **The accounts** come in the order of the instruction's table in section 3. The IDL has the same order, and both released clients build from it ([releases](releases.md)).
 - **An instruction that emits ends with two accounts:** the event authority and the program itself ([events](events.md), section 1). The TypeScript client fills both in, and the Rust client has `pda::event_authority`.
 - **"Signer" means a signature the runtime vouches for.** A wallet signs the transaction. A program's address, such as a Squads vault, signs when its program calls the instruction for it (section 7).
-- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
+- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. A registry entry's address derives from the instruction's arguments ([account model](account-model.md), section 2), and `allowlist_add`'s `prize` is the account at its `address` argument. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
 - **Errors.** The program's own start at 6000 (section 6). Anchor's account checks keep Anchor's numbers:
 
   - 3010 `AccountNotSigner`: an account that has to sign didn't.
-  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet.
-  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's.
-  - 2006 `ConstraintSeeds`: the account in `Config`'s place is the program's, at another address. For `init_config`, any other address.
-  - 2012 `ConstraintAddress`: `program_data` isn't this program's ProgramData account, or the event authority isn't the program's.
+  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet, or a remove names an entry that doesn't exist.
+  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's. For a remove, the entry's address holds lamports that someone sent there, and no entry.
+  - 3002 `AccountDiscriminatorMismatch`: the account in `Config`'s place, or in an entry's for a remove, is the program's but of another type.
+  - 2006 `ConstraintSeeds`: the account in `Config`'s place is a config at another address, or the one in an entry's place isn't at the address the arguments derive. For `init_config`, any other address.
+  - 2012 `ConstraintAddress`: `program_data` isn't this program's ProgramData account, the event authority isn't the program's, or `prize` isn't the account at `address`.
 
   Without the program among its accounts an instruction fails in the runtime, with `MissingAccount` and no number: it can't emit.
 
@@ -45,8 +47,12 @@
 | `update_config` | `1d9efcbf0a53db63` | `Config.authority` | `Config`'s settings | `ConfigUpdated` |
 | `set_authority` | `85fa25156ea31a79` | `Config.authority` | `Config.pending_authority` | `AuthorityProposed` |
 | `accept_authority` | `6b56c65b210c6ba0` | `Config.pending_authority` | `Config.authority` and `pending_authority` | `AuthorityAccepted` |
+| `creator_add` | `0ea775eba2c53f15` | `Config.authority` | Creates the wallet's `CreatorEntry` | `CreatorAdded` |
+| `creator_remove` | `5bd538f6d7ed1c75` | `Config.authority` | Closes the wallet's `CreatorEntry` | `CreatorRemoved` |
+| `allowlist_add` | `2a05819f37a567cb` | `Config.authority` | Creates a `PrizeEntry` | `PrizeAllowlisted` |
+| `allowlist_remove` | `1e1453d2bc9bd3a3` | `Config.authority` | Closes a `PrizeEntry` | `PrizeDelisted` |
 
-No instruction closes `Config`, and none of these four touches a raffle.
+No instruction closes `Config`, and none of these eight touches a raffle.
 
 ## 3. Accounts and checks
 
@@ -136,12 +142,130 @@ Completes the transfer. It takes no argument.
 
 **It writes** `Config.authority`, which becomes the signer, and `Config.pending_authority`, which becomes zero. It emits `AuthorityAccepted`.
 
-- **The old authority is out at once.** Its next `update_config` or `set_authority` fails with `Unauthorized`.
-- **Nothing else changes.** The settings stay, and so does every raffle.
+- **The old authority is out at once.** Its next `update_config` or `set_authority` fails with `Unauthorized`, and so does its next registry change.
+- **Nothing else changes.** The settings stay, and so do the registries and every raffle.
+
+### creator_add
+
+Adds a wallet to the Creator Registry: it creates the wallet's `CreatorEntry` ([account model](account-model.md), section 4). Arguments: `wallet`, a `Pubkey`, and `label`, a `[u8; 32]`.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `authority` | yes | yes | `Config.authority`. It pays the entry's rent. |
+| 1 | `config` | no | no | `Config` |
+| 2 | `creator_entry` | yes | no | The wallet's `CreatorEntry`, at `[b"creator", wallet]`. Created here. |
+| 3 | `system_program` | no | no | |
+| 4 | `event_authority` | no | no | The event authority |
+| 5 | `program` | no | no | The raffles program |
+
+**It fails:**
+
+- with the system program's error 0, "already in use", when the wallet has an entry. Anchor creates the account before the signer is compared with `Config`, so every caller gets this error, a stranger included.
+- with the system program's error 1, "insufficient funds", when the signer can't pay the entry's rent. That too comes before the signer is compared with `Config`: a stranger without the rent gets this error, and not `Unauthorized`.
+- with `Unauthorized`, unless `authority` is `Config.authority`.
+- with `InvalidCreator`, when `wallet` is the zero address.
+- with `InvalidLabel`, unless `label` is 1 to 32 bytes of UTF-8 without a zero byte, then only zero bytes.
+
+**It writes** the entry: the wallet, the label as given, the cluster time as `added_at`, and `_reserved` at zero. It emits `CreatorAdded` with the wallet and the label's 32 bytes.
+
+- **The entry existing is the membership.** From here on `create_raffle` admits the wallet (PIG-85). Nothing else reads the entry.
+- **A duplicate is loud.** A label changes by removing the wallet and adding it again, which one transaction can do.
+- **Any address but zero.** The program can't tell whose a wallet is: the authority vouches for that. An address off the curve is a partner's own Squads vault. The authority's own gets an entry it doesn't need, since it creates raffles without one (registries RD4).
+- **The label is a project's name, never personal data.** It is all the chain says about who stands behind a wallet (registries RD11).
+- **The authority pays 1,224,280 lamports of rent** at today's rate ([account model](account-model.md), section 3). `creator_remove` returns them.
+- **Lamports at the entry's address are no obstacle.** Anyone can send some there before the entry exists. The authority then pays only what is missing.
+- **A stranger's call leaves nothing behind.** Anchor creates the entry at the signer's cost before it finds the signer isn't the authority. The instruction fails, and with it the create.
+
+### creator_remove
+
+Removes a wallet from the Creator Registry: it closes the wallet's `CreatorEntry`. Argument: `wallet`, a `Pubkey`.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `authority` | yes | yes | `Config.authority`. It takes the entry's rent. |
+| 1 | `config` | no | no | `Config` |
+| 2 | `creator_entry` | yes | no | The wallet's `CreatorEntry`. Closed here. |
+| 3 | `event_authority` | no | no | The event authority |
+| 4 | `program` | no | no | The raffles program |
+
+**It fails:**
+
+- with Anchor's `AccountNotInitialized`, when the wallet has no entry: it was never added, or it is removed already.
+- with `Unauthorized`, unless `authority` is `Config.authority`.
+
+**It closes** the entry, and pays every lamport the entry holds to `authority`. It emits `CreatorRemoved`.
+
+- **It gates the next `create_raffle`, and nothing else.** The wallet's raffles run on. A raffle keeps no reference to the entry, and a reclaimed prize, the rent and the rest of the draw fee still go to `Raffle.creator` (spec E-C6).
+- **The rent goes to the authority that removes,** not to the one that paid. After the bootstrap of section 7 that is the vault, for entries the deployer's key paid for.
+- **A removed wallet can be added again.** The new entry has its own `added_at` and label. The account keeps no history: the events do.
+- **A creator key that leaked is removed, and its raffles aren't cancelled.** A cancel would make their prizes reclaimable to that key (registries §7e).
+
+### allowlist_add
+
+Adds an entry to the Prize Allowlist: it creates the `PrizeEntry` for a kind and an address. Arguments: `kind`, a `u8` that is a `PrizeKind` ([account model](account-model.md), section 5), and `address`, a `Pubkey`.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `authority` | yes | yes | `Config.authority`. It pays the entry's rent. |
+| 1 | `config` | no | no | `Config` |
+| 2 | `prize_entry` | yes | no | The `PrizeEntry` at `[b"prize", [kind], address]`. Created here. |
+| 3 | `prize` | no | no | The account at `address`: the mint or the Core collection that the entry admits |
+| 4 | `system_program` | no | no | |
+| 5 | `event_authority` | no | no | The event authority |
+| 6 | `program` | no | no | The raffles program |
+
+**It fails:**
+
+- with the system program's error 0, "already in use", when the entry exists. Anchor creates the account before the signer is compared with `Config`, so every caller gets this error, a stranger included.
+- with the system program's error 1, "insufficient funds", when the signer can't pay the entry's rent: before the signer is compared with `Config`, as for a `CreatorEntry`.
+- with `Unauthorized`, unless `authority` is `Config.authority`.
+- with Anchor's `ConstraintAddress`, unless `prize` is the account at `address`.
+- with `InvalidPrizeKind`, unless `kind` is 0, 1 or 2. 3 is kept for a single Core asset, which isn't built.
+- with `InvalidPrizeAddress`, unless the account at `address` fits `kind`:
+
+  | `kind` | `PrizeKind` | The account at `address` is |
+  | ---: | --- | --- |
+  | 0 | `Collection` | A mint of the classic SPL Token program, initialized, with no decimals |
+  | 1 | `Mint` | A mint of the classic SPL Token program, initialized |
+  | 2 | `CoreCollection` | An account of mpl-core that it keys as `CollectionV1` |
+
+**It writes** the entry: the kind, the address, the cluster time as `added_at`, and `_reserved` at zero. It emits `PrizeAllowlisted`.
+
+- **The entry existing is the permission.** From here on `create_raffle` admits what the entry admits (PIG-85, PIG-142). Nothing else reads the entry.
+- **The check catches a slip, not a bad prize.** A pasted wallet, a token account or a Token-2022 mint fails it. Whether a collection or a token is one to give away is the authority's call, by the checklist of registries §7c.
+- **A `Collection`'s address is the collection NFT's mint,** and the program can't tell that it is one: the authority vouches for that. An entry for a mint that is no collection's admits nothing: `create_raffle` compares the prize's verified collection with the entry's address (registries §5).
+- **Only the classic Token program's mints.** Token-2022's are another program's accounts, and fail (registries RD10).
+- **An address can have an entry of each kind it fits.** A collection NFT's mint fits `Mint` as well. The kind is a seed, so the two are two accounts, and each says what it admits.
+- **A SOL prize is wSOL:** a `Mint` entry for the wSOL mint.
+- **The authority pays 1,066,800 lamports of rent** at today's rate ([account model](account-model.md), section 3). `allowlist_remove` returns them. As for a `CreatorEntry`, lamports at the entry's address are no obstacle, and a stranger's call leaves nothing behind.
+
+### allowlist_remove
+
+Removes an entry from the Prize Allowlist: it closes the `PrizeEntry` for a kind and an address. Arguments: `kind`, a `u8`, and `address`, a `Pubkey`, as the entry was added with.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `authority` | yes | yes | `Config.authority`. It takes the entry's rent. |
+| 1 | `config` | no | no | `Config` |
+| 2 | `prize_entry` | yes | no | The `PrizeEntry` for `kind` and `address`. Closed here. |
+| 3 | `event_authority` | no | no | The event authority |
+| 4 | `program` | no | no | The raffles program |
+
+**It fails:**
+
+- with Anchor's `AccountNotInitialized`, when there is no entry for `kind` and `address`: it was never added, it is removed already, or the program doesn't know the kind.
+- with `Unauthorized`, unless `authority` is `Config.authority`.
+
+**It closes** the entry, and pays every lamport the entry holds to `authority`. It emits `PrizeDelisted`.
+
+- **It gates the next `create_raffle`, and nothing else.** A raffle that holds such a prize runs on. The prize is in escrow, and the raffle keeps no reference to the entry (spec E-C7).
+- **It takes neither the mint nor the collection.** An entry can go, whatever became of what it admitted.
+- **It closes one entry.** The entry of another kind for the same address stays.
+- **The rent goes to the authority that removes,** as for a `CreatorEntry`.
 
 ## 4. Arguments
 
-Borsh, little-endian, like the accounts. An instruction's data is its discriminator, then its argument if it takes one.
+Borsh, little-endian, like the accounts. An instruction's data is its discriminator, then its arguments in the order its section gives them (section 3). The two below are the arguments that are structs.
 
 ### ConfigSettings
 
@@ -206,34 +330,36 @@ What `update_config` changes: one option per setting. `None` leaves the setting 
 | `request_draw`, a re-request included | Blocked | PIG-83, PIG-152 |
 | `claim_prize`, `reclaim_prize` | Open | PIG-82 |
 | `close_entry_accounts`, `close_raffle` | Open | PIG-147, PIG-153 |
-| The authority's instructions, these four among them | Open | |
+| The authority's instructions, these eight among them | Open | |
 
 - **One guard.** A blocked instruction calls `Config::require_not_paused`, which fails with `Paused`. Nothing else reads the flag.
 - **Pausing is `update_config` with `paused` alone,** and unpausing the same. The flag has no instruction of its own.
 - **A pause moves no time.** `end_ts` keeps running, and the claim window starts when a raffle is Drawn ([account model](account-model.md), section 7).
-- **The authority keeps working under a pause.** It lifts the pause, changes a setting, and can hand the authority on.
+- **The authority keeps working under a pause.** It lifts the pause, changes a setting, adds to a registry or removes from one, and can hand the authority on. Mainnet can start paused, and open once the registries are seeded (PIG-175).
 
 **What a change reaches:**
 
-| Field of `Config` | Read by | A change reaches |
+| What changes | Read by | A change reaches |
 | --- | --- | --- |
-| `membership_rules`, `entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` | `create_raffle`, which copies them onto the raffle | Raffles created from then on (spec D14) |
-| `paused` | The three blocked instructions | Every raffle, at once |
-| `authority` | Every instruction of the authority, and `create_raffle`, where it needs no `CreatorEntry` | Everything, at once |
+| `Config`'s `membership_rules`, `entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` | `create_raffle`, which copies them onto the raffle | Raffles created from then on (spec D14) |
+| `Config.paused` | The three blocked instructions | Every raffle, at once |
+| `Config.authority` | Every instruction of the authority, and `create_raffle`, where it needs no `CreatorEntry` | Everything, at once |
+| A `CreatorEntry` | `create_raffle`, for a creator that isn't the authority | Raffles created from then on (spec E-C6) |
+| A `PrizeEntry` | `create_raffle`, for its prize | Raffles created from then on (spec E-C7) |
 
-A raffle that exists is checked against its own copy and never against `Config`, so no update can change the rules of a raffle that is running.
+A raffle that exists is checked against its own copy and never against `Config`, so no update can change the rules of a raffle that is running. Nor does a raffle keep a reference to the entries that admitted its creator and its prize: removing either changes nothing for it.
 
 ## 6. Errors
 
 | Number | Error | Message | Returned by |
 | ---: | --- | --- | --- |
 | 6000 | `InvalidRuleKind` | not a membership rule kind the program knows | `init_config`, `update_config` |
-| 6001 | `InvalidPrizeKind` | not a prize kind the program knows | No instruction yet |
+| 6001 | `InvalidPrizeKind` | not a prize kind the program knows | `allowlist_add` |
 | 6002 | `InvalidEscrowKind` | not an escrow kind the program knows | No instruction yet |
 | 6003 | `InvalidRaffleState` | not a raffle state the program knows | No instruction yet |
 | 6004 | `InvalidCancelReason` | not a cancel reason the program knows | No instruction yet |
 | 6005 | `InvalidTransition` | the raffle can't move to that state from the one it is in | No instruction yet |
-| 6006 | `Unauthorized` | the signer isn't the authority this instruction takes | `update_config`, `set_authority`, `accept_authority` |
+| 6006 | `Unauthorized` | the signer isn't the authority this instruction takes | `update_config`, `set_authority`, `accept_authority`, and the four registry instructions |
 | 6007 | `InvalidInitializer` | the signer isn't the program's upgrade authority | `init_config` |
 | 6008 | `NoPendingAuthority` | no authority transfer is pending | `accept_authority` |
 | 6009 | `Paused` | the program is paused | No instruction yet: section 5 |
@@ -244,6 +370,9 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6014 | `InvalidRuleUpdateAuthority` | a membership rule's update authority doesn't fit its kind | `init_config`, `update_config` |
 | 6015 | `InvalidRuleSymbol` | a membership rule's symbol doesn't fit its kind | `init_config`, `update_config` |
 | 6016 | `DuplicateMembershipRule` | two membership rules are the same | `init_config`, `update_config` |
+| 6017 | `InvalidCreator` | a creator's wallet is the zero address | `creator_add` |
+| 6018 | `InvalidLabel` | a creator's label is empty, or isn't UTF-8 padded with zero bytes | `creator_add` |
+| 6019 | `InvalidPrizeAddress` | the account at a prize entry's address doesn't fit the entry's kind | `allowlist_add` |
 
 An error's number is 6000 plus its place in `RaffleError`, and clients match on the number. A new error goes at the end.
 
@@ -255,19 +384,21 @@ An error's number is 6000 plus its place in `RaffleError`, and clients match on 
 
 1. Deploy the program. The deployer's key is the upgrade authority.
 2. `init_config`, signed by that key. It is now the config's authority too.
-3. Seed the registries from the same key (PIG-140).
+3. Seed the registries from the same key: a `creator_add` for each first creator, and an `allowlist_add` for each first prize.
 4. `set_authority` with the vault's address.
 5. The vault runs `accept_authority`, as a vault transaction. Until it does, the deployer's key stays the authority.
 6. Move the program's upgrade authority to the vault as well (PIG-67).
 
-If the upgrade authority moves first, the vault runs `init_config` itself, as a vault transaction, and pays `Config`'s rent from its own balance. Steps 4 and 5 then fall away.
+If the upgrade authority moves first, the vault runs `init_config` itself, as a vault transaction, and pays `Config`'s rent from its own balance. Steps 4 and 5 then fall away, and the vault seeds the registries.
 
 - **Propose the vault, never the multisig account.** Inside a vault transaction only the vault signs. Nothing can sign for the multisig account, so as the authority it would lock the config for good (registries §6).
 - **The second step is what makes that mistake harmless.** A proposed address that can't sign can't accept. The proposal stays open, the authority stays in charge, and it proposes again.
 - **An accepted transfer can't be taken back** by the old authority. The second step proves that the successor can sign, not that it is the right one.
 - **Most key rotation never reaches the program.** Replacing a member or changing the threshold happens inside Squads, and the vault's address stays (registries §7g). `set_authority` is for moving to another multisig.
 - **How a vault transaction looks to the program.** Squads' `vault_transaction_execute` calls the instruction with the vault as a signer. The instruction is then an inner instruction, and its event one level further down, at stack height 3 instead of 2 ([events](events.md), section 1).
-- **A vault needs a balance for `init_config` only.** The other three instructions create no account.
+- **The vault inherits the registries.** The entries stay as the deployer's key made them, so the members review them before they accept (registries §7a). From then on the vault removes them, and their rent is its own.
+- **One vault transaction can hold several instructions.** Onboarding a partner is a `creator_add` and the `allowlist_add`s its prizes need (registries §7b), and rotating a creator's key is an add and a remove (registries §7f). Each instruction emits its event, in the order they ran.
+- **A vault needs a balance for what it creates:** `Config` in `init_config`, and an entry in each `creator_add` and `allowlist_add`. A remove returns its entry's rent, and the other instructions create no account. A rotation adds before it removes, so the vault pays the new entry's rent before it has the old one's back. Registries §6 starts the vault with about 0.2 SOL.
 
 ## 8. Where this differs from the design documents
 
@@ -284,6 +415,12 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 | A rule's symbol | "1–10 bytes, NUL-padded, with no NUL before the last non-NUL byte" (holder-proof §5) | Also UTF-8 | Token Metadata's symbol is a string. A rule that isn't one could never match. |
 | Errors | `Unauthorized`, `InvalidInitializer`, `NoPendingAuthority` (registries §4) | Those, one per rule of section 4, and `Paused` | An admin page can say which setting is wrong |
 | The scaffold's `hello` | "Goes once a real instruction exists" | Removed | It did |
+| A creator's label | "Non-empty, valid UTF-8 after trimming zero padding" (registries §4) | Also no zero byte before the padding | The name reads the same whether a reader stops at the first zero byte or drops the trailing ones. A rule's symbol has the same form (section 4). |
+| `allowlist_add`'s account | `address_account`, with "`address_account.key == address`" (registries §4) | `prize`. Another account in its place fails with Anchor's `ConstraintAddress`. | A wrong account is a malformed instruction, like any account at the wrong address (section 1). `InvalidPrizeAddress` says that the right account doesn't fit. |
+| The order of an add's checks | The validation, then `init` (registries §4) | Anchor creates the entry, then the signer is compared with `Config`, then the arguments are checked | Section 3: an entry that exists fails every add with the system program's error, whoever signs. Whatever fails, the instruction leaves nothing behind. |
+| A remove without an entry | "Entry exists at its seeds" (registries §4) | Anchor's `AccountNotInitialized` | The account's absence is the fact, and Anchor reports it before the program runs |
+| The seed of a prize entry's kind | `&[kind]` (registries §3) | The same byte, spelled `kind.to_le_bytes()` in the accounts structs | Anchor writes that spelling into the IDL and not the other, and the clients derive an entry's address from the IDL |
+| A collection-level entry for a legacy Token Metadata collection | "Likely the same creator/symbol rule shape" as a membership rule (PIG-88's plan, which the issue repeats) | None. The three kinds of registries §3. | Registries §7c decided it: such a collection's NFTs are listed one by one, as `Mint` entries. A `PrizeEntry` has no room for a rule ([account model](account-model.md), section 4). Once SOL Gang and Girl Gang are certified collections (PIG-223), a `Collection` entry admits each. |
 
 ## 9. What the later issues have to keep true
 
@@ -291,23 +428,29 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - It has a module in `src/instructions`, a row in section 2 and a section in section 3, with its accounts in a table. The tests fail until it does.
   - Its accounts struct has `#[event_cpi]`, and it emits once, after its last change ([events](events.md), section 7).
   - A new error goes at the end of `RaffleError`, with a row in section 6.
-- **The authority's instructions (PIG-140, PIG-152).** `Config` with `has_one = authority @ RaffleError::Unauthorized`, and no pause guard.
-- **`create_raffle` (PIG-85).**
+- **The authority's instructions (PIG-152).** `Config` with `has_one = authority @ RaffleError::Unauthorized`, and no pause guard.
+- **`create_raffle` (PIG-85, PIG-142).**
   - It calls `Config::require_not_paused`.
   - It copies the rules, the cap, the bonus and the bounds from `Config::settings` onto the raffle, and checks the duration and the cap override against that copy.
-  - The creator is the authority exactly when it is `Config.authority` at that moment.
+  - The creator is the authority exactly when it is `Config.authority` at that moment. Any other creator passes its `CreatorEntry`, the account at `[b"creator", creator]` (registries §5).
+  - It takes the `PrizeEntry` that admits the prize, and checks the prize against it by its kind (registries §5, prize escrow §4). `allowlist_add` checked only what section 3 lists: not that a `Collection`'s mint is a certified collection, and nothing about a `Mint`'s supply or its freeze authority.
+  - It reads both entries and writes neither, and the raffle stores no reference to them (spec E-C6, E-C7). The authority gets no way around the allowlist (registries RD5).
+  - A `PrizeEntry`'s seeds are its own `kind` and `address` there (registries §5). [Releases](releases.md), section 7, has what that means for the IDL and the TypeScript client.
 - **`claim_entries` and `request_draw` (PIG-84, PIG-83, PIG-152).** Both call `Config::require_not_paused`, and read nothing else of `Config`. A claim is checked against the raffle's rules.
 - **Everything else.** It doesn't read `Config.paused`. Once `Config` exists, only `update_config` writes a setting, and only `accept_authority` writes `Config.authority`.
 - **A release that tightens a rule of section 4.** `update_config` checks every setting, the ones an update doesn't name too. A stored setting that no longer passed would fail every update, a pause included, until one update names it. So such a release leaves the stored `Config` valid, or keeps accepting what is already stored.
 - **The Squads rehearsal and mainnet (PIG-129, PIG-67, PIG-175).**
   - The rehearsal runs section 7 on devnet with the DAO's own multisig. The tests here run the same steps in LiteSVM, against the Squads program that mainnet runs (section 10).
   - `init_config` on mainnet takes holder-proof §5's values. Whoever holds the upgrade authority at that point signs it.
-- **The admin page (PIG-169).**
+  - The registries are seeded by whoever is the authority then: the deployer's key before the handover, or the vault after it (section 7). SOL Gang and Girl Gang can be listed as collections only once they are certified ones (section 8).
+- **The admin page (PIG-71, PIG-169).**
   - An `update_config` proposal names only what the admin changed.
-  - It shows the current settings from the `Config` account, and the change log from the events.
-  - Section 4's rules are worth checking before a proposal is raised: a vault transaction that fails stays approved and unexecuted.
-- **The indexer (PIG-119).** Config and authority events mark the mirror stale, and the values come from the account ([events](events.md), section 5).
-- **The clients.** The TypeScript generator keeps an instruction's arguments as the IDL has them: `settings` and `update`, not their fields ([releases](releases.md)).
+  - It shows the current settings from the `Config` account, the registries from their entry accounts, and the change log from the events.
+  - The rules of sections 3 and 4 are worth checking before a proposal is raised: a vault transaction that fails stays approved and unexecuted. For an add that means the entry doesn't exist yet, the label is one `creator_add` takes, and the account at the address fits its kind.
+  - A label is padded with zero bytes to 32, and shown without them. The TypeScript client cuts a longer one to 32 bytes without an error, so the page checks the length itself.
+  - A wallet that isn't the authority gets `Unauthorized` from an add only if it could pay the entry's rent. Otherwise the system program's error 1 comes first.
+- **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5).
+- **The clients.** The TypeScript generator keeps an instruction's arguments as the IDL has them: `settings` and `update`, not their fields ([releases](releases.md)). The TypeScript builders derive an entry's address from the instruction's arguments, and the Rust client has it in `pda`.
 
 ## 10. Tests
 
@@ -316,11 +459,18 @@ cargo test -p raffles                       # after anchor build
 ```
 
 - **The settings.** Unit tests in `src/state` take each rule of section 4 to both sides of its limit, and check that an update is judged by what it leaves.
+- **The entries.** Unit tests in `src/state` take a wallet, a label and the account of each prize kind to both sides of each check of section 3.
 - **The tables.** Unit tests hold the two argument tables of section 4 to the bytes, section 2 to the discriminators, and section 6 to the error numbers and messages. The integration tests hold section 2, each accounts table of section 3 and section 6 to the IDL of record. So the document lists every instruction, every account and every error a client has, the accounts in the order and with the flags a client sends, and no other.
-- **The instructions.** The `config` and `authority` modules of the integration tests run each one in LiteSVM: who can call it, what `Config` holds afterwards, each way it fails, and its event read from the inner instructions, field by field.
+- **The instructions.** The `config`, `authority` and `registry` modules of the integration tests run each one in LiteSVM: who can call it, what `Config` or the entry holds afterwards, each way it fails, and its event read from the inner instructions, field by field.
+- **The registries.** The `registry` module also covers:
+  - an entry byte for byte, its rent, and where the rent goes when the authority has moved in between
+  - an entry that exists from its add to its remove and at no other time, found at its seeds and by a scan of the program's accounts. That is what `create_raffle` reads, and its own tests land with it (PIG-85).
+  - a prize of each kind, made by the Token Metadata and mpl-core programs among the fixtures the way the fixture set makes them (`scripts/fixtures`), and every account a kind doesn't fit
+  - several changes in one transaction, with an event for each, in order
 - **The upgrade authority.** The harness makes its deployer the program's upgrade authority, as a deploy does. The tests cover a stranger, a program without an upgrade authority, a deployer that gave the upgrade authority away, the ProgramData account of another program, and a missing signature when `Config`'s address already holds its rent.
-- **A Squads vault.** The `vault` module runs all four instructions as vault transactions of the Squads v4 program, whose mainnet bytecode is among the fixtures: a multisig of two out of three without a time lock, a transaction for its vault, two approvals and the execution.
+- **A Squads vault.** The `vault` module runs all eight instructions as vault transactions of the Squads v4 program, whose mainnet bytecode is among the fixtures: a multisig of two out of three without a time lock, a transaction for its vault, two approvals and the execution.
   - It covers the bootstrap of section 7 in both orders, a move from one vault to another, and the largest update in one vault transaction.
+  - It covers the registries a vault inherits from the deployer's key, a partner onboarded in one vault transaction of three instructions, and a creator's key rotated in one.
   - Each event is found at stack height 3.
   - One approval is below the threshold, and Squads doesn't execute.
   - The multisig account, proposed in place of its vault, never becomes the authority: Squads refuses a transaction that needs its signature, and the program refuses it without one.

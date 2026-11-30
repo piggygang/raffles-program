@@ -61,6 +61,398 @@
       "args": []
     },
     {
+      "name": "allowlist_add",
+      "docs": [
+        "Adds an entry to the Prize Allowlist. `kind` is a `PrizeKind`, and",
+        "says how `address` is read: 0 a certified collection's mint, 1 a",
+        "single mint, 2 a Core collection. What the entry admits may be a",
+        "raffle's prize from here on."
+      ],
+      "discriminator": [
+        42,
+        5,
+        129,
+        159,
+        55,
+        165,
+        103,
+        203
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "docs": [
+            "`Config.authority`. It pays the entry's rent, which `allowlist_remove`",
+            "returns to whoever is the authority then."
+          ],
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_entry",
+          "docs": [
+            "The entry for `kind` and `address`, created here: adding one that",
+            "exists fails."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "kind"
+              },
+              {
+                "kind": "arg",
+                "path": "address"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize",
+          "docs": [
+            "The account at `address`: the mint or the Core collection that the",
+            "entry admits."
+          ]
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "kind",
+          "type": "u8"
+        },
+        {
+          "name": "address",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "allowlist_remove",
+      "docs": [
+        "Removes the Prize Allowlist's entry for `kind` and `address`: what it",
+        "admitted is the prize of no further raffle. The raffles that hold such",
+        "a prize run on."
+      ],
+      "discriminator": [
+        30,
+        20,
+        83,
+        210,
+        188,
+        155,
+        211,
+        163
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "docs": [
+            "`Config.authority`. It takes the entry's rent, whoever paid it."
+          ],
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_entry",
+          "docs": [
+            "The entry for `kind` and `address`, closed here. The seeds tie it to",
+            "both, spelled as in `allowlist_add`."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "kind"
+              },
+              {
+                "kind": "arg",
+                "path": "address"
+              }
+            ]
+          }
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "kind",
+          "type": "u8"
+        },
+        {
+          "name": "address",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "creator_add",
+      "docs": [
+        "Adds `wallet` to the Creator Registry: it may create raffles from here",
+        "on. `label` says whose it is: 1 to 32 bytes of UTF-8, padded with zero",
+        "bytes. A project's name, never personal data."
+      ],
+      "discriminator": [
+        14,
+        167,
+        117,
+        235,
+        162,
+        197,
+        63,
+        21
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "docs": [
+            "`Config.authority`. It pays the entry's rent, which `creator_remove`",
+            "returns to whoever is the authority then."
+          ],
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator_entry",
+          "docs": [
+            "The wallet's entry, created here: adding a wallet that has one fails."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "wallet",
+          "type": "pubkey"
+        },
+        {
+          "name": "label",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "creator_remove",
+      "docs": [
+        "Removes `wallet` from the Creator Registry: it creates no further",
+        "raffle. The ones it created run on."
+      ],
+      "discriminator": [
+        91,
+        213,
+        56,
+        246,
+        215,
+        237,
+        28,
+        117
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "docs": [
+            "`Config.authority`. It takes the entry's rent, whoever paid it."
+          ],
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator_entry",
+          "docs": [
+            "The wallet's entry, closed here. The seeds tie it to `wallet`."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "wallet",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "init_config",
       "docs": [
         "Creates `Config` with `settings`. Only the program's upgrade authority",
@@ -269,6 +661,32 @@
         250,
         204,
         130
+      ]
+    },
+    {
+      "name": "CreatorEntry",
+      "discriminator": [
+        152,
+        55,
+        111,
+        190,
+        86,
+        183,
+        23,
+        79
+      ]
+    },
+    {
+      "name": "PrizeEntry",
+      "discriminator": [
+        138,
+        34,
+        43,
+        175,
+        44,
+        43,
+        102,
+        95
       ]
     }
   ],
@@ -580,6 +998,21 @@
       "code": 6016,
       "name": "DuplicateMembershipRule",
       "msg": "two membership rules are the same"
+    },
+    {
+      "code": 6017,
+      "name": "InvalidCreator",
+      "msg": "a creator's wallet is the zero address"
+    },
+    {
+      "code": 6018,
+      "name": "InvalidLabel",
+      "msg": "a creator's label is empty, or isn't UTF-8 padded with zero bytes"
+    },
+    {
+      "code": 6019,
+      "name": "InvalidPrizeAddress",
+      "msg": "the account at a prize entry's address doesn't fit the entry's kind"
     }
   ],
   "types": [
@@ -975,6 +1408,66 @@
       }
     },
     {
+      "name": "CreatorEntry",
+      "docs": [
+        "A wallet that may create raffles. The Creator Registry is the set of these",
+        "accounts (registries §3): an entry existing is the membership, so",
+        "`creator_add` creates one and `creator_remove` closes it.",
+        "",
+        "Only `create_raffle` reads an entry, and a raffle keeps no reference to",
+        "one, so removing a creator never touches a raffle that already exists."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "wallet",
+            "docs": [
+              "The approved creator, also the seed. It may be off-curve: a partner's",
+              "own Squads vault can create raffles."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "added_at",
+            "docs": [
+              "Cluster time of `creator_add`."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "label",
+            "docs": [
+              "Who the wallet belongs to: UTF-8 padded with zero bytes, never empty.",
+              "A project's name, never personal data."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "_reserved",
+            "docs": [
+              "Zero. Room for a per-creator policy."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "CreatorRemoved",
       "docs": [
         "`creator_remove` closed the wallet's `CreatorEntry`."
@@ -1297,6 +1790,61 @@
           {
             "name": "address",
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PrizeEntry",
+      "docs": [
+        "An asset, or a collection of them, that may be a raffle's prize. The Prize",
+        "Allowlist is the set of these accounts (registries §3): an entry existing",
+        "is the permission, so `allowlist_add` creates one and `allowlist_remove`",
+        "closes it.",
+        "",
+        "Only `create_raffle` reads an entry, and a raffle keeps no reference to",
+        "one, so delisting a prize never touches a raffle that already holds it."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "kind",
+            "docs": [
+              "A [`PrizeKind`]. It is a seed too, so an address can have one entry",
+              "per kind and each says what it admits."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "address",
+            "docs": [
+              "What the entry admits, read according to `kind`. Also a seed."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "added_at",
+            "docs": [
+              "Cluster time of `allowlist_add`."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "_reserved",
+            "docs": [
+              "Zero. Room for a per-prize policy."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }

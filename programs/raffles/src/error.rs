@@ -41,6 +41,12 @@ pub enum RaffleError {
     InvalidRuleSymbol,
     #[msg("two membership rules are the same")]
     DuplicateMembershipRule,
+    #[msg("a creator's wallet is the zero address")]
+    InvalidCreator,
+    #[msg("a creator's label is empty, or isn't UTF-8 padded with zero bytes")]
+    InvalidLabel,
+    #[msg("the account at a prize entry's address doesn't fit the entry's kind")]
+    InvalidPrizeAddress,
 }
 
 #[cfg(test)]
@@ -69,6 +75,9 @@ mod tests {
         RaffleError::InvalidRuleUpdateAuthority,
         RaffleError::InvalidRuleSymbol,
         RaffleError::DuplicateMembershipRule,
+        RaffleError::InvalidCreator,
+        RaffleError::InvalidLabel,
+        RaffleError::InvalidPrizeAddress,
     ];
 
     #[test]
@@ -90,13 +99,15 @@ mod tests {
         INSTRUCTIONS.assert_table("## 6. Errors", "", &rows);
     }
 
-    /// The numbers the account model's and the registries' errors already
-    /// had: a client that matched on one keeps matching.
+    /// The numbers the errors had when each issue landed them: a client that
+    /// matched on one keeps matching.
     #[test]
     fn the_first_errors_keep_their_numbers() {
         assert_eq!(u32::from(RaffleError::InvalidRuleKind), 6000);
+        assert_eq!(u32::from(RaffleError::InvalidPrizeKind), 6001);
         assert_eq!(u32::from(RaffleError::InvalidTransition), 6005);
         assert_eq!(u32::from(RaffleError::Unauthorized), 6006);
         assert_eq!(u32::from(RaffleError::DuplicateMembershipRule), 6016);
+        assert_eq!(u32::from(RaffleError::InvalidPrizeAddress), 6019);
     }
 }

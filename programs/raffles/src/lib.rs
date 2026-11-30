@@ -10,7 +10,7 @@ pub mod state;
 use anchor_lang::prelude::*;
 
 pub use instructions::*;
-use state::{ConfigSettings, ConfigUpdate};
+use state::{ConfigSettings, ConfigUpdate, CreatorEntry};
 
 declare_id!("RAFA9shRkA8Q9h2bSzCHGtaXNTE39yHV8DtxdguSsYM");
 
@@ -42,5 +42,41 @@ pub mod raffles {
     /// Makes the proposed authority the config's authority. It has to sign.
     pub fn accept_authority(ctx: Context<AcceptAuthority>) -> Result<()> {
         instructions::accept_authority::handle_accept_authority(ctx)
+    }
+
+    /// Adds `wallet` to the Creator Registry: it may create raffles from here
+    /// on. `label` says whose it is: 1 to 32 bytes of UTF-8, padded with zero
+    /// bytes. A project's name, never personal data.
+    pub fn creator_add(
+        ctx: Context<CreatorAdd>,
+        wallet: Pubkey,
+        label: [u8; CreatorEntry::LABEL_LEN],
+    ) -> Result<()> {
+        instructions::creator_add::handle_creator_add(ctx, wallet, label)
+    }
+
+    /// Removes `wallet` from the Creator Registry: it creates no further
+    /// raffle. The ones it created run on.
+    pub fn creator_remove(ctx: Context<CreatorRemove>, wallet: Pubkey) -> Result<()> {
+        instructions::creator_remove::handle_creator_remove(ctx, wallet)
+    }
+
+    /// Adds an entry to the Prize Allowlist. `kind` is a `PrizeKind`, and
+    /// says how `address` is read: 0 a certified collection's mint, 1 a
+    /// single mint, 2 a Core collection. What the entry admits may be a
+    /// raffle's prize from here on.
+    pub fn allowlist_add(ctx: Context<AllowlistAdd>, kind: u8, address: Pubkey) -> Result<()> {
+        instructions::allowlist_add::handle_allowlist_add(ctx, kind, address)
+    }
+
+    /// Removes the Prize Allowlist's entry for `kind` and `address`: what it
+    /// admitted is the prize of no further raffle. The raffles that hold such
+    /// a prize run on.
+    pub fn allowlist_remove(
+        ctx: Context<AllowlistRemove>,
+        kind: u8,
+        address: Pubkey,
+    ) -> Result<()> {
+        instructions::allowlist_remove::handle_allowlist_remove(ctx, kind, address)
     }
 }
