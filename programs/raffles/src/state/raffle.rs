@@ -196,8 +196,10 @@ pub struct Raffle {
 /// cap, the bonus and the title, with the document's own hash and URI (rules
 /// §4). The program checks the terms against `Config`, and against nothing
 /// else: a create that states a cap, a bonus or an end which `Config` doesn't
-/// allow fails. So a change of `Config` between the document and the create
-/// makes no raffle (rules §7).
+/// allow fails. So a raffle has the end, the cap and the bonus that its
+/// create states. A change of `Config` between the document and the create
+/// can't give it others: the create fails when `Config` no longer allows a
+/// stated term, and the terms stand as stated when it still does (rules §7).
 ///
 /// The program can't read the document. Terms that `Config` allows pass,
 /// whatever the document behind the hash says: that the two agree is the
@@ -956,6 +958,93 @@ mod tests {
                     RaffleError::FullGangBonusMismatch,
                 );
             }
+        }
+    }
+
+    /// A change of the config between the rules document and the create
+    /// fails the create only when the config no longer allows a term. Terms
+    /// that it still allows pass as they are, and the raffle has the end, the
+    /// cap and the bonus they state (rules §7).
+    #[test]
+    fn a_config_change_fails_only_the_terms_it_no_longer_allows() {
+        let week = 604_800;
+        // What a rules document states that was written under the spec's
+        // settings: a week, and a cap of 2.
+        let stated = RaffleTerms {
+            entry_cap: 2,
+            ..terms()
+        };
+        assert_eq!(stated.end_ts, NOW + i64::from(week));
+        stated.validate(&settings(), NOW).unwrap();
+
+        let mut rules = membership_rules();
+        rules.swap(0, 2);
+        for still_allows in [
+            // A lower cap that is at least the terms'.
+            ConfigSettings {
+                entry_cap: 9,
+                ..settings()
+            },
+            ConfigSettings {
+                entry_cap: 2,
+                ..settings()
+            },
+            // Other bounds, with the end still within them.
+            ConfigSettings {
+                min_duration: week,
+                max_duration: week,
+                ..settings()
+            },
+            // Other membership rules: no term states them.
+            ConfigSettings {
+                membership_rules: rules,
+                ..settings()
+            },
+        ] {
+            still_allows.validate().unwrap();
+            assert_ne!(still_allows, settings());
+
+            stated.validate(&still_allows, NOW).unwrap();
+            let raffle = Raffle::new(creation(EscrowKind::Token), &still_allows, &stated);
+            assert_eq!(
+                (raffle.end_ts, raffle.entry_cap, raffle.full_gang_bonus),
+                (NOW + i64::from(week), 2, 3)
+            );
+        }
+
+        for (no_longer_allows, error) in [
+            (
+                ConfigSettings {
+                    entry_cap: 1,
+                    ..settings()
+                },
+                RaffleError::InvalidRaffleCap,
+            ),
+            (
+                ConfigSettings {
+                    full_gang_bonus: 2,
+                    ..settings()
+                },
+                RaffleError::FullGangBonusMismatch,
+            ),
+            (
+                ConfigSettings {
+                    min_duration: week + 1,
+                    ..settings()
+                },
+                RaffleError::InvalidDuration,
+            ),
+            (
+                ConfigSettings {
+                    max_duration: week - 1,
+                    ..settings()
+                },
+                RaffleError::InvalidDuration,
+            ),
+        ] {
+            no_longer_allows.validate().unwrap();
+
+            assert_error(stated.validate(&no_longer_allows, NOW), error);
         }
     }
 

@@ -2098,6 +2098,8 @@ fn a_raffle_applies_the_cap_its_creator_sets_under_the_configs() {
             "{entry_cap}"
         );
     }
+    // One that the lower cap still allows goes through, on the cap it states:
+    // a change of the config stops only the terms it no longer allows.
     for entry_cap in [1, 5] {
         let create = capped(entry_cap);
         create.send(&mut test, &creator);
@@ -2107,8 +2109,8 @@ fn a_raffle_applies_the_cap_its_creator_sets_under_the_configs() {
 
 /// A creator doesn't choose the Full Gang bonus: a raffle takes the
 /// config's. The create states the one its rules document gives, and fails
-/// when the config has another: a config that changed between the document
-/// and the create makes no raffle (rules §7).
+/// when the config has another: a config whose bonus changed between the
+/// document and the create makes no raffle (rules §7).
 #[test]
 fn a_create_states_the_configs_full_gang_bonus() {
     let (mut test, deployer) = initialized();
