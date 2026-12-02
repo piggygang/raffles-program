@@ -15,7 +15,7 @@ use {
         harness::{
             accept_authority, allowlist_add, allowlist_remove, create_raffle,
             create_raffle_accounts, creator_add, creator_remove, label, set_authority, settings,
-            update_config, Sent, Test,
+            terms, update_config, Sent, Test,
         },
         metaplex::{give, token},
     },
@@ -267,7 +267,8 @@ fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
         )],
         &[&deployer],
     );
-    sent.push(test.send(&[create_raffle(&create, 7, 400)], &[&creator]));
+    let terms = terms(test.now());
+    sent.push(test.send(&[create_raffle(&create, 7, 400, &terms)], &[&creator]));
     let accounts = [
         pda::config().0,
         pda::creator_entry(&wallet).0,

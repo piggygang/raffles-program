@@ -1,11 +1,16 @@
 use {
     crate::{
-        constants::{CONFIG_SEED, CREATOR_SEED, PRIZE_SEED, RAFFLE_SEED},
+        constants::{CONFIG_SEED, CREATOR_SEED, PRIZE_SEED, RAFFLE_SEED, VAULT_SEED},
         error::RaffleError,
         events::RaffleCreated,
-        state::{Config, CreatorEntry, EscrowKind, PrizeEntry, PrizeKind, Raffle},
+        state::{
+            Config, Creation, CreatorEntry, EscrowKind, PrizeEntry, PrizeKind, Raffle, RaffleTerms,
+        },
     },
-    anchor_lang::prelude::*,
+    anchor_lang::{
+        prelude::*,
+        system_program::{self, Transfer},
+    },
     anchor_spl::{
         associated_token::AssociatedToken,
         metadata::mpl_token_metadata::{self, accounts::Metadata, types::Collection},
@@ -18,9 +23,9 @@ use {
 #[instruction(nonce: u64)]
 pub struct CreateRaffle<'info> {
     /// Creates the raffle: `Config.authority`, or a wallet with an entry in
-    /// the Creator Registry. It pays the Raffle's rent and the escrow's, and
-    /// signs the prize over. A reclaimed prize and the rent return to it and
-    /// to nobody else.
+    /// the Creator Registry. It pays the Raffle's rent, the escrow's and the
+    /// draw fee, and signs the prize over. A reclaimed prize, the rent and
+    /// what the draw leaves of the fee return to it and to nobody else.
     #[account(mut)]
     pub creator: Signer<'info>,
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
@@ -49,6 +54,12 @@ pub struct CreateRaffle<'info> {
         bump,
     )]
     pub raffle: Box<Account<'info, Raffle>>,
+    /// The raffle's draw-fee vault: a system account without data, which the
+    /// creator funds here and the draw pays the VRF provider from. Its
+    /// address is known before the raffle exists, so anyone can have sent
+    /// lamports to it already.
+    #[account(mut, seeds = [VAULT_SEED, raffle.key().as_ref()], bump)]
+    pub vault: SystemAccount<'info>,
     /// The prize: a mint of the classic Token program.
     pub prize_mint: Account<'info, Mint>,
     /// Token Metadata's account for `prize_mint`, which says what collection
@@ -90,20 +101,27 @@ pub struct CreateRaffle<'info> {
 /// create depends on it: the creator's entry unless the creator is the
 /// authority, and the prize's metadata under a `Collection` entry.
 ///
+/// The raffle keeps `Config`'s rules, bonus and duration bounds as they are
+/// now, and the cap its creator set under `Config`'s. It is checked against
+/// that copy, and nothing reads those from `Config` for it again (spec D14).
+///
 /// The raffle and its escrow are created by the accounts' constraints, before
 /// any check here. Whatever fails, the whole instruction fails with it: a
-/// raffle exists only with its prize in escrow (spec E-C4).
+/// raffle exists only with its prize in escrow and its draw paid for (spec
+/// E-C4, E-C9).
 pub fn handle_create_raffle(
     ctx: Context<CreateRaffle>,
     nonce: u64,
     prize_amount: u64,
+    terms: RaffleTerms,
 ) -> Result<()> {
-    ctx.accounts.config.require_not_paused()?;
+    let config = &ctx.accounts.config;
+    config.require_not_paused()?;
 
     let creator = ctx.accounts.creator.key();
     // Whoever is the authority now: it can have moved since the config was
     // made, and takes this with it.
-    let created_by_authority = creator == ctx.accounts.config.authority;
+    let created_by_authority = creator == config.authority;
     require!(
         created_by_authority || is_creator_entry(ctx.accounts.creator_entry.as_ref()),
         RaffleError::CreatorNotApproved
@@ -120,15 +138,29 @@ pub fn handle_create_raffle(
 
     require!(prize_amount > 0, RaffleError::InvalidPrizeAmount);
 
+    // The settings as they are now. The terms are checked against this copy,
+    // and the raffle keeps it.
+    let settings = config.settings();
     let start_ts = Clock::get()?.unix_timestamp;
+    terms.validate(&settings, start_ts)?;
+
+    // No argument sets the fee, so no raffle exists that paid less for its
+    // draw than this (spec E-C9).
+    let draw_fee_lamports = Raffle::draw_fee(&Rent::get()?);
     ctx.accounts.raffle.set_inner(Raffle::new(
-        ctx.bumps.raffle,
-        creator,
-        nonce,
-        EscrowKind::Token,
-        mint.key(),
-        prize_amount,
-        start_ts,
+        Creation {
+            bump: ctx.bumps.raffle,
+            vault_bump: ctx.bumps.vault,
+            creator,
+            nonce,
+            escrow_kind: EscrowKind::Token,
+            prize_mint: mint.key(),
+            prize_amount,
+            start_ts,
+            draw_fee_lamports,
+        },
+        &settings,
+        &terms,
     ));
 
     // The source is the creator's and the escrow the Raffle's, so the two
@@ -145,6 +177,21 @@ pub fn handle_create_raffle(
         ),
         prize_amount,
         mint.decimals,
+    )?;
+
+    // The vault is an address of the system program's, with or without
+    // lamports that someone sent there: a transfer is all that makes it the
+    // raffle's vault. The whole fee moves, whatever the vault held before, so
+    // the Raffle records what its creator paid.
+    system_program::transfer(
+        CpiContext::new(
+            ctx.accounts.system_program.key(),
+            Transfer {
+                from: ctx.accounts.creator.to_account_info(),
+                to: ctx.accounts.vault.to_account_info(),
+            },
+        ),
+        draw_fee_lamports,
     )?;
 
     let raffle = &ctx.accounts.raffle;
@@ -169,7 +216,7 @@ pub fn handle_create_raffle(
         rules_hash: raffle.rules_hash,
         rules_uri: raffle.rules_uri.clone(),
         title: raffle.title.clone(),
-        description: String::new(),
+        description: terms.description,
     });
     Ok(())
 }

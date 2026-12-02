@@ -276,8 +276,9 @@ fn the_registry_entries_are_where_the_idl_derives_them() {
 }
 
 /// `create_raffle` derives its addresses from its accounts and its `nonce`,
-/// and two of them under other programs: the prize's Token Metadata account
-/// and the Raffle's associated token account. `pda` has each one.
+/// the vault from the raffle it creates, and two of them under other
+/// programs: the prize's Token Metadata account and the Raffle's associated
+/// token account. `pda` has each one.
 #[test]
 fn the_accounts_of_create_raffle_are_where_the_idl_derives_them() {
     let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
@@ -307,6 +308,7 @@ fn the_accounts_of_create_raffle_are_where_the_idl_derives_them() {
     assert_eq!(at("creator_entry"), pda::creator_entry(&creator));
     assert_eq!(at("prize_entry"), pda::prize_entry(kind, &address));
     assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+    assert_eq!(at("vault"), pda::vault(&raffle));
     assert_eq!(at("prize_metadata"), pda::token_metadata(&prize_mint));
     assert_eq!(at("escrow"), pda::token_escrow(&raffle, &prize_mint));
 }
@@ -323,6 +325,7 @@ fn an_optional_account_that_is_not_passed_is_the_programs_address() {
         creator_entry,
         prize_entry: key(2),
         raffle: key(3),
+        vault: key(12),
         prize_mint: key(4),
         prize_metadata,
         creator_token: key(5),
@@ -339,12 +342,12 @@ fn an_optional_account_that_is_not_passed_is_the_programs_address() {
 
     // The same accounts in the same places, whichever are there.
     assert_eq!(without.len(), with.len());
-    for (index, name) in [(2, "creator_entry"), (6, "prize_metadata")] {
+    for (index, name) in [(2, "creator_entry"), (7, "prize_metadata")] {
         assert_eq!(without[index].pubkey, ID, "{name}");
         assert!(
             !without[index].is_signer && !without[index].is_writable,
             "{name}"
         );
     }
-    assert_eq!((with[2].pubkey, with[6].pubkey), (key(10), key(11)));
+    assert_eq!((with[2].pubkey, with[7].pubkey), (key(10), key(11)));
 }

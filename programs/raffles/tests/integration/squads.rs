@@ -7,7 +7,9 @@
 //! Solana SDK, and the workspace has one.
 
 use {
-    crate::harness::{custom_error, failed_program, Sent, Test, FIXTURES, LAMPORTS_PER_SOL},
+    crate::harness::{
+        custom_error, failed_program, wire_size, Sent, Test, FIXTURES, LAMPORTS_PER_SOL,
+    },
     anchor_lang::{
         prelude::Pubkey,
         solana_program::{
@@ -19,6 +21,7 @@ use {
     base64::{engine::general_purpose::STANDARD as BASE64, Engine},
     solana_account::Account,
     solana_keypair::Keypair,
+    solana_message::Message,
     solana_signer::Signer,
 };
 
@@ -253,12 +256,15 @@ impl Vault {
         }
     }
 
-    /// Creates a vault transaction for `instructions` and a proposal for it,
-    /// with the first member's approval, and returns the proposal with the
-    /// instruction that executes it.
-    fn propose(&self, test: &mut Test, instructions: &[Instruction]) -> (Pubkey, Instruction) {
-        let [first, second, _] = &self.members;
-        let payer = test.payer.pubkey();
+    /// The multisig's next vault transaction, for `instructions`: its address
+    /// and its proposal's, the instruction that creates it, and its accounts
+    /// as the execution takes them. The first member proposes, and the payer
+    /// pays the new account's rent.
+    fn vault_transaction(
+        &self,
+        test: &Test,
+        instructions: &[Instruction],
+    ) -> (u64, Pubkey, Pubkey, Instruction, Vec<AccountMeta>) {
         // The multisig counts its transactions: the count follows its time
         // lock.
         let account = test.svm.get_account(&self.multisig).unwrap();
@@ -277,7 +283,6 @@ impl Vault {
             SEED_PROPOSAL,
         ]);
         let (message, accounts) = compile(self.address, instructions);
-
         let create = self::instruction(
             VAULT_TRANSACTION_CREATE,
             // The vault's index, no ephemeral signers, the message, no memo.
@@ -285,11 +290,39 @@ impl Vault {
             vec![
                 AccountMeta::new(self.multisig, false),
                 AccountMeta::new(transaction, false),
-                AccountMeta::new_readonly(first.pubkey(), true),
-                AccountMeta::new(payer, true),
+                AccountMeta::new_readonly(self.members[0].pubkey(), true),
+                AccountMeta::new(test.payer.pubkey(), true),
                 AccountMeta::new_readonly(system_program::ID, false),
             ],
         );
+        (index, transaction, proposal, create, accounts)
+    }
+
+    /// The bytes of the transaction that creates the vault transaction for
+    /// `instructions`, as `run` sends it: signed by the member that proposes
+    /// and by the payer. A member that pays its own fee sends 96 bytes less:
+    /// a signature and a key.
+    ///
+    /// The message of a vault transaction is that transaction's data, so it
+    /// has less room than a wallet's transaction has for the same
+    /// instructions.
+    pub fn creation_bytes(&self, test: &Test, instructions: &[Instruction]) -> usize {
+        let (.., create, _) = self.vault_transaction(test, instructions);
+        wire_size(&Message::new_with_blockhash(
+            &[create],
+            Some(&test.payer.pubkey()),
+            &test.svm.latest_blockhash(),
+        ))
+    }
+
+    /// Creates a vault transaction for `instructions` and a proposal for it,
+    /// with the first member's approval, and returns the proposal with the
+    /// instruction that executes it.
+    fn propose(&self, test: &mut Test, instructions: &[Instruction]) -> (Pubkey, Instruction) {
+        let [first, second, _] = &self.members;
+        let payer = test.payer.pubkey();
+        let (index, transaction, proposal, create, accounts) =
+            self.vault_transaction(test, instructions);
         let propose = self::instruction(
             PROPOSAL_CREATE,
             // Not a draft: open for votes at once.
@@ -302,7 +335,11 @@ impl Vault {
                 AccountMeta::new_readonly(system_program::ID, false),
             ],
         );
-        test.send(&[create, propose, self.approve(first, proposal)], &[first]);
+        // The vault transaction is created in a transaction of its own: its
+        // message can be most of what one holds, and the proposal with its
+        // first approval wouldn't fit next to the largest.
+        test.send(&[create], &[first]);
+        test.send(&[propose, self.approve(first, proposal)], &[first]);
 
         // The second member executes: the members come before the
         // transaction's own accounts.

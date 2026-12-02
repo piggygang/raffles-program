@@ -189,17 +189,17 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 | 122 | `allowlist_kind` | `u8` | 1 | The `PrizeKind` of the `PrizeEntry` that admitted the prize |
 | 123 | `allowlist_address` | `Pubkey` | 32 | That entry's `address`: the collection, or the mint itself |
 | 155 | `start_ts` | `i64` | 8 | Cluster time of the create |
-| 163 | `end_ts` | `i64` | 8 | |
-| 171 | `draw_fee_lamports` | `u64` | 8 | What the creator put into the draw-fee vault |
+| 163 | `end_ts` | `i64` | 8 | Cluster time at which entries close and the draw opens |
+| 171 | `draw_fee_lamports` | `u64` | 8 | What the creator put into the draw-fee vault. The vault can hold more: anyone can send it lamports. |
 | 179 | `membership_rules` | `[MembershipRule; 3]` | 225 | The raffle's copy of `Config`'s (spec D14) |
-| 404 | `entry_cap` | `u8` | 1 | The cap this raffle applies, after the creator's override (spec D6) |
-| 405 | `full_gang_bonus` | `u8` | 1 | |
-| 406 | `min_duration` | `u32` | 4 | Seconds |
+| 404 | `entry_cap` | `u8` | 1 | The cap this raffle applies: the one its creator set, at most `Config`'s (spec D6) |
+| 405 | `full_gang_bonus` | `u8` | 1 | `Config`'s at the create |
+| 406 | `min_duration` | `u32` | 4 | Seconds. With `max_duration`, the bounds `end_ts` was checked against. |
 | 410 | `max_duration` | `u32` | 4 | Seconds |
-| 414 | `rules_hash` | `[u8; 32]` | 32 | sha256 of the rules document (spec D20) |
-| 446 | `rules_uri` | `String` | 4 + length | At most 96 bytes |
-| 450 + `rules_uri` length | `title` | `String` | 4 + length | At most 64 bytes |
-| 454 + `rules_uri` length + `title` length | `description` | `String` | 4 + length | The organizer's free text. The Raffle doesn't keep it: this event and the instruction's data are where it is on-chain. PIG-141 sets its limit. |
+| 414 | `rules_hash` | `[u8; 32]` | 32 | sha256 of the rules document (spec D20). Never zero. |
+| 446 | `rules_uri` | `String` | 4 + length | 1 to 96 bytes |
+| 450 + `rules_uri` length | `title` | `String` | 4 + length | 1 to 64 bytes |
+| 454 + `rules_uri` length + `title` length | `description` | `String` | 4 + length | The organizer's free text: at most 100 bytes, or none. The Raffle doesn't keep it: this event and the instruction's data are where it is on-chain. |
 | | **total** | | **at least 458** | |
 
 ### EntriesClaimed
@@ -331,7 +331,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 ## 5. What a reader rebuilds from them
 
 - **A raffle, for good.** `RaffleCreated` has what the Raffle account holds from create and never changes, plus the description, which the account doesn't hold. The rules page reads `rules_uri`, `rules_hash`, `title` and `prize_amount` from it once the account is closed (rules §3).
-- **The same values in instruction data.** `create_raffle`'s arguments carry the title, the description, `rules_uri` and `rules_hash` too (PIG-141), so they can be read from either place. A reader that takes the events needs to decode no instruction.
+- **The same values in instruction data.** `create_raffle`'s arguments carry the title, the description, `rules_uri` and `rules_hash` too, so they can be read from either place. A reader that takes the events needs to decode no instruction.
 - **Entries.** Each `EntriesClaimed` gives the receipts (`raffle`, each of `nfts`, `wallet`), the range the position gained, and the position's and the raffle's totals after it. The wallet's ranges are every claim's `range` with a `count` above zero.
 - **The draw.** `DrawRequested` has every attempt, and `WinnerDrawn` the result. Anyone can check it: `winner_index` is the first 8 bytes of `vrf_randomness` as a little-endian `u64`, modulo `total_entries`, and one of the winner's ranges holds it.
 - **Who took the prize.** `PrizeClaimed` is the winner's claim. `PrizeReclaimed` is one of three returns to the creator:
@@ -378,11 +378,11 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - `CreatorAdded.label` is the entry's 32 bytes, padding included.
   - An add's event has what the new entry holds. A remove's names the entry it closed: its fields are the instruction's arguments, which the seeds tie to the entry.
   - A transaction that changes the registries several times, as a Squads proposal for a new partner does, emits an event for each change, in the order they ran ([instructions](instructions.md), section 7).
-- **`create_raffle` (PIG-85, PIG-141, PIG-142).** PIG-85 landed the event, with the first two below.
+- **`create_raffle` (PIG-85, PIG-141, PIG-142).** Landed for a token prize.
   - `created_by_authority` is true exactly when the creator is `Config.authority`, whether or not it also has a `CreatorEntry`, and whether or not it passed one.
   - `allowlist_kind` and `allowlist_address` are the `PrizeEntry` the instruction was given.
-  - Every field named like one of the Raffle's is read from the Raffle once it is written. So the fields PIG-141 fills are zero until it lands, as they are in the account: `end_ts`, `draw_fee_lamports`, the rules, the cap, the bonus and the bounds, `rules_hash`, `rules_uri` and `title`.
-  - `description` rides in the event and the instruction's data only, and is empty until PIG-141 takes it as an argument. PIG-141 sets its limit, which `create_raffle`'s transaction size bounds: the largest create is 591 bytes of 1,232 today ([instructions](instructions.md), section 3).
+  - Every field named like one of the Raffle's is read from the Raffle once it is written: its terms and its copy of `Config` among them. `draw_fee_lamports` is what the creator paid, not what the vault holds.
+  - `description` is the create's own argument, as it was given: at most 100 bytes, and empty when the creator gave none. It is in the event and in the instruction's data, and in no account. The limit is what the largest create leaves in a Squads vault transaction ([instructions](instructions.md), section 3).
 - **`claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145).**
   - `nfts` are the mints and assets in the order of `rule_indexes`. A Token Metadata pig's mint comes from its token account, since the claim isn't passed the mint (PIG-133 §6).
   - `range.start` is `total_entries` before the claim, also when `count` is zero.

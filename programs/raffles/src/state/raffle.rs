@@ -1,9 +1,10 @@
 use {
-    super::MembershipRule,
+    super::{ConfigSettings, MembershipRule},
     crate::{
         constants::{
-            CLAIM_WINDOW_SECS, CLOSE_GRACE_SECS, MAX_RULES_URI_LEN, MAX_TITLE_LEN,
-            MEMBERSHIP_RULE_COUNT, RAFFLE_SEED, VAULT_SEED,
+            CLAIM_WINDOW_SECS, CLOSE_GRACE_SECS, DRAW_FEE_REQUESTS, MAX_DESCRIPTION_LEN,
+            MAX_RULES_URI_LEN, MAX_TITLE_LEN, MEMBERSHIP_RULE_COUNT, RAFFLE_SEED, VAULT_SEED,
+            VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE,
         },
         error::RaffleError,
     },
@@ -95,13 +96,6 @@ byte_enum! {
 /// The creator pays its rent and gets it back from `close_raffle`. The Raffle
 /// PDA is also the escrow's authority: it signs the prize out to the winner,
 /// or back to the creator, and to nobody else.
-///
-/// `create_raffle` doesn't take the end time, the draw fee, the rules or the
-/// copy of `Config` yet (PIG-141). Until it does, a raffle holds zero for
-/// `end_ts`, `vault_bump`, `draw_fee_lamports`, `membership_rules`,
-/// `entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` and
-/// `rules_hash`, and an empty `rules_uri` and `title`. What those fields say
-/// of their values below holds from then on.
 #[account]
 #[derive(Debug, PartialEq, Eq, InitSpace)]
 pub struct Raffle {
@@ -171,8 +165,8 @@ pub struct Raffle {
     /// `Config::membership_rules` at create (spec D14). Claims are checked
     /// against these, never against `Config`.
     pub membership_rules: [MembershipRule; MEMBERSHIP_RULE_COUNT],
-    /// The cap this raffle applies: `Config::entry_cap` at create, or the
-    /// creator's lower override (spec D6).
+    /// The cap this raffle applies: the one its creator set, at most
+    /// `Config::entry_cap` at create (spec D6).
     pub entry_cap: u8,
     /// `Config::full_gang_bonus` at create.
     pub full_gang_bonus: u8,
@@ -183,18 +177,121 @@ pub struct Raffle {
     pub max_duration: u32,
     /// Zero. Room for a later field on raffles that are already running.
     pub _reserved: [u8; 32],
-    /// sha256 of the rules document's exact bytes (spec D20). Never zero
-    /// once `create_raffle` takes it (PIG-141), and zero until then.
+    /// sha256 of the rules document's exact bytes (spec D20). Never zero.
     pub rules_hash: [u8; 32],
     /// Where the rules document is published, `ar://<id>` today: 1 to
-    /// `MAX_RULES_URI_LEN` bytes once `create_raffle` takes it (PIG-141), and
-    /// empty until then.
+    /// `MAX_RULES_URI_LEN` bytes.
     #[max_len(MAX_RULES_URI_LEN)]
     pub rules_uri: String,
-    /// The title, as the rules document states it: at most `MAX_TITLE_LEN`
+    /// The title, as the rules document states it: 1 to `MAX_TITLE_LEN`
     /// bytes.
     #[max_len(MAX_TITLE_LEN)]
     pub title: String,
+}
+
+/// What a creator decides about its raffle beyond the prize, as
+/// `create_raffle` takes it.
+///
+/// A creator states here what its rules document states: the end time, the
+/// cap, the bonus and the title, with the document's own hash and URI (rules
+/// §4). The program checks the terms against `Config`, and against nothing
+/// else: a create that states a cap, a bonus or an end which `Config` doesn't
+/// allow fails. So a raffle has the end, the cap and the bonus that its
+/// create states. A change of `Config` between the document and the create
+/// can't give it others: the create fails when `Config` no longer allows a
+/// stated term, and the terms stand as stated when it still does (rules §7).
+///
+/// The program can't read the document. Terms that `Config` allows pass,
+/// whatever the document behind the hash says: that the two agree is the
+/// rules generator's to get right, and the rules page's to check (rules §3,
+/// §4, spec E-I7).
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
+pub struct RaffleTerms {
+    /// Cluster time at which entries close and the draw opens. Counted from
+    /// the create, it is `Config`'s shortest duration away at the least and
+    /// its longest at the most.
+    pub end_ts: i64,
+    /// The per-wallet cap the raffle applies: 1 to `Config::entry_cap` (spec
+    /// D6). A GM raffle takes 1.
+    pub entry_cap: u8,
+    /// The Full Gang bonus the rules document states. It has to be
+    /// `Config`'s: a creator doesn't choose it.
+    pub full_gang_bonus: u8,
+    /// sha256 of the rules document's exact bytes: never all zero (spec D20).
+    pub rules_hash: [u8; 32],
+    /// Where the rules document is published: 1 to `MAX_RULES_URI_LEN` bytes.
+    /// The program doesn't read the scheme.
+    pub rules_uri: String,
+    /// The title, as the rules document states it: 1 to `MAX_TITLE_LEN`
+    /// bytes.
+    pub title: String,
+    /// The organizer's free text: at most `MAX_DESCRIPTION_LEN` bytes, or
+    /// none. The Raffle doesn't keep it: `RaffleCreated` carries it.
+    pub description: String,
+}
+
+impl RaffleTerms {
+    /// What the terms have to be for a raffle created at `now` under
+    /// `settings` (docs/instructions.md, section 4), checked in the order of
+    /// the fields.
+    ///
+    /// A length is in bytes, as the account is sized. A `String` is UTF-8
+    /// already: an instruction with another one doesn't deserialize.
+    pub fn validate(&self, settings: &ConfigSettings, now: i64) -> Result<()> {
+        // Spec E-C3. An end that isn't after `now` is shorter than the
+        // shortest duration, which is above zero.
+        let bounds = i64::from(settings.min_duration)..=i64::from(settings.max_duration);
+        require!(
+            self.end_ts
+                .checked_sub(now)
+                .is_some_and(|duration| bounds.contains(&duration)),
+            RaffleError::InvalidDuration
+        );
+        // Spec E-A4. `settings` keeps the cap and the bonus within one entry
+        // range, so a lower cap fits it too.
+        require!(
+            (1..=settings.entry_cap).contains(&self.entry_cap),
+            RaffleError::InvalidRaffleCap
+        );
+        require!(
+            self.full_gang_bonus == settings.full_gang_bonus,
+            RaffleError::FullGangBonusMismatch
+        );
+        // Spec E-C8.
+        require!(self.rules_hash != [0; 32], RaffleError::InvalidRulesHash);
+        require!(
+            (1..=usize::from(MAX_RULES_URI_LEN)).contains(&self.rules_uri.len()),
+            RaffleError::InvalidRulesUri
+        );
+        require!(
+            (1..=usize::from(MAX_TITLE_LEN)).contains(&self.title.len()),
+            RaffleError::InvalidTitle
+        );
+        require!(
+            self.description.len() <= usize::from(MAX_DESCRIPTION_LEN),
+            RaffleError::InvalidDescription
+        );
+        Ok(())
+    }
+}
+
+/// What a create fixes about its raffle by running, for [`Raffle::new`]: the
+/// raffle's two bumps, who created it under which nonce, the prize it
+/// escrowed, the fee it paid and the time.
+#[derive(Clone, Copy, Debug)]
+pub struct Creation {
+    pub bump: u8,
+    /// Bump of the draw-fee vault.
+    pub vault_bump: u8,
+    pub creator: Pubkey,
+    pub nonce: u64,
+    pub escrow_kind: EscrowKind,
+    pub prize_mint: Pubkey,
+    pub prize_amount: u64,
+    /// Cluster time of the create.
+    pub start_ts: i64,
+    /// What the creator put into the vault.
+    pub draw_fee_lamports: u64,
 }
 
 impl Raffle {
@@ -222,40 +319,61 @@ impl Raffle {
         get_associated_token_address(raffle, prize_mint)
     }
 
-    /// The raffle `create_raffle` writes: Active, without an entry, and with
-    /// `prize_amount` of `prize_mint` in the escrow that `escrow_kind` names.
-    /// The caller has checked the creator and the prize, and escrows the
-    /// prize in the same instruction.
+    /// The draw fee: what `create_raffle` moves from the creator into the
+    /// raffle's vault, and what the vault then pays the VRF provider from
+    /// (spec R14).
     ///
-    /// Everything `create_raffle` doesn't take yet is zero: the end time, the
-    /// draw fee and its vault's bump, the copy of `Config`, and the rules
-    /// (PIG-141). With `end_ts` at zero the raffle has ended from the start,
-    /// so no claim could enter a raffle that has no rules to enter it under.
-    pub fn new(
-        bump: u8,
-        creator: Pubkey,
-        nonce: u64,
-        escrow_kind: EscrowKind,
-        prize_mint: Pubkey,
-        prize_amount: u64,
-        start_ts: i64,
-    ) -> Self {
+    /// It covers `DRAW_FEE_REQUESTS` requests that are all pending at once. A
+    /// re-request is made because the request before it wasn't fulfilled, so
+    /// that one still holds its whole rent (PIG-114 §3). A request costs the
+    /// provider's fee and the rent of its account. On top comes the least the
+    /// vault itself may hold, so that it is still an account after the last
+    /// of them.
+    ///
+    /// The rent comes from the sysvar and not from a constant: its rate has
+    /// changed before. It is the rent of this moment, and the fee is counted
+    /// once. A request is paid at the rent and at the provider's fee of its
+    /// own moment, so the fee is a budget and no guarantee: once either has
+    /// risen, the vault pays for fewer requests than this
+    /// (docs/instructions.md, section 9).
+    ///
+    /// What the draw leaves in the vault, the rent that a fulfilled request
+    /// returns included, goes back to the creator with `close_raffle`.
+    pub fn draw_fee(rent: &Rent) -> u64 {
+        let request = VRF_REQUEST_FEE_LAMPORTS
+            .saturating_add(rent.minimum_balance(usize::from(VRF_REQUEST_SPACE)));
+        u64::from(DRAW_FEE_REQUESTS)
+            .saturating_mul(request)
+            .saturating_add(rent.minimum_balance(0))
+    }
+
+    /// The raffle `create_raffle` writes: Active, without an entry, with
+    /// `prize_amount` of `prize_mint` in the escrow that `escrow_kind` names
+    /// and the draw fee in its vault. The caller has checked the creator, the
+    /// prize and `terms`, and escrows the prize and funds the vault in the
+    /// same instruction.
+    ///
+    /// The raffle keeps the rules, the bonus and the bounds of `settings` as
+    /// they are at that moment, and the cap of `terms` (spec D14, D6):
+    /// nothing reads them from `Config` again. What hasn't happened yet is
+    /// zero.
+    pub fn new(creation: Creation, settings: &ConfigSettings, terms: &RaffleTerms) -> Self {
         Self {
-            bump,
-            vault_bump: 0,
-            creator,
-            nonce,
+            bump: creation.bump,
+            vault_bump: creation.vault_bump,
+            creator: creation.creator,
+            nonce: creation.nonce,
             state: RaffleState::Active.into(),
             cancel_reason: CancelReason::NotCancelled.into(),
-            escrow_kind: escrow_kind.into(),
+            escrow_kind: creation.escrow_kind.into(),
             prize_out: false,
-            prize_mint,
-            prize_amount,
-            start_ts,
-            end_ts: 0,
+            prize_mint: creation.prize_mint,
+            prize_amount: creation.prize_amount,
+            start_ts: creation.start_ts,
+            end_ts: terms.end_ts,
             total_entries: 0,
             open_entry_accounts: 0,
-            draw_fee_lamports: 0,
+            draw_fee_lamports: creation.draw_fee_lamports,
             draw_requested_at: 0,
             vrf_requests: 0,
             vrf_requested_slot: 0,
@@ -264,15 +382,15 @@ impl Raffle {
             winner_index: 0,
             winner: Pubkey::default(),
             drawn_at: 0,
-            membership_rules: [MembershipRule::default(); MEMBERSHIP_RULE_COUNT],
-            entry_cap: 0,
-            full_gang_bonus: 0,
-            min_duration: 0,
-            max_duration: 0,
+            membership_rules: settings.membership_rules,
+            entry_cap: terms.entry_cap,
+            full_gang_bonus: settings.full_gang_bonus,
+            min_duration: settings.min_duration,
+            max_duration: settings.max_duration,
             _reserved: [0; 32],
-            rules_hash: [0; 32],
-            rules_uri: String::new(),
-            title: String::new(),
+            rules_hash: terms.rules_hash,
+            rules_uri: terms.rules_uri.clone(),
+            title: terms.title.clone(),
         }
     }
 
@@ -335,13 +453,22 @@ impl Raffle {
 mod tests {
     use {
         super::*,
-        crate::state::{
-            testing::{assert_enum, assert_error, assert_layout, assert_table, field, key},
-            RuleKind,
+        crate::{
+            constants::MAX_ENTRY_CAP,
+            state::{
+                config::tests::{membership_rules, settings},
+                testing::{
+                    assert_arguments, assert_enum, assert_error, assert_layout, assert_table,
+                    doc_says, field, grouped, key, INSTRUCTIONS,
+                },
+                RuleKind,
+            },
         },
     };
 
     const DAY: i64 = 86_400;
+    /// Cluster time of the creates here.
+    const NOW: i64 = 1_794_000_000;
 
     /// A raffle with a different value in every field, and both strings at
     /// their longest.
@@ -470,26 +597,48 @@ mod tests {
         assert_eq!(Raffle::try_deserialize(&mut &data[..]).unwrap(), raffle);
     }
 
-    /// Every field, spelled out: what the create gives it, and zero for the
-    /// rest. A field that `Raffle` gains has to be given its value here too.
+    /// What a create at `NOW` fixed about its raffle.
+    fn creation(escrow_kind: EscrowKind) -> Creation {
+        Creation {
+            bump: 253,
+            vault_bump: 254,
+            creator: key(1),
+            nonce: 0x0807_0605_0403_0201,
+            escrow_kind,
+            prize_mint: key(2),
+            prize_amount: 500_000_000,
+            start_ts: NOW,
+            draw_fee_lamports: 15_515_720,
+        }
+    }
+
+    /// Terms that the spec's settings admit at `NOW`: a week, the config's
+    /// cap and bonus, and a rules document on Arweave.
+    fn terms() -> RaffleTerms {
+        RaffleTerms {
+            end_ts: NOW + 7 * DAY,
+            entry_cap: 10,
+            full_gang_bonus: 3,
+            rules_hash: [9; 32],
+            rules_uri: "ar://bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U".into(),
+            title: "Piggy Gang #4521".into(),
+            description: "Hold a Piggy, win a Piggy.".into(),
+        }
+    }
+
+    /// Every field, spelled out: what the create, the config and the terms
+    /// give it, and zero for what hasn't happened yet. A field that `Raffle`
+    /// gains has to be given its value here too.
     #[test]
-    fn a_new_raffle_is_active_and_holds_only_what_the_create_gives_it() {
+    fn a_new_raffle_is_active_and_holds_what_its_create_gives_it() {
         for &escrow_kind in EscrowKind::ALL {
-            let raffle = Raffle::new(
-                253,
-                key(1),
-                0x0807_0605_0403_0201,
-                escrow_kind,
-                key(2),
-                500_000_000,
-                1_794_000_000,
-            );
+            let raffle = Raffle::new(creation(escrow_kind), &settings(), &terms());
 
             assert_eq!(
                 raffle,
                 Raffle {
                     bump: 253,
-                    vault_bump: 0,
+                    vault_bump: 254,
                     creator: key(1),
                     nonce: 0x0807_0605_0403_0201,
                     state: 0,
@@ -498,11 +647,11 @@ mod tests {
                     prize_out: false,
                     prize_mint: key(2),
                     prize_amount: 500_000_000,
-                    start_ts: 1_794_000_000,
-                    end_ts: 0,
+                    start_ts: NOW,
+                    end_ts: NOW + 7 * DAY,
                     total_entries: 0,
                     open_entry_accounts: 0,
-                    draw_fee_lamports: 0,
+                    draw_fee_lamports: 15_515_720,
                     draw_requested_at: 0,
                     vrf_requests: 0,
                     vrf_requested_slot: 0,
@@ -511,15 +660,15 @@ mod tests {
                     winner_index: 0,
                     winner: Pubkey::default(),
                     drawn_at: 0,
-                    membership_rules: [MembershipRule::default(); 3],
-                    entry_cap: 0,
-                    full_gang_bonus: 0,
-                    min_duration: 0,
-                    max_duration: 0,
+                    membership_rules: membership_rules(),
+                    entry_cap: 10,
+                    full_gang_bonus: 3,
+                    min_duration: 3_600,
+                    max_duration: 2_592_000,
                     _reserved: [0; 32],
-                    rules_hash: [0; 32],
-                    rules_uri: String::new(),
-                    title: String::new(),
+                    rules_hash: [9; 32],
+                    rules_uri: "ar://bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U".into(),
+                    title: "Piggy Gang #4521".into(),
                 }
             );
             assert_eq!(raffle.state().unwrap(), RaffleState::Active);
@@ -528,37 +677,614 @@ mod tests {
         }
     }
 
-    /// Until `create_raffle` takes an end time (PIG-141), a raffle has none.
-    /// It then counts as ended, never as live: no claim could enter it. An
-    /// ended raffle without an entry is one whose prize `reclaim_prize` will
-    /// return to its creator (PIG-82).
+    /// Spec D14: a raffle copies the rules, the bonus and the bounds out of
+    /// the settings it is created under, whatever they are. The cap is the
+    /// one its terms set (spec D6), and nothing else of the raffle depends on
+    /// the settings.
     #[test]
-    fn a_new_raffle_has_ended_until_it_is_given_an_end_time() {
-        let raffle = Raffle::new(253, key(1), 7, EscrowKind::Token, key(2), 1, 1_794_000_000);
+    fn a_new_raffle_keeps_the_settings_it_is_created_under() {
+        let mut rules = membership_rules();
+        rules.swap(0, 2);
+        let other = ConfigSettings {
+            paused: true,
+            membership_rules: rules,
+            entry_cap: 5,
+            full_gang_bonus: 1,
+            min_duration: 60,
+            max_duration: 86_400,
+        };
+        let capped = RaffleTerms {
+            entry_cap: 2,
+            full_gang_bonus: 1,
+            ..terms()
+        };
 
-        for now in [0, 1_794_000_000, i64::MAX] {
+        let raffle = Raffle::new(creation(EscrowKind::Token), &other, &capped);
+
+        assert_eq!(
+            raffle,
+            Raffle {
+                membership_rules: rules,
+                entry_cap: 2,
+                full_gang_bonus: 1,
+                min_duration: 60,
+                max_duration: 86_400,
+                ..Raffle::new(creation(EscrowKind::Token), &settings(), &terms())
+            }
+        );
+    }
+
+    /// A new raffle is live from its create to its end, and has ended from
+    /// then on. It isn't Drawn, so it has neither deadline.
+    #[test]
+    fn a_new_raffle_is_live_until_its_end() {
+        let raffle = Raffle::new(creation(EscrowKind::Token), &settings(), &terms());
+
+        for now in [NOW, NOW + 1, NOW + 7 * DAY - 1] {
+            assert!(raffle.is_live(now), "{now}");
+            assert!(!raffle.has_ended(now), "{now}");
+        }
+        for now in [NOW + 7 * DAY, NOW + 7 * DAY + 1, i64::MAX] {
             assert!(!raffle.is_live(now), "{now}");
             assert!(raffle.has_ended(now), "{now}");
         }
-        // Not Drawn, so neither deadline exists.
         assert_eq!(raffle.claim_expires_at(), None);
         assert_eq!(raffle.backstop_at(), None);
     }
 
-    /// The account is allocated at `SPACE` whatever the strings hold, and a
-    /// new raffle's are empty: its bytes end 160 short, and zeros follow.
+    /// The account is allocated at `SPACE` whatever the strings hold. With
+    /// both at their longest a new raffle fills it to the byte, and with
+    /// shorter ones zero bytes follow. The description takes no room: the
+    /// Raffle doesn't keep it.
     #[test]
-    fn a_new_raffle_fits_the_account_with_room_for_its_strings() {
-        let raffle = Raffle::new(253, key(1), 7, EscrowKind::Token, key(2), 1, 1_794_000_000);
-        let mut data = Vec::new();
-        raffle.try_serialize(&mut data).unwrap();
+    fn a_new_raffle_fits_its_account_with_any_strings_the_terms_allow() {
+        let (uri, title) = (usize::from(MAX_RULES_URI_LEN), usize::from(MAX_TITLE_LEN));
+        let longest = RaffleTerms {
+            rules_uri: "u".repeat(uri),
+            title: "t".repeat(title),
+            description: "d".repeat(usize::from(MAX_DESCRIPTION_LEN)),
+            ..terms()
+        };
+        let shortest = RaffleTerms {
+            rules_uri: "u".into(),
+            title: "t".into(),
+            description: String::new(),
+            ..terms()
+        };
 
-        assert_eq!(
-            data.len(),
-            Raffle::SPACE - usize::from(MAX_RULES_URI_LEN) - usize::from(MAX_TITLE_LEN)
+        for (terms, spare) in [(longest, 0), (shortest, uri - 1 + title - 1)] {
+            terms.validate(&settings(), NOW).unwrap();
+            let raffle = Raffle::new(creation(EscrowKind::Token), &settings(), &terms);
+            let mut data = Vec::new();
+            raffle.try_serialize(&mut data).unwrap();
+
+            assert_eq!(data.len(), Raffle::SPACE - spare);
+            data.resize(Raffle::SPACE, 0);
+            assert_eq!(Raffle::try_deserialize(&mut &data[..]).unwrap(), raffle);
+        }
+    }
+
+    // The terms.
+
+    #[test]
+    fn raffle_terms_serialize_to_their_documented_layout() {
+        // Every string at its longest: the table says how long that is.
+        let terms = RaffleTerms {
+            rules_uri: "u".repeat(usize::from(MAX_RULES_URI_LEN)),
+            title: "t".repeat(usize::from(MAX_TITLE_LEN)),
+            description: "d".repeat(usize::from(MAX_DESCRIPTION_LEN)),
+            ..terms()
+        };
+        terms.validate(&settings(), NOW).unwrap();
+
+        assert_arguments(
+            "RaffleTerms",
+            &terms,
+            &[
+                field!(terms.end_ts: i64),
+                field!(terms.entry_cap: u8),
+                field!(terms.full_gang_bonus: u8),
+                field!(terms.rules_hash: [u8; 32]),
+                field!(terms.rules_uri: String),
+                field!(terms.title: String),
+                field!(terms.description: String),
+            ],
         );
-        data.resize(Raffle::SPACE, 0);
-        assert_eq!(Raffle::try_deserialize(&mut &data[..]).unwrap(), raffle);
+    }
+
+    /// What `create_raffle`'s data comes to: its discriminator, the nonce
+    /// and the prize amount, then the terms with the strings a create can
+    /// have, from the shortest to the longest.
+    #[test]
+    fn the_document_gives_the_size_of_a_creates_data() {
+        let size = |terms: &RaffleTerms| {
+            let mut bytes = Vec::new();
+            terms.serialize(&mut bytes).unwrap();
+            8 + 8 + 8 + bytes.len()
+        };
+        let shortest = RaffleTerms {
+            rules_uri: "u".into(),
+            title: "t".into(),
+            description: String::new(),
+            ..terms()
+        };
+        let longest = RaffleTerms {
+            rules_uri: "u".repeat(usize::from(MAX_RULES_URI_LEN)),
+            title: "t".repeat(usize::from(MAX_TITLE_LEN)),
+            description: "d".repeat(usize::from(MAX_DESCRIPTION_LEN)),
+            ..terms()
+        };
+        for terms in [&shortest, &longest] {
+            terms.validate(&settings(), NOW).unwrap();
+        }
+
+        let sizes = format!(
+            "`create_raffle`'s data is {} to {} bytes",
+            size(&shortest),
+            size(&longest)
+        );
+        assert!(INSTRUCTIONS.says(&sizes), "{sizes}");
+    }
+
+    #[test]
+    fn terms_of_the_specs_settings_are_valid() {
+        terms().validate(&settings(), NOW).unwrap();
+        // The pause is the config's own guard, and no term's.
+        let paused = ConfigSettings {
+            paused: true,
+            ..settings()
+        };
+        terms().validate(&paused, NOW).unwrap();
+    }
+
+    /// Spec E-C3: counted from the create, the end is the shortest duration
+    /// away at the least and the longest at the most.
+    #[test]
+    fn a_raffle_ends_within_the_duration_bounds() {
+        let settings = settings();
+        let (shortest, longest) = (
+            i64::from(settings.min_duration),
+            i64::from(settings.max_duration),
+        );
+        let ending = |end_ts| RaffleTerms { end_ts, ..terms() };
+
+        for end_ts in [
+            NOW + shortest,
+            NOW + shortest + 1,
+            NOW + 7 * DAY,
+            NOW + longest - 1,
+            NOW + longest,
+        ] {
+            ending(end_ts).validate(&settings, NOW).unwrap();
+        }
+        for end_ts in [
+            NOW + shortest - 1,
+            NOW + longest + 1,
+            // Now and before it: a raffle that has ended already.
+            NOW,
+            NOW - 1,
+            0,
+            // Where the distance leaves an `i64`, and where it only looks
+            // as if it could.
+            i64::MIN,
+            i64::MAX,
+        ] {
+            assert_error(
+                ending(end_ts).validate(&settings, NOW),
+                RaffleError::InvalidDuration,
+            );
+        }
+        // The bounds are counted from the create's own time.
+        assert_error(
+            ending(NOW + shortest).validate(&settings, NOW + 1),
+            RaffleError::InvalidDuration,
+        );
+        ending(NOW + longest + 1)
+            .validate(&settings, NOW + 1)
+            .unwrap();
+        // A clock before 1970 is no clock, and overflows nothing.
+        assert_error(
+            ending(i64::MAX).validate(&settings, -1),
+            RaffleError::InvalidDuration,
+        );
+    }
+
+    /// The bounds are the config's, whatever it holds: its widest are one
+    /// second to a `u32` of them.
+    #[test]
+    fn a_raffle_ends_within_the_widest_bounds_a_config_holds() {
+        let widest = ConfigSettings {
+            min_duration: 1,
+            max_duration: u32::MAX,
+            ..settings()
+        };
+        let ending = |end_ts| RaffleTerms { end_ts, ..terms() };
+
+        for end_ts in [NOW + 1, NOW + i64::from(u32::MAX)] {
+            ending(end_ts).validate(&widest, NOW).unwrap();
+        }
+        for end_ts in [NOW, NOW + i64::from(u32::MAX) + 1] {
+            assert_error(
+                ending(end_ts).validate(&widest, NOW),
+                RaffleError::InvalidDuration,
+            );
+        }
+    }
+
+    /// Spec E-A4: a raffle's cap is 1 to the config's. A GM raffle takes 1.
+    #[test]
+    fn a_raffles_cap_is_one_to_the_configs() {
+        for config_cap in [1, 5, MAX_ENTRY_CAP] {
+            let settings = ConfigSettings {
+                entry_cap: config_cap,
+                ..settings()
+            };
+            let capped = |entry_cap| RaffleTerms {
+                entry_cap,
+                ..terms()
+            };
+
+            for entry_cap in 1..=config_cap {
+                capped(entry_cap).validate(&settings, NOW).unwrap();
+            }
+            for entry_cap in [0, config_cap + 1, u8::MAX] {
+                assert_error(
+                    capped(entry_cap).validate(&settings, NOW),
+                    RaffleError::InvalidRaffleCap,
+                );
+            }
+        }
+    }
+
+    /// A creator doesn't choose the bonus. The terms state it, as the rules
+    /// document does, so that a create fails when the config has another one
+    /// by then (rules §7).
+    #[test]
+    fn the_bonus_is_the_configs() {
+        for config_bonus in [0, 3, 200] {
+            let settings = ConfigSettings {
+                full_gang_bonus: config_bonus,
+                ..settings()
+            };
+            let with = |full_gang_bonus| RaffleTerms {
+                full_gang_bonus,
+                ..terms()
+            };
+
+            with(config_bonus).validate(&settings, NOW).unwrap();
+            for other in [config_bonus.wrapping_sub(1), config_bonus + 1] {
+                assert_error(
+                    with(other).validate(&settings, NOW),
+                    RaffleError::FullGangBonusMismatch,
+                );
+            }
+        }
+    }
+
+    /// A change of the config between the rules document and the create
+    /// fails the create only when the config no longer allows a term. Terms
+    /// that it still allows pass as they are, and the raffle has the end, the
+    /// cap and the bonus they state (rules §7).
+    #[test]
+    fn a_config_change_fails_only_the_terms_it_no_longer_allows() {
+        let week = 604_800;
+        // What a rules document states that was written under the spec's
+        // settings: a week, and a cap of 2.
+        let stated = RaffleTerms {
+            entry_cap: 2,
+            ..terms()
+        };
+        assert_eq!(stated.end_ts, NOW + i64::from(week));
+        stated.validate(&settings(), NOW).unwrap();
+
+        let mut rules = membership_rules();
+        rules.swap(0, 2);
+        for still_allows in [
+            // A lower cap that is at least the terms'.
+            ConfigSettings {
+                entry_cap: 9,
+                ..settings()
+            },
+            ConfigSettings {
+                entry_cap: 2,
+                ..settings()
+            },
+            // Other bounds, with the end still within them.
+            ConfigSettings {
+                min_duration: week,
+                max_duration: week,
+                ..settings()
+            },
+            // Other membership rules: no term states them.
+            ConfigSettings {
+                membership_rules: rules,
+                ..settings()
+            },
+        ] {
+            still_allows.validate().unwrap();
+            assert_ne!(still_allows, settings());
+
+            stated.validate(&still_allows, NOW).unwrap();
+            let raffle = Raffle::new(creation(EscrowKind::Token), &still_allows, &stated);
+            assert_eq!(
+                (raffle.end_ts, raffle.entry_cap, raffle.full_gang_bonus),
+                (NOW + i64::from(week), 2, 3)
+            );
+        }
+
+        for (no_longer_allows, error) in [
+            (
+                ConfigSettings {
+                    entry_cap: 1,
+                    ..settings()
+                },
+                RaffleError::InvalidRaffleCap,
+            ),
+            (
+                ConfigSettings {
+                    full_gang_bonus: 2,
+                    ..settings()
+                },
+                RaffleError::FullGangBonusMismatch,
+            ),
+            (
+                ConfigSettings {
+                    min_duration: week + 1,
+                    ..settings()
+                },
+                RaffleError::InvalidDuration,
+            ),
+            (
+                ConfigSettings {
+                    max_duration: week - 1,
+                    ..settings()
+                },
+                RaffleError::InvalidDuration,
+            ),
+        ] {
+            no_longer_allows.validate().unwrap();
+
+            assert_error(stated.validate(&no_longer_allows, NOW), error);
+        }
+    }
+
+    /// Spec E-C8: a raffle has its rules. The hash is a document's, so it is
+    /// never all zero, and the URI is 1 to 96 bytes.
+    #[test]
+    fn a_raffle_names_its_rules() {
+        let settings = settings();
+        let hashed = |rules_hash| RaffleTerms {
+            rules_hash,
+            ..terms()
+        };
+        let published_at = |rules_uri: String| RaffleTerms {
+            rules_uri,
+            ..terms()
+        };
+
+        assert_error(
+            hashed([0; 32]).validate(&settings, NOW),
+            RaffleError::InvalidRulesHash,
+        );
+        // One bit anywhere makes it a hash.
+        for byte in [0, 31] {
+            let mut hash = [0; 32];
+            hash[byte] = 1;
+            hashed(hash).validate(&settings, NOW).unwrap();
+        }
+
+        let longest = usize::from(MAX_RULES_URI_LEN);
+        for length in [1, 48, longest] {
+            published_at("u".repeat(length))
+                .validate(&settings, NOW)
+                .unwrap();
+        }
+        for length in [0, longest + 1, 1_000] {
+            assert_error(
+                published_at("u".repeat(length)).validate(&settings, NOW),
+                RaffleError::InvalidRulesUri,
+            );
+        }
+        // The program doesn't read the scheme: the rules page does (rules
+        // §2).
+        published_at("https://example.com/rules.md".into())
+            .validate(&settings, NOW)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_raffle_has_a_title_of_1_to_64_bytes() {
+        let settings = settings();
+        let titled = |title: String| RaffleTerms { title, ..terms() };
+
+        let longest = usize::from(MAX_TITLE_LEN);
+        for length in [1, 16, longest] {
+            titled("t".repeat(length)).validate(&settings, NOW).unwrap();
+        }
+        for length in [0, longest + 1, 1_000] {
+            assert_error(
+                titled("t".repeat(length)).validate(&settings, NOW),
+                RaffleError::InvalidTitle,
+            );
+        }
+        // Blank is a title too: the program reads no text.
+        titled(" ".into()).validate(&settings, NOW).unwrap();
+    }
+
+    #[test]
+    fn a_description_is_at_most_100_bytes_or_none() {
+        let settings = settings();
+        let described = |description: String| RaffleTerms {
+            description,
+            ..terms()
+        };
+
+        let longest = usize::from(MAX_DESCRIPTION_LEN);
+        for length in [0, 1, longest] {
+            described("d".repeat(length))
+                .validate(&settings, NOW)
+                .unwrap();
+        }
+        for length in [longest + 1, 1_000] {
+            assert_error(
+                described("d".repeat(length)).validate(&settings, NOW),
+                RaffleError::InvalidDescription,
+            );
+        }
+    }
+
+    /// A length is in bytes, as the account is sized and as a transaction is
+    /// counted. A pig is four of them.
+    #[test]
+    fn the_lengths_count_bytes_and_not_characters() {
+        let settings = settings();
+        let pigs = |count: usize| "🐷".repeat(count);
+        assert_eq!(pigs(1).len(), 4);
+
+        let fits = RaffleTerms {
+            rules_uri: pigs(24),
+            title: pigs(16),
+            description: pigs(25),
+            ..terms()
+        };
+        fits.validate(&settings, NOW).unwrap();
+
+        let uri = RaffleTerms {
+            rules_uri: pigs(25),
+            ..fits.clone()
+        };
+        assert_error(uri.validate(&settings, NOW), RaffleError::InvalidRulesUri);
+        let title = RaffleTerms {
+            title: pigs(17),
+            ..fits.clone()
+        };
+        assert_error(title.validate(&settings, NOW), RaffleError::InvalidTitle);
+        let description = RaffleTerms {
+            description: pigs(26),
+            ..fits
+        };
+        assert_error(
+            description.validate(&settings, NOW),
+            RaffleError::InvalidDescription,
+        );
+    }
+
+    /// The terms are checked in the order of their fields, so terms with
+    /// several things wrong get the error of the first.
+    #[test]
+    fn the_terms_are_checked_in_the_order_of_their_fields() {
+        let settings = settings();
+        let good = terms();
+        let mut terms = RaffleTerms {
+            end_ts: NOW,
+            entry_cap: 0,
+            full_gang_bonus: 4,
+            rules_hash: [0; 32],
+            rules_uri: String::new(),
+            title: String::new(),
+            description: "d".repeat(usize::from(MAX_DESCRIPTION_LEN) + 1),
+        };
+
+        assert_error(terms.validate(&settings, NOW), RaffleError::InvalidDuration);
+        terms.end_ts = good.end_ts;
+        assert_error(
+            terms.validate(&settings, NOW),
+            RaffleError::InvalidRaffleCap,
+        );
+        terms.entry_cap = good.entry_cap;
+        assert_error(
+            terms.validate(&settings, NOW),
+            RaffleError::FullGangBonusMismatch,
+        );
+        terms.full_gang_bonus = good.full_gang_bonus;
+        assert_error(
+            terms.validate(&settings, NOW),
+            RaffleError::InvalidRulesHash,
+        );
+        terms.rules_hash = good.rules_hash;
+        assert_error(terms.validate(&settings, NOW), RaffleError::InvalidRulesUri);
+        terms.rules_uri = good.rules_uri.clone();
+        assert_error(terms.validate(&settings, NOW), RaffleError::InvalidTitle);
+        terms.title = good.title.clone();
+        assert_error(
+            terms.validate(&settings, NOW),
+            RaffleError::InvalidDescription,
+        );
+        terms.description = good.description.clone();
+        terms.validate(&settings, NOW).unwrap();
+        assert_eq!(terms, good);
+    }
+
+    // The draw fee.
+
+    /// At today's rent, 5,080 lamports per byte (docs/account-model.md,
+    /// section 3), the fee is the one both documents give.
+    #[test]
+    fn the_draw_fee_pays_for_three_pending_requests_and_the_vault() {
+        let rent = Rent::with_lamports_per_byte(5_080);
+        // A pending request's account, and an account without data.
+        let (request, vault) = (rent.minimum_balance(749), rent.minimum_balance(0));
+        assert_eq!((request, vault), (4_455_160, 650_240));
+
+        let fee = Raffle::draw_fee(&rent);
+
+        assert_eq!(fee, 3 * (500_000 + request) + vault);
+        assert_eq!(fee, 15_515_720);
+        let sentence = format!("The draw fee is {} lamports", grouped(fee));
+        assert!(doc_says(&sentence), "{sentence}");
+        assert!(INSTRUCTIONS.says(&sentence), "{sentence}");
+    }
+
+    /// The fee follows the Rent sysvar: its rate has changed before (PIG-114
+    /// §3).
+    #[test]
+    fn the_draw_fee_follows_the_rent() {
+        // The rate until it dropped, which LiteSVM still has.
+        assert_eq!(
+            Raffle::draw_fee(&Rent::default()),
+            3 * (500_000 + (128 + 749) * 6_960) + 128 * 6_960
+        );
+        // Without rent, the provider's fees are what is left.
+        assert_eq!(Raffle::draw_fee(&Rent::free()), 1_500_000);
+    }
+
+    /// The fee is counted once, at the rent of the create, and a request is
+    /// paid at the rent of its own moment. A fee that was three requests'
+    /// worth to the lamport is fewer once the rate has risen: two at the rate
+    /// that clusters had before it dropped (docs/instructions.md, section
+    /// 3).
+    #[test]
+    fn the_draw_fee_of_one_rent_pays_for_fewer_requests_at_a_higher_one() {
+        let fee = Raffle::draw_fee(&Rent::with_lamports_per_byte(5_080));
+        // How many requests the vault pays for at `rate` while all of them
+        // are pending, and stays an account.
+        let pending_at = |rate: u64| {
+            let rent = Rent::with_lamports_per_byte(rate);
+            let request =
+                VRF_REQUEST_FEE_LAMPORTS + rent.minimum_balance(usize::from(VRF_REQUEST_SPACE));
+            (fee - rent.minimum_balance(0)) / request
+        };
+
+        // Nothing to spare at the create's own rate.
+        assert_eq!((pending_at(5_080), pending_at(5_081)), (3, 2));
+        assert_eq!(pending_at(6_960), 2);
+        assert_eq!((pending_at(7_712), pending_at(7_713)), (2, 1));
+        assert_eq!((pending_at(14_941), pending_at(14_942)), (1, 0));
+
+        // What three would take at the old rate, as the document gives it.
+        let short = Raffle::draw_fee(&Rent::with_lamports_per_byte(6_960)) - fee;
+        assert_eq!(short, 5_186_920);
+        let sentence = format!("three would need {} lamports more", grouped(short));
+        assert!(INSTRUCTIONS.says(&sentence), "{sentence}");
+    }
+
+    #[test]
+    fn the_draw_fee_saturates_instead_of_overflowing() {
+        // A rate at which one request's rent still fits a `u64`, and three
+        // of them don't.
+        let rent = Rent::with_lamports_per_byte(u64::MAX / 1_000);
+
+        assert_eq!(Raffle::draw_fee(&rent), u64::MAX);
     }
 
     #[test]
