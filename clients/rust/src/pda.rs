@@ -74,7 +74,8 @@ pub fn entry_receipt(raffle: &Pubkey, nft: &Pubkey) -> (Pubkey, u8) {
 
 /// The escrow of a token prize: the associated token account of `raffle` for
 /// `prize_mint`, under the classic Token program. A Core prize has none: the
-/// Raffle owns the asset.
+/// Raffle owns the asset, and `raffle` is the address to look for as its
+/// owner.
 pub fn token_escrow(raffle: &Pubkey, prize_mint: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[raffle.as_ref(), TOKEN_PROGRAM.as_ref(), prize_mint.as_ref()],

@@ -13,11 +13,11 @@
 use {
     crate::{
         harness::{
-            accept_authority, allowlist_add, allowlist_remove, create_raffle,
-            create_raffle_accounts, creator_add, creator_remove, label, set_authority, settings,
-            terms, update_config, Sent, Test,
+            accept_authority, allowlist_add, allowlist_remove, create_core_raffle,
+            create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
+            creator_remove, label, set_authority, settings, terms, update_config, Sent, Test,
         },
-        metaplex::{give, token},
+        metaplex::{core_collection, core_collection_asset, give, token},
     },
     anchor_lang::{
         prelude::Pubkey,
@@ -224,12 +224,13 @@ fn the_client_reads_the_events_the_program_emits() {
     }
 }
 
-/// Each of the nine instructions the program has so far, once: a config made
-/// and changed, an entry added to each registry, a raffle created on the
-/// two, the entries removed again, and the authority handed on. It returns
-/// the transactions, and the config, the two entries and the raffle as the
-/// program stored them.
-fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
+/// Each of the ten instructions the program has so far: a config made and
+/// changed, a wallet added to the Creator Registry and a prize of each path
+/// to the Prize Allowlist, a raffle created for a token and one for a Core
+/// asset, the entries removed again, and the authority handed on. It returns
+/// the transactions, and the config, the wallet's entry, the token's and the
+/// two raffles as the program stored them.
+fn every_instruction() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
     let mut test = Test::new();
     let deployer = test.deployer.insecure_clone();
     let heir = test.stranger();
@@ -238,6 +239,9 @@ fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
     let mint = token(&mut test, 6);
     give(&mut test, mint, wallet, 1_000);
     let create = create_raffle_accounts(wallet, 7, mint, PrizeKind::Mint, mint);
+    let collection = core_collection(&mut test);
+    let asset = core_collection_asset(&mut test, collection, wallet);
+    let create_core = create_core_raffle_accounts(wallet, 8, asset, collection);
 
     let mut sent = vec![test.init_config(settings(0))];
     // A pause doesn't keep the authority from seeding the registries.
@@ -252,6 +256,7 @@ fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
             ),
             creator_add(deployer.pubkey(), wallet, label("GM bot")),
             allowlist_add(deployer.pubkey(), PrizeKind::Mint, mint),
+            allowlist_add(deployer.pubkey(), PrizeKind::CoreCollection, collection),
         ],
         &[&deployer],
     ));
@@ -268,12 +273,15 @@ fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
         &[&deployer],
     );
     let terms = terms(test.now());
+    // A transaction of its own each: the two don't fit one.
     sent.push(test.send(&[create_raffle(&create, 7, 400, &terms)], &[&creator]));
+    sent.push(test.send(&[create_core_raffle(&create_core, 8, &terms)], &[&creator]));
     let accounts = [
         pda::config().0,
         pda::creator_entry(&wallet).0,
         pda::prize_entry(PrizeKind::Mint.into(), &mint).0,
         create.raffle,
+        create_core.raffle,
     ]
     .map(|address| test.svm.get_account(&address).unwrap().data)
     .to_vec();
@@ -281,6 +289,7 @@ fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
         &[
             creator_remove(deployer.pubkey(), wallet),
             allowlist_remove(deployer.pubkey(), PrizeKind::Mint, mint),
+            allowlist_remove(deployer.pubkey(), PrizeKind::CoreCollection, collection),
             set_authority(deployer.pubkey(), heir.pubkey()),
             accept_authority(heir.pubkey()),
         ],
@@ -294,11 +303,13 @@ fn every_instruction_once() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
 /// instruction the program has so far is among them.
 #[test]
 fn the_client_reads_each_event_from_its_transaction() {
-    let (_, sent, _) = every_instruction_once();
+    let (_, sent, _) = every_instruction();
 
     let events: Vec<_> = sent.iter().flat_map(Sent::events).collect();
-    // One for each of the nine instructions, and no two of a kind.
-    assert_eq!(events.len(), 9);
+    // One for each instruction that ran: the ten, and a second add and
+    // remove for the second prize. The two creates emit the same event, so
+    // the ten instructions have nine kinds of them.
+    assert_eq!(events.len(), 12);
     let kinds: BTreeSet<&[u8]> = events.iter().map(|event| &event.data[..8]).collect();
     assert_eq!(kinds.len(), 9);
     for event in events {
@@ -309,11 +320,11 @@ fn the_client_reads_each_event_from_its_transaction() {
 }
 
 /// And for the accounts: the client reads `Config`, both kinds of entry and
-/// a `Raffle` as the program stores them.
+/// a `Raffle` of each escrow kind as the program stores them.
 #[test]
 fn the_client_reads_the_accounts_the_program_stores() {
-    let (_, _, accounts) = every_instruction_once();
-    assert_eq!(accounts.len(), 4);
+    let (_, _, accounts) = every_instruction();
+    assert_eq!(accounts.len(), 5);
 
     for data in accounts {
         assert!(parsers::Account::parse(&data).is_ok());

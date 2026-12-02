@@ -2,10 +2,10 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee |
+| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, and PIG-142 for a Core prize |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/state`, `constants.rs` and `error.rs` |
-| Status | The accounts, their constants and the state machine's edges. Four accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. Every other instruction named below lands with its own issue. |
+| Status | The accounts, their constants and the state machine's edges. Four accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. Every other instruction named below lands with its own issue. |
 | Built on | Spec 1.6 §7, holder-proof §5, registries §3, prize escrow §4 and §6, rules §3 to §7, and the PIG-114 and PIG-133 spikes |
 | Rent | 5,080 lamports per byte, plus 128 bytes of overhead per account: devnet and mainnet on 2026-11-15 |
 
@@ -42,7 +42,7 @@ flowchart LR
     RAF -->|"claim_entries creates"| ER
 ```
 
-Dashed edges are reads. Nothing after `create_raffle` reads `Config`'s rules, cap, bonus or bounds, or either registry, so no admin change reaches a raffle that already exists (spec D14, E-C6, E-C7). Only the pause flag and the authority are read live.
+Dashed edges are reads. Nothing after a raffle's create reads `Config`'s rules, cap, bonus or bounds, or either registry, so no admin change reaches a raffle that already exists (spec D14, E-C6, E-C7). Only the pause flag and the authority are read live.
 
 ## 2. Addresses
 
@@ -59,7 +59,7 @@ Dashed edges are reads. Nothing after `create_raffle` reads `Config`'s rules, ca
 
 - **Every bump is the canonical one,** and each account stores its own. The Raffle also stores its vault's.
 - **No two kinds of address can collide.** Seeds are hashed end to end, so two kinds could only meet if one prefix began another, and none does. The spec's unprefixed `[raffle, nft_mint]` and `[raffle, wallet]` shared one address space (PIG-133 §6).
-- **A raffle's address is known before it exists.** The rules document names the raffle, and its hash goes into `create_raffle`, so the address can't depend on a counter that another create could move (rules §5).
+- **A raffle's address is known before it exists.** The rules document names the raffle, and its hash goes into the create, so the address can't depend on a counter that another create could move (rules §5).
 - **The nonce is the GM period tag.** `raffles-gm` derives it from the period, so a second create for a period fails at `init` for as long as the first raffle exists (rules §6). The issue's "optional GM period tag" needs no field of its own.
 - **A nonce can be used again once its raffle is closed.** The address then names a new raffle. Section 9 has what that means for the indexer and the draw.
 
@@ -89,7 +89,7 @@ Rent is `(128 + bytes) × 5,080` lamports today. Rent per byte has dropped once 
   | Ten pigs, the cap | 1 position, 10 receipts | 13,157,200 | 0.0132 |
   | Twelve pigs, the most: the cap plus two that complete the Full Gang set | 1 position, 12 receipts | 15,524,480 | 0.0155 |
 
-- **A creator.** The Raffle and a token escrow are 5,963,920 lamports (0.0060 SOL); a Core prize needs no token account. The draw fee is 15,515,720 lamports (0.0155 SOL): three randomness requests at 500,000 lamports of the provider's fee and 4,455,160 of rent each, and the vault's own 650,240 (PIG-114 §3). Together a creator fronts 21,479,640 lamports (0.0215 SOL). `close_raffle` returns the rent and whatever the draw left of the fee: a fulfilled request has returned 3,108,960 of its rent to the vault by then.
+- **A creator.** The Raffle and a token escrow are 5,963,920 lamports (0.0060 SOL); a Core prize needs no token account, and its creator fronts the Raffle's 4,475,480 alone. The draw fee is 15,515,720 lamports (0.0155 SOL): three randomness requests at 500,000 lamports of the provider's fee and 4,455,160 of rent each, and the vault's own 650,240 (PIG-114 §3). Together a creator fronts 21,479,640 lamports (0.0215 SOL). `close_raffle` returns the rent and whatever the draw left of the fee: a fulfilled request has returned 3,108,960 of its rent to the vault by then.
 - **The authority.** 20 creators and 60 prize entries lock 88,493,600 lamports (0.088 SOL), returned as entries are removed.
 
 ## 4. Layouts
@@ -112,7 +112,7 @@ The program's settings. `init_config` creates it and nothing closes it.
 | 8 | `bump` | `u8` | 1 | |
 | 9 | `authority` | `Pubkey` | 32 | The admin: the Squads vault on mainnet (registries §6). It creates raffles without a `CreatorEntry`. |
 | 41 | `pending_authority` | `Pubkey` | 32 | Set by `set_authority`, consumed by `accept_authority`. Zero when none is pending. |
-| 73 | `paused` | `bool` | 1 | Blocks `create_raffle`, `claim_entries` and `request_draw`, and nothing that pays out (spec §10) |
+| 73 | `paused` | `bool` | 1 | Blocks the two creates, `claim_entries` and `request_draw`, and nothing that pays out (spec §10) |
 | 74 | `membership_rules` | `[MembershipRule; 3]` | 225 | Rule `i` is bit `i` of `EntryPosition.collections_seen` |
 | 299 | `entry_cap` | `u8` | 1 | Per-NFT entries per wallet per raffle, 1 to `MAX_ENTRY_CAP` |
 | 300 | `full_gang_bonus` | `u8` | 1 | Entries the Full Gang bonus adds, on top of the cap |
@@ -178,7 +178,7 @@ One raffle. The creator pays its rent and `close_raffle` returns it. The Raffle 
 | 53 | `prize_out` | `bool` | 1 | The prize has left escrow. `close_raffle` requires it (prize escrow §6). |
 | 54 | `prize_mint` | `Pubkey` | 32 | A classic SPL Token mint, or the Core asset itself |
 | 86 | `prize_amount` | `u64` | 8 | Base units escrowed at create: 1 for an NFT or a Core asset |
-| 94 | `start_ts` | `i64` | 8 | Cluster time of `create_raffle` |
+| 94 | `start_ts` | `i64` | 8 | Cluster time of the create |
 | 102 | `end_ts` | `i64` | 8 | Entries close and the draw opens: `min_duration` to `max_duration` after `start_ts`. It never moves. |
 | 110 | `total_entries` | `u32` | 4 | Entries handed out, bonuses included. The next range starts here. |
 | 114 | `open_entry_accounts` | `u32` | 4 | Positions and receipts not yet closed. `close_raffle` requires zero (prize escrow §6). |
@@ -326,14 +326,14 @@ The seven seed prefixes of section 2 are constants too, `CONFIG_SEED` to `RECEIP
 | `MAX_ENTRY_RANGES` | 11 | Ranges in a position: `MAX_ENTRY_CAP + 1`. Not in the IDL. |
 | `MAX_RULES_URI_LEN` | 96 | Bytes |
 | `MAX_TITLE_LEN` | 64 | Bytes |
-| `MAX_DESCRIPTION_LEN` | 100 | Bytes of the description `create_raffle` takes. No account keeps it. |
+| `MAX_DESCRIPTION_LEN` | 100 | Bytes of the description a create takes. No account keeps it. |
 | `DRAW_FEE_REQUESTS` | 3 | Randomness requests the draw fee pays for, all pending at once, at the rent of the create |
 | `VRF_REQUEST_FEE_LAMPORTS` | 500,000 | What the draw fee holds for the provider's fee, per request: ORAO's on mainnet (PIG-114 §2.3) |
 | `VRF_REQUEST_SPACE` | 749 | Bytes of the provider's request account while it is pending: the rent the vault pays per request |
 
 The three timers are constants, not `Config` values, so none can change under a raffle that is already running (spec §15, "claim expiry").
 
-The last three make the draw fee, with the Rent sysvar: `DRAW_FEE_REQUESTS × (VRF_REQUEST_FEE_LAMPORTS + rent of VRF_REQUEST_SPACE bytes) + rent of an account without data`. That is `Raffle::draw_fee`, which `create_raffle` moves into the vault (section 3). They are constants for the reason the timers are: what a creator pays doesn't change with a setting. The fee is counted once, at the rent of the create. The provider's own fee is its to set, and a later request pays the rent of its own moment, so the draw fee is a budget, and not a quote ([instructions](instructions.md), section 3).
+The last three make the draw fee, with the Rent sysvar: `DRAW_FEE_REQUESTS × (VRF_REQUEST_FEE_LAMPORTS + rent of VRF_REQUEST_SPACE bytes) + rent of an account without data`. That is `Raffle::draw_fee`, which a create moves into the vault (section 3). They are constants for the reason the timers are: what a creator pays doesn't change with a setting. The fee is counted once, at the rent of the create. The provider's own fee is its to set, and a later request pays the rent of its own moment, so the draw fee is a budget, and not a quote ([instructions](instructions.md), section 3).
 
 `PROGRAM_DATA` is a constant too: the address of the program's ProgramData account, which `init_config` reads the upgrade authority from. It isn't among the IDL's constants: the IDL gives it as that account's address ([instructions](instructions.md), section 3).
 
@@ -341,7 +341,7 @@ The last three make the draw fee, with the Rent sysvar: `DRAW_FEE_REQUESTS × (V
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Active: create_raffle
+    [*] --> Active: create_raffle, or create_core_raffle
     Active --> Active: claim_entries, before end_ts
     Active --> Drawing: request_draw, ended with entries
     Active --> Settled: reclaim_prize, ended without entries
@@ -400,7 +400,7 @@ stateDiagram-v2
 - **Entry accounts can close in both terminal states, and at the backstop** (spec R2). Settled and Cancelled allow it at once. A raffle stuck in Drawn, because its prize can't move, allows it from the backstop on and stays Drawn.
 - **No clock moves a raffle out of Drawing.** It leaves by the draw, or by the authority's break-glass cancel (spec E-D5). An ended raffle whose draw can't be requested, under a pause for example, waits for the authority in the same way. Until then the entrants' rent waits too (section 9).
 - **The break-glass delay counts from the first request,** not the latest. A re-request is permissionless, so a clock that restarted with each one could be held back for ever.
-- **Pause never moves a time.** It blocks `create_raffle`, `claim_entries` and `request_draw`, and `end_ts` keeps running (spec E-D10).
+- **Pause never moves a time.** It blocks the two creates, `claim_entries` and `request_draw`, and `end_ts` keeps running (spec E-D10).
 
 ## 8. Where this differs from the design documents
 
@@ -440,15 +440,16 @@ Choices the designs left to this issue, and places where a later finding replace
 - **Registry instructions (PIG-140).** Landed ([instructions](instructions.md), section 3).
   - The entries are registries §3's layouts, byte for byte. An add writes every field: `added_at` from the clock, and `_reserved` at zero.
   - A remove closes the entry whole and pays everything it holds to the authority that signs, which need not be the one that paid.
-  - An entry exists from its add to its remove and at no other time. For `create_raffle`, the account being there is the whole permission.
-- **`create_raffle` (PIG-85, PIG-141, PIG-142).** Landed for a token prize ([instructions](instructions.md), section 3).
+  - An entry exists from its add to its remove and at no other time. For a create, the account being there is the whole permission.
+- **`create_raffle` and `create_core_raffle` (PIG-85, PIG-141, PIG-142).** Landed: the first for a token prize, the second for a Core asset ([instructions](instructions.md), section 3).
   - Every field is written, through `Raffle::new`. The create itself gives the bumps, the creator, the nonce, `start_ts` from the clock, `prize_mint`, `prize_amount`, `escrow_kind` and the draw fee. The terms give `end_ts`, `entry_cap`, `rules_hash`, `rules_uri` and `title`, and `Config` the rules, the bonus and the bounds. What hasn't happened yet is zero.
   - `end_ts` is `min_duration` to `max_duration` after `start_ts`, by the bounds the raffle keeps. `entry_cap` is 1 to `Config`'s cap at that moment, so with `full_gang_bonus` it fits one `EntryRange.count`.
   - `rules_uri` is 1 to `MAX_RULES_URI_LEN` bytes, `rules_hash` isn't zero, and `title` is 1 to `MAX_TITLE_LEN` bytes.
   - The token escrow is created unless it exists. The rules document publishes the raffle's address before the raffle exists, so anyone can create the escrow first, and a plain create would then fail.
   - `prize_amount` is what the creator put up, and at least that is in the escrow from the create on.
   - The vault is funded with `draw_fee_lamports`, and holds at least that from the create on. Lamports already sent to its address are no obstacle, and come on top.
-  - PIG-142's Core path writes the same raffle, with the escrow kind `Core` and no token escrow.
+  - `create_core_raffle` writes the same raffle through the same `Raffle::new`, with the escrow kind `Core`, the asset's address as `prize_mint` and a `prize_amount` of 1. It creates no escrow account: mpl-core makes the Raffle PDA the asset's owner, and the Raffle is that from the create on.
+  - A raffle's address has one raffle at a time, whichever create made it: the two share the seeds, and a creator's nonces.
 - **`claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145).**
   - Receipts are found with `find_program_address` and created with `create_account_allow_prefund` (PIG-133 §6).
   - Each new position and each new receipt adds one to `open_entry_accounts`.
@@ -468,6 +469,7 @@ Choices the designs left to this issue, and places where a later finding replace
 - **`claim_prize` and `reclaim_prize` (PIG-82).**
   - Both set `prize_out`.
   - Both pay out the escrow's whole balance, not `prize_amount`. Anyone can send tokens to the escrow.
+  - A Core prize is the asset `prize_mint` names, and no other asset that the Raffle owns: anyone can send it one. The program signs the asset out as the Raffle ([instructions](instructions.md), section 9).
   - The claim window comes from `claim_expires_at`, which is `None` unless the raffle is Drawn.
 - **`close_entry_accounts` (PIG-147).**
   - It checks each account's type and `raffle`, refunds only its `wallet`, and subtracts from `open_entry_accounts`.
@@ -478,7 +480,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - It empties the token escrow before closing it. Tokens can arrive after the payout too, and a token account with a balance doesn't close: one base unit would hold the creator's rent for good.
   - A request that the provider fulfils after the close refunds its rent to the vault's address (PIG-114 §2.1), which nothing empties by then. `creator` and `nonce` still derive that address, so an instruction can return those lamports to the creator later. PIG-153 decides whether to add one.
 - **The IDL (PIG-117).**
-  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), nine instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and four accounts: `Config`, `CreatorEntry`, `PrizeEntry` and `Raffle`.
+  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), ten instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and four accounts: `Config`, `CreatorEntry`, `PrizeEntry` and `Raffle`.
   - `EntryReceipt` will never be listed: claims and closes pass receipts as remaining accounts. The claim spike's IDL shows it, with `Config`, `EntryPosition` and `Raffle` only. A decoder takes the receipt from this document or from the crate.
   - The IDL shows the enums as `u8`. Their values are in section 5.
   - The released clients are generated from the IDL, so each gains an account with the instruction that names it. The Rust client already derives every address of section 2 ([releases](releases.md)).
@@ -491,6 +493,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - The prefixed seeds in spec §5, §7 and §15.
   - Today's rent in holder-proof §5, registries §3 and rules §3.
   - Section 8's rows.
+  - Prize escrow §4, §5 and §7, and registries §5, for a Core prize: an instruction of its own next to `create_raffle`, its three errors, and what §5's "can't be taken" rests on in mpl-core ([instructions](instructions.md), sections 3 and 8).
   - Spec §9 says no path leaves entrant rent locked. Two wait for the authority (section 7): a raffle in Drawing whose randomness never arrives, and an ended raffle whose draw can't be requested. Whether a permissionless cancel after a longer delay should cover them is the spec's call. The model already has what one would need: `end_ts`, `draw_requested_at`, both cancel edges and `DrawStuck`.
 
 ## 10. Tests

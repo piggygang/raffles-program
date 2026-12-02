@@ -23,7 +23,7 @@ pub struct Config {
     /// Set by `set_authority`; becomes `authority` once it signs
     /// `accept_authority`. Zero when no transfer is pending.
     pub pending_authority: Pubkey,
-    /// Blocks `create_raffle`, `claim_entries` and `request_draw`. Nothing
+    /// Blocks the two creates, `claim_entries` and `request_draw`. Nothing
     /// that pays out a prize or returns rent reads it (spec §10).
     pub paused: bool,
     /// One rule per Piggy collection. Rule `i` is bit `i` of
@@ -91,7 +91,8 @@ impl Config {
     }
 
     /// The guard of the pause matrix (spec §10): `create_raffle`,
-    /// `claim_entries` and `request_draw` call it, and nothing else does.
+    /// `create_core_raffle`, `claim_entries` and `request_draw` call it, and
+    /// nothing else does.
     /// What pays out a prize, returns rent or belongs to the authority stays
     /// open under a pause.
     pub fn require_not_paused(&self) -> Result<()> {

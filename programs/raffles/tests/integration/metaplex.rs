@@ -6,7 +6,7 @@
 //! on.
 
 use {
-    crate::harness::Test,
+    crate::harness::{fixture_account, Test},
     anchor_lang::{
         prelude::Pubkey,
         solana_program::{
@@ -32,8 +32,16 @@ use {
     },
     mpl_core::{
         accounts::{BaseAssetV1, BaseCollectionV1},
-        instructions::{CreateCollectionV2Builder, CreateV2Builder},
-        types::{Creator, Key, Plugin, PluginAuthorityPair, Royalties, RuleSet},
+        instructions::{
+            AddCollectionExternalPluginAdapterV1Builder, AddCollectionPluginV1Builder,
+            AddExternalPluginAdapterV1Builder, AddPluginV1Builder,
+            BurnV1Builder as CoreBurnV1Builder, CreateCollectionV2Builder, CreateV2Builder,
+            TransferV1Builder, UpdateCollectionPluginV1Builder, UpdatePluginV1Builder,
+        },
+        types::{
+            Creator, ExternalPluginAdapterInitInfo, Key, Plugin, PluginAuthority,
+            PluginAuthorityPair, Royalties, RuleSet,
+        },
     },
     solana_account::Account,
     solana_keypair::Keypair,
@@ -503,28 +511,62 @@ pub fn token(test: &mut Test, decimals: u8) -> Pubkey {
     mint.pubkey()
 }
 
+/// The one plugin Piggy Gang's collection has: `Royalties`, 5% to one
+/// creator. Mainnet's has no rule set (prize escrow §3), and `rule_set` is
+/// what a test gives it instead.
+pub fn royalties(test: &Test, rule_set: RuleSet) -> PluginAuthorityPair {
+    PluginAuthorityPair {
+        plugin: Plugin::Royalties(Royalties {
+            basis_points: 500,
+            creators: vec![Creator {
+                address: test.payer.pubkey(),
+                percentage: 100,
+            }],
+            rule_set,
+        }),
+        authority: None,
+    }
+}
+
+/// `plugin` under the authority mpl-core gives it by default: the owner for
+/// an owner's plugin, the update authority for every other.
+pub fn plugin(plugin: Plugin) -> PluginAuthorityPair {
+    PluginAuthorityPair {
+        plugin,
+        authority: None,
+    }
+}
+
+/// `plugin` in the hands of `delegate`.
+pub fn delegated(plugin: Plugin, delegate: Pubkey) -> PluginAuthorityPair {
+    PluginAuthorityPair {
+        plugin,
+        authority: Some(PluginAuthority::Address { address: delegate }),
+    }
+}
+
 /// A Core collection with Piggy Gang's one plugin: Royalties without a rule
 /// set (prize escrow §3).
 pub fn core_collection(test: &mut Test) -> Pubkey {
-    let payer = test.payer.pubkey();
+    let royalties = royalties(test, RuleSet::None);
+    core_collection_with(test, vec![royalties], Vec::new())
+}
+
+/// A Core collection with `plugins` of mpl-core's own and `external` ones.
+/// The payer is its update authority, as of everything the builders make.
+pub fn core_collection_with(
+    test: &mut Test,
+    plugins: Vec<PluginAuthorityPair>,
+    external: Vec<ExternalPluginAdapterInitInfo>,
+) -> Pubkey {
     let collection = Keypair::new();
-    let royalties = Plugin::Royalties(Royalties {
-        basis_points: 500,
-        creators: vec![Creator {
-            address: payer,
-            percentage: 100,
-        }],
-        rule_set: RuleSet::None,
-    });
     let instruction = CreateCollectionV2Builder::new()
         .collection(collection.pubkey())
-        .payer(payer)
+        .payer(test.payer.pubkey())
         .name("Test Core Prizes".into())
         .uri(URI.into())
-        .plugins(vec![PluginAuthorityPair {
-            plugin: royalties,
-            authority: None,
-        }])
+        .plugins(plugins)
+        .external_plugin_adapters(external)
         .instruction();
     test.send(&[instruction], &[&collection]);
     collection.pubkey()
@@ -541,6 +583,196 @@ pub fn core_asset(test: &mut Test) -> Pubkey {
         .instruction();
     test.send(&[instruction], &[&asset]);
     asset.pubkey()
+}
+
+/// An asset of `collection` in `owner`'s hands, without a plugin of its own:
+/// what every Piggy Gang pig is (prize escrow §3). The collection's update
+/// authority, the payer, signs it in.
+pub fn core_collection_asset(test: &mut Test, collection: Pubkey, owner: Pubkey) -> Pubkey {
+    core_collection_asset_with(test, collection, owner, Vec::new(), Vec::new())
+}
+
+/// An asset of `collection` in `owner`'s hands, with `plugins` of mpl-core's
+/// own and `external` ones.
+pub fn core_collection_asset_with(
+    test: &mut Test,
+    collection: Pubkey,
+    owner: Pubkey,
+    plugins: Vec<PluginAuthorityPair>,
+    external: Vec<ExternalPluginAdapterInitInfo>,
+) -> Pubkey {
+    let payer = test.payer.pubkey();
+    let asset = Keypair::new();
+    let instruction = CreateV2Builder::new()
+        .asset(asset.pubkey())
+        .collection(Some(collection))
+        .authority(Some(payer))
+        .payer(payer)
+        .owner(Some(owner))
+        .name("Test Core Prize #1".into())
+        .uri(URI.into())
+        .plugins(plugins)
+        .external_plugin_adapters(external)
+        .instruction();
+    test.send(&[instruction], &[&asset]);
+    asset.pubkey()
+}
+
+/// Piggy Gang as mainnet has it, among the fixtures: the collection, and one
+/// pig of it, #2369 (prize escrow §3). Both go into the VM at their mainnet
+/// addresses, byte for byte, but for the pig's owner: nobody here can sign
+/// for the wallet that holds it on mainnet, so `owner` holds the clone.
+/// Returns the collection and the pig.
+pub fn mainnet_pig(test: &mut Test, owner: Pubkey) -> (Pubkey, Pubkey) {
+    let (collection, account) = fixture_account("piggy_gang_collection");
+    test.svm.set_account(collection, account).unwrap();
+    let (pig, mut account) = fixture_account("piggy_gang_asset");
+    // An asset's owner is the 32 bytes after its key.
+    account.data[1..33].copy_from_slice(owner.as_ref());
+    test.svm.set_account(pig, account).unwrap();
+    (collection, pig)
+}
+
+/// The Core asset at `address` as mpl-core reads it, its plugins included.
+pub fn core_asset_at(test: &Test, address: &Pubkey) -> Box<mpl_core::Asset> {
+    let account = test.svm.get_account(address).unwrap();
+    assert_eq!(account.owner, mpl_core::ID);
+    mpl_core::Asset::deserialize(&account.data).unwrap()
+}
+
+/// Who owns the Core asset at `address`.
+pub fn core_owner(test: &Test, address: &Pubkey) -> Pubkey {
+    core_asset_at(test, address).base.owner
+}
+
+/// mpl-core's `TransferV1`: `authority` moves `asset`, of `collection`, to
+/// `new_owner`. The payer pays, as for every instruction here.
+pub fn core_transfer(
+    test: &Test,
+    asset: Pubkey,
+    collection: Pubkey,
+    authority: Pubkey,
+    new_owner: Pubkey,
+) -> Instruction {
+    TransferV1Builder::new()
+        .asset(asset)
+        .collection(Some(collection))
+        .payer(test.payer.pubkey())
+        .authority(Some(authority))
+        .new_owner(new_owner)
+        .instruction()
+}
+
+/// mpl-core's `BurnV1`: `authority` destroys `asset`, of `collection`.
+pub fn core_burn(test: &Test, asset: Pubkey, collection: Pubkey, authority: Pubkey) -> Instruction {
+    CoreBurnV1Builder::new()
+        .asset(asset)
+        .collection(Some(collection))
+        .payer(test.payer.pubkey())
+        .authority(Some(authority))
+        .instruction()
+}
+
+/// mpl-core's `AddPluginV1`: `authority` gives `asset`, of `collection`, a
+/// plugin. An owner's plugin takes the owner, every other the update
+/// authority.
+pub fn core_add_plugin(
+    test: &Test,
+    asset: Pubkey,
+    collection: Pubkey,
+    authority: Pubkey,
+    plugin: PluginAuthorityPair,
+) -> Instruction {
+    let mut add = AddPluginV1Builder::new();
+    add.asset(asset)
+        .collection(Some(collection))
+        .payer(test.payer.pubkey())
+        .authority(Some(authority))
+        .plugin(plugin.plugin);
+    if let Some(init_authority) = plugin.authority {
+        add.init_authority(init_authority);
+    }
+    add.instruction()
+}
+
+/// mpl-core's `UpdatePluginV1`: `authority` writes `plugin` over the one of
+/// its kind that `asset` has. Freezing is this.
+pub fn core_update_plugin(
+    test: &Test,
+    asset: Pubkey,
+    collection: Pubkey,
+    authority: Pubkey,
+    plugin: Plugin,
+) -> Instruction {
+    UpdatePluginV1Builder::new()
+        .asset(asset)
+        .collection(Some(collection))
+        .payer(test.payer.pubkey())
+        .authority(Some(authority))
+        .plugin(plugin)
+        .instruction()
+}
+
+/// mpl-core's `AddCollectionPluginV1`, by the collection's update authority,
+/// the payer.
+pub fn core_add_collection_plugin(
+    test: &Test,
+    collection: Pubkey,
+    plugin: PluginAuthorityPair,
+) -> Instruction {
+    let mut add = AddCollectionPluginV1Builder::new();
+    add.collection(collection)
+        .payer(test.payer.pubkey())
+        .plugin(plugin.plugin);
+    if let Some(init_authority) = plugin.authority {
+        add.init_authority(init_authority);
+    }
+    add.instruction()
+}
+
+/// mpl-core's `UpdateCollectionPluginV1`: the collection's update authority,
+/// the payer, writes `plugin` over the one of its kind that the collection
+/// has. A new rule set for its royalties is this.
+pub fn core_update_collection_plugin(
+    test: &Test,
+    collection: Pubkey,
+    plugin: Plugin,
+) -> Instruction {
+    UpdateCollectionPluginV1Builder::new()
+        .collection(collection)
+        .payer(test.payer.pubkey())
+        .plugin(plugin)
+        .instruction()
+}
+
+/// mpl-core's `AddExternalPluginAdapterV1`, by the update authority of the
+/// asset's collection, the payer.
+pub fn core_add_external_plugin(
+    test: &Test,
+    asset: Pubkey,
+    collection: Pubkey,
+    external: ExternalPluginAdapterInitInfo,
+) -> Instruction {
+    AddExternalPluginAdapterV1Builder::new()
+        .asset(asset)
+        .collection(Some(collection))
+        .payer(test.payer.pubkey())
+        .init_info(external)
+        .instruction()
+}
+
+/// mpl-core's `AddCollectionExternalPluginAdapterV1`, by the collection's
+/// update authority, the payer.
+pub fn core_add_collection_external_plugin(
+    test: &Test,
+    collection: Pubkey,
+    external: ExternalPluginAdapterInitInfo,
+) -> Instruction {
+    AddCollectionExternalPluginAdapterV1Builder::new()
+        .collection(collection)
+        .payer(test.payer.pubkey())
+        .init_info(external)
+        .instruction()
 }
 
 /// The mint at `address`, as the Token program holds it.

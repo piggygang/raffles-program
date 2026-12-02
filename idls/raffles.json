@@ -264,6 +264,222 @@
       ]
     },
     {
+      "name": "create_core_raffle",
+      "docs": [
+        "Creates a raffle of a Metaplex Core asset: `create_raffle` for a prize",
+        "that has no mint. The prize is the asset among the accounts, one of",
+        "the Core collection that an entry of the Prize Allowlist names, and",
+        "the Raffle itself comes to own it. Neither the asset nor its",
+        "collection may have a permanent delegate or an external plugin, which",
+        "could move, burn or freeze the asset there. `nonce` and `terms` are",
+        "what they are to `create_raffle`, and so is everything else about the",
+        "raffle."
+      ],
+      "discriminator": [
+        221,
+        212,
+        149,
+        127,
+        59,
+        83,
+        214,
+        183
+      ],
+      "accounts": [
+        {
+          "name": "creator",
+          "docs": [
+            "Creates the raffle: `Config.authority`, or a wallet with an entry in",
+            "the Creator Registry. It pays the Raffle's rent and the draw fee, and",
+            "signs the prize over. A reclaimed prize, the rent and what the draw",
+            "leaves of the fee return to it and to nobody else."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator_entry",
+          "docs": [
+            "The creator's entry in the Creator Registry, which the authority",
+            "doesn't need. The seeds tie the address to the creator, so another",
+            "wallet's entry admits nobody."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "creator"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_entry",
+          "docs": [
+            "The entry of the Prize Allowlist that admits the prize: its",
+            "collection's, of the kind `CoreCollection`. Its seeds are its own kind",
+            "and address, so the account is an entry at the address",
+            "`allowlist_add` gave it."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "prize_entry.kind",
+                "account": "PrizeEntry"
+              },
+              {
+                "kind": "account",
+                "path": "prize_entry.address",
+                "account": "PrizeEntry"
+              }
+            ]
+          }
+        },
+        {
+          "name": "raffle",
+          "docs": [
+            "The raffle, created here. A second one for the same creator and nonce",
+            "fails for as long as the first exists, whatever kind of prize either",
+            "has."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  102,
+                  102,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "creator"
+              },
+              {
+                "kind": "arg",
+                "path": "nonce"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "The raffle's draw-fee vault: a system account without data, which the",
+            "creator funds here and the draw pays the VRF provider from."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_asset",
+          "docs": [
+            "The prize: a Core asset. The Raffle owns it from here on."
+          ],
+          "writable": true
+        },
+        {
+          "name": "prize_collection",
+          "docs": [
+            "The asset's collection: the account at the address `prize_entry`",
+            "names."
+          ]
+        },
+        {
+          "name": "mpl_core_program",
+          "address": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "terms",
+          "type": {
+            "defined": {
+              "name": "RaffleTerms"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "create_raffle",
       "docs": [
         "Creates a raffle, escrows its prize and pays for its draw. The prize",
@@ -1511,6 +1727,21 @@
       "code": 6031,
       "name": "InvalidDescription",
       "msg": "the description is longer than the program allows"
+    },
+    {
+      "code": 6032,
+      "name": "PrizeUnknownPlugin",
+      "msg": "the Core prize or its collection has a plugin the program doesn't know"
+    },
+    {
+      "code": 6033,
+      "name": "PrizePermanentDelegate",
+      "msg": "the Core prize or its collection has a permanent transfer, burn or freeze delegate"
+    },
+    {
+      "code": 6034,
+      "name": "PrizeExternalPlugin",
+      "msg": "the Core prize or its collection has an external plugin"
     }
   ],
   "types": [
@@ -1590,7 +1821,7 @@
           {
             "name": "paused",
             "docs": [
-              "Blocks `create_raffle`, `claim_entries` and `request_draw`. Nothing",
+              "Blocks the two creates, `claim_entries` and `request_draw`. Nothing",
               "that pays out a prize or returns rent reads it (spec §10)."
             ],
             "type": "bool"
@@ -1912,8 +2143,8 @@
         "accounts (registries §3): an entry existing is the membership, so",
         "`creator_add` creates one and `creator_remove` closes it.",
         "",
-        "Only `create_raffle` reads an entry, and a raffle keeps no reference to",
-        "one, so removing a creator never touches a raffle that already exists."
+        "Only a create reads an entry, and a raffle keeps no reference to one, so",
+        "removing a creator never touches a raffle that already exists."
       ],
       "type": {
         "kind": "struct",
@@ -2300,8 +2531,8 @@
         "is the permission, so `allowlist_add` creates one and `allowlist_remove`",
         "closes it.",
         "",
-        "Only `create_raffle` reads an entry, and a raffle keeps no reference to",
-        "one, so delisting a prize never touches a raffle that already holds it."
+        "Only a create reads an entry, and a raffle keeps no reference to one, so",
+        "delisting a prize never touches a raffle that already holds it."
       ],
       "type": {
         "kind": "struct",
@@ -2484,7 +2715,7 @@
           {
             "name": "start_ts",
             "docs": [
-              "Cluster time of `create_raffle`."
+              "Cluster time of the create."
             ],
             "type": "i64"
           },
@@ -2733,9 +2964,10 @@
     {
       "name": "RaffleCreated",
       "docs": [
-        "`create_raffle` created the raffle and escrowed its prize. The event is",
-        "everything about the raffle that never changes, so its history can be",
-        "read after `close_raffle` has removed the account."
+        "`create_raffle` or `create_core_raffle` created the raffle and escrowed",
+        "its prize: `escrow_kind` says which. The event is everything about the",
+        "raffle that never changes, so its history can be read after `close_raffle`",
+        "has removed the account."
       ],
       "type": {
         "kind": "struct",
@@ -2786,7 +3018,8 @@
           {
             "name": "allowlist_address",
             "docs": [
-              "That entry's `address`: the collection, or the mint itself."
+              "That entry's `address`: the collection, or the mint itself.",
+              "A Core prize's is its collection."
             ],
             "type": "pubkey"
           },
@@ -2863,7 +3096,7 @@
       "name": "RaffleTerms",
       "docs": [
         "What a creator decides about its raffle beyond the prize, as",
-        "`create_raffle` takes it.",
+        "`create_raffle` and `create_core_raffle` take it.",
         "",
         "A creator states here what its rules document states: the end time, the",
         "cap, the bonus and the title, with the document's own hash and URI (rules",
@@ -3063,9 +3296,9 @@
     {
       "name": "MAX_DESCRIPTION_LEN",
       "docs": [
-        "The longest description `create_raffle` takes, in bytes. No account keeps",
-        "it: it is in the instruction's data and in `RaffleCreated`. The largest",
-        "create still has to fit a Squads vault transaction with it."
+        "The longest description a create takes, in bytes. No account keeps it: it",
+        "is in the instruction's data and in `RaffleCreated`. The largest create",
+        "still has to fit a Squads vault transaction with it."
       ],
       "type": "u8",
       "value": "100"

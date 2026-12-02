@@ -14,6 +14,7 @@ use {
         metadata::mpl_token_metadata,
         token::spl_token,
     },
+    base64::{engine::general_purpose::STANDARD as BASE64, Engine},
     litesvm::{
         types::{FailedTransactionMetadata, TransactionMetadata},
         LiteSVM,
@@ -29,6 +30,7 @@ use {
         },
     },
     raffles_client::{pda, EVENT_TAG},
+    solana_account::Account,
     solana_keypair::Keypair,
     solana_message::{Message, VersionedMessage},
     solana_signer::Signer,
@@ -39,6 +41,27 @@ use {
 const RAFFLES_SO: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/../deploy/raffles.so");
 /// Written by `scripts/dump-fixtures.sh`.
 pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+
+/// A mainnet account among the fixtures, `{name}.json`, as
+/// `scripts/dump-fixtures.sh` wrote it with `solana account --output json`:
+/// its address there, and the account.
+pub fn fixture_account(name: &str) -> (Pubkey, Account) {
+    let path = format!("{FIXTURES}/{name}.json");
+    let json = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("reading {path}: {err}"));
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let account = &json["account"];
+    let data = BASE64.decode(account["data"][0].as_str().unwrap()).unwrap();
+    (
+        json["pubkey"].as_str().unwrap().parse().unwrap(),
+        Account {
+            lamports: account["lamports"].as_u64().unwrap(),
+            data,
+            owner: account["owner"].as_str().unwrap().parse().unwrap(),
+            executable: account["executable"].as_bool().unwrap(),
+            rent_epoch: account["rentEpoch"].as_u64().unwrap(),
+        },
+    )
+}
 
 pub const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
 
@@ -673,6 +696,53 @@ pub fn create_raffle(
         &raffles::instruction::CreateRaffle {
             nonce,
             prize_amount,
+            terms: terms.clone(),
+        }
+        .data(),
+        accounts.to_account_metas(None),
+    )
+}
+
+/// The accounts of a `create_core_raffle` by `creator` with `nonce`, as a
+/// client that follows the IDL places them. The prize is the Core asset
+/// `prize_asset`, and the `CoreCollection` entry for `collection` admits it.
+///
+/// The creator's entry is there, which the authority leaves out, and the
+/// vault is the raffle's own. A test changes what it is about.
+pub fn create_core_raffle_accounts(
+    creator: Pubkey,
+    nonce: u64,
+    prize_asset: Pubkey,
+    collection: Pubkey,
+) -> raffles::accounts::CreateCoreRaffle {
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    raffles::accounts::CreateCoreRaffle {
+        creator,
+        config: pda::config().0,
+        creator_entry: Some(pda::creator_entry(&creator).0),
+        prize_entry: pda::prize_entry(PrizeKind::CoreCollection.into(), &collection).0,
+        raffle,
+        vault: pda::vault(&raffle).0,
+        prize_asset,
+        prize_collection: collection,
+        mpl_core_program: mpl_core::ID,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `nonce` is a seed of `accounts.raffle`, so it is the one the accounts were
+/// derived with.
+pub fn create_core_raffle(
+    accounts: &raffles::accounts::CreateCoreRaffle,
+    nonce: u64,
+    terms: &RaffleTerms,
+) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::CreateCoreRaffle {
+            nonce,
             terms: terms.clone(),
         }
         .data(),

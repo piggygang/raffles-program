@@ -2,27 +2,28 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle` |
-| Date | 2026-11-17, 2026-11-28 for the registries, and 2026-11-30 for `create_raffle` |
+| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle`, PIG-142 for `create_core_raffle` |
+| Date | 2026-11-17, 2026-11-28 for the registries, 2026-11-30 for `create_raffle`, and 2026-12-02 for `create_core_raffle` |
 | Code | `programs/raffles/src/instructions`, `state/config.rs`, `state/membership_rule.rs`, `state/creator_entry.rs`, `state/prize_entry.rs`, `state/raffle.rs` and `error.rs` |
-| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. PIG-142 adds Core prizes. Every other instruction lands with its own issue, and gets its section here. |
-| Built on | Spec 1.6 §7, §8, §10 and §11, registries §3 to §7, holder-proof §5, prize escrow §4, rules §2 to §7, the PIG-114 spike, the [account model](account-model.md) and the [events](events.md) |
+| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. `create_core_raffle`, the same for a Metaplex Core asset, which the Raffle comes to own. Every other instruction lands with its own issue, and gets its section here. |
+| Built on | Spec 1.6 §7, §8, §10 and §11, registries §3 to §7, holder-proof §5, prize escrow §3 to §5, rules §2 to §7, the PIG-114 spike, the [account model](account-model.md) and the [events](events.md) |
 
 ## Summary
 
-- **Nine instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on. `creator_add` and `creator_remove` keep the Creator Registry, and `allowlist_add` and `allowlist_remove` the Prize Allowlist. `create_raffle` creates a raffle and escrows its prize (section 2).
+- **Ten instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on. `creator_add` and `creator_remove` keep the Creator Registry, and `allowlist_add` and `allowlist_remove` the Prize Allowlist. `create_raffle` creates a raffle and escrows its prize, a token, and `create_core_raffle` does the same for a Metaplex Core asset (section 2).
 - **Only the program's upgrade authority can run `init_config`.** It is the one key known to be ours when the program is deployed, so nobody can create the config ahead of us (section 3).
 - **`update_config` changes the settings it names and no other.** A pause is 7 bytes of arguments, and can't undo a change that landed while it waited for its signatures (section 4).
 - **The authority moves in two steps.** The successor has to sign before it is the authority, so an address that can't sign never becomes one (section 7).
-- **A registry is a set of accounts.** An add creates the entry of a wallet or of a prize, and a remove closes it and returns its rent to the authority. The entry existing is the permission, and only `create_raffle` reads it (section 3).
-- **`create_raffle` is where the registries are read.** The creator is the authority or has a `CreatorEntry`, a `PrizeEntry` admits the prize, and the raffle exists only with its prize in the Raffle's own token account (section 3).
+- **A registry is a set of accounts.** An add creates the entry of a wallet or of a prize, and a remove closes it and returns its rent to the authority. The entry existing is the permission, and only a create reads it (section 3).
+- **A create is where the registries are read.** The creator is the authority or has a `CreatorEntry`, a `PrizeEntry` admits the prize, and the raffle exists only with its prize in escrow: a token in the Raffle's own token account, or a Core asset that the Raffle owns (section 3).
+- **Nobody else reaches a Core prize in escrow.** `create_core_raffle` refuses an asset when it or its collection has a permanent transfer, burn or freeze delegate, an external plugin, or a plugin the program doesn't know. The update authority of the asset's collection can still block the prize, and can't take it (section 3).
 - **A raffle is created on its terms.** The creator sets when it ends and its entry cap, within what `Config` allows, and gives its rules document's hash and URI, its title and a description (sections 3 and 4).
 - **A raffle has the end, the cap and the Full Gang bonus that its create states.** The create states them as the rules document gives them, and fails when `Config` doesn't allow them. A change of `Config` after the document was written fails only a create whose terms it no longer allows, and gives no raffle another end, cap or bonus. The program checks the terms against `Config`, and not against the document, which it can't read (section 3).
 - **The creator pays for the draw at create.** The program moves the draw fee into the raffle's vault: 15,515,720 lamports at today's rent, for three randomness requests. No argument sets it, so no raffle exists that paid less (section 3).
 - **Nothing follows a create yet.** No instruction enters a raffle, draws it or returns its prize. Until they land, this build isn't one to deploy (section 3).
 - **A config edit reaches later raffles only,** and so does a registry change. A raffle copies the rules, the bonus and the bounds when it is created, with the cap its creator set, and keeps no reference to an entry. The pause flag and the authority are read live (section 5).
 - **Each instruction emits one event,** as an inner instruction ([events](events.md)).
-- **The authority's eight stay open while the program is paused,** and `create_raffle` is blocked (section 5).
+- **The authority's eight stay open while the program is paused,** and the two creates are blocked (section 5).
 - **The tests hold the tables here to the code.** An instruction, an account, an argument or an error can't differ between the two (section 10).
 - **Where the design documents left a choice, section 8 records it,** and section 9 lists what each later issue has to keep true.
 
@@ -32,25 +33,25 @@
 - **The accounts** come in the order of the instruction's table in section 3. The IDL has the same order, and both released clients build from it ([releases](releases.md)).
 - **An instruction that emits ends with two accounts:** the event authority and the program itself ([events](events.md), section 1). The TypeScript client fills both in, and the Rust client has `pda::event_authority`.
 - **"Signer" means a signature the runtime vouches for.** A wallet signs the transaction. A program's address, such as a Squads vault, signs when its program calls the instruction for it (section 7).
-- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. A registry entry's address derives from the instruction's arguments ([account model](account-model.md), section 2), and `allowlist_add`'s `prize` is the account at its `address` argument. `create_raffle` derives the raffle from its creator and its `nonce`, the vault from the raffle, and the creator's entry, the prize's metadata and the escrow from its other accounts. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
-- **An optional account that isn't passed** is the program's own address in its place: Anchor's convention, which both clients follow. `create_raffle` has two.
+- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. A registry entry's address derives from the instruction's arguments ([account model](account-model.md), section 2), and `allowlist_add`'s `prize` is the account at its `address` argument. `create_raffle` derives the raffle from its creator and its `nonce`, the vault from the raffle, and the creator's entry, the prize's metadata and the escrow from its other accounts. `create_core_raffle` derives the raffle, the vault and the creator's entry the same way, and takes `prize_collection` at the address its `prize_entry` names. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
+- **An optional account that isn't passed** is the program's own address in its place: Anchor's convention, which both clients follow. `create_raffle` has two, and `create_core_raffle` one.
 - **Errors.** The program's own start at 6000 (section 6). Anchor's account checks keep Anchor's numbers:
 
-  - 102 `InstructionDidNotDeserialize`: the data doesn't read as the instruction's arguments. For `create_raffle`, a string that isn't UTF-8, or data that stops short.
+  - 102 `InstructionDidNotDeserialize`: the data doesn't read as the instruction's arguments. For a create, a string that isn't UTF-8, or data that stops short.
   - 3010 `AccountNotSigner`: an account that has to sign didn't.
-  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet, or a remove names an entry that doesn't exist. For `create_raffle`, there is no `PrizeEntry` at `prize_entry`.
-  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's. For a remove, the entry's address holds lamports that someone sent there, and no entry. For `create_raffle`, `prize_entry` isn't the program's, or `prize_mint` and `creator_token` aren't the classic Token program's: a Token-2022 mint, for one.
-  - 3002 `AccountDiscriminatorMismatch`: the account in `Config`'s place, or in an entry's for a remove, is the program's but of another type. So is the one in `prize_entry`'s place for `create_raffle`.
-  - 3011 `AccountNotSystemOwned`: the account in `vault`'s place for `create_raffle` isn't the system program's.
-  - 2000 `ConstraintMut`: an account that the instruction writes without creating it isn't passed as writable. For `create_raffle` that is the creator, the vault and the creator's token account.
-  - 2006 `ConstraintSeeds`: the account in `Config`'s place is a config at another address, or the one in an entry's place isn't at the address the arguments derive. For `init_config`, any other address. For `create_raffle`, an account that isn't at the address its row derives.
-  - 2012 `ConstraintAddress`: `program_data` isn't this program's ProgramData account, the event authority isn't the program's, or `prize` isn't the account at `address`.
+  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet, or a remove names an entry that doesn't exist. For a create, there is no `PrizeEntry` at `prize_entry`.
+  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's. For a remove, the entry's address holds lamports that someone sent there, and no entry. For a create, `prize_entry` isn't the program's. For `create_raffle`, `prize_mint` or `creator_token` isn't the classic Token program's: a Token-2022 mint, for one.
+  - 3002 `AccountDiscriminatorMismatch`: the account in `Config`'s place, or in an entry's for a remove, is the program's but of another type. So is the one in `prize_entry`'s place for a create.
+  - 3011 `AccountNotSystemOwned`: the account in `vault`'s place for a create isn't the system program's.
+  - 2000 `ConstraintMut`: an account that the instruction writes without creating it isn't passed as writable. For a create that is the creator and the vault, with the creator's token account for `create_raffle` and the asset for `create_core_raffle`.
+  - 2006 `ConstraintSeeds`: the account in `Config`'s place is a config at another address, or the one in an entry's place isn't at the address the arguments derive. For `init_config`, any other address. For a create, an account that isn't at the address its row derives.
+  - 2012 `ConstraintAddress`: `program_data` isn't this program's ProgramData account, the event authority isn't the program's, `allowlist_add`'s `prize` isn't the account at `address`, or `create_core_raffle`'s `prize_collection` isn't the account at its entry's `address`.
   - 2014 `ConstraintTokenMint` and 2015 `ConstraintTokenOwner`: a token account that `create_raffle` takes isn't of the prize's mint, or isn't its owner's.
   - 3014 `AccountNotAssociatedTokenAccount`: the token account in `escrow`'s place is the Raffle's, and not its associated one.
   - 2020 `ConstraintAccountIsNone`: `create_raffle` needs an optional account that wasn't passed.
-  - 3008 `InvalidProgramId`: the account in the place of a program that `create_raffle` calls is another program: Token-2022, for one.
+  - 3008 `InvalidProgramId`: the account in the place of a program that a create calls is another program: Token-2022, for one.
 
-  Another program's error keeps that program's number: the system program's and the Token program's, where `create_raffle` calls them (section 3).
+  Another program's error keeps that program's number: the system program's and the Token program's, where `create_raffle` calls them, and mpl-core's, where `create_core_raffle` does (section 3).
 
   Without the program among its accounts an instruction fails in the runtime, with `MissingAccount` and no number: it can't emit.
 
@@ -67,8 +68,9 @@
 | `allowlist_add` | `2a05819f37a567cb` | `Config.authority` | Creates a `PrizeEntry` | `PrizeAllowlisted` |
 | `allowlist_remove` | `1e1453d2bc9bd3a3` | `Config.authority` | Closes a `PrizeEntry` | `PrizeDelisted` |
 | `create_raffle` | `e2ce9f22d5cf627e` | The creator: `Config.authority`, or a wallet of the Creator Registry | Creates a `Raffle`, and its token escrow unless it exists, and funds its draw-fee vault | `RaffleCreated` |
+| `create_core_raffle` | `ddd4957f3b53d6b7` | The creator, as for `create_raffle` | Creates a `Raffle`, makes it the owner of the prize, a Core asset, and funds its draw-fee vault | `RaffleCreated` |
 
-No instruction closes `Config`. Only `create_raffle` touches a raffle, and it reads the registries and `Config` without writing them.
+No instruction closes `Config`. Only the two creates touch a raffle, and they read the registries and `Config` without writing them.
 
 ## 3. Accounts and checks
 
@@ -184,7 +186,7 @@ Adds a wallet to the Creator Registry: it creates the wallet's `CreatorEntry` ([
 
 **It writes** the entry: the wallet, the label as given, the cluster time as `added_at`, and `_reserved` at zero. It emits `CreatorAdded` with the wallet and the label's 32 bytes.
 
-- **The entry existing is the membership.** From here on `create_raffle` admits the wallet (PIG-85). Nothing else reads the entry.
+- **The entry existing is the membership.** From here on a create admits the wallet (PIG-85). Nothing else reads the entry.
 - **A duplicate is loud.** A label changes by removing the wallet and adding it again, which one transaction can do.
 - **Any address but zero.** The program can't tell whose a wallet is: the authority vouches for that. An address off the curve is a partner's own Squads vault. The authority's own gets an entry it doesn't need, since it creates raffles without one (registries RD4).
 - **The label is a project's name, never personal data.** It is all the chain says about who stands behind a wallet (registries RD11).
@@ -211,7 +213,7 @@ Removes a wallet from the Creator Registry: it closes the wallet's `CreatorEntry
 
 **It closes** the entry, and pays every lamport the entry holds to `authority`. It emits `CreatorRemoved`.
 
-- **It gates the next `create_raffle`, and nothing else.** The wallet's raffles run on. A raffle keeps no reference to the entry, and a reclaimed prize, the rent and the rest of the draw fee still go to `Raffle.creator` (spec E-C6).
+- **It gates the wallet's next create, and nothing else.** The wallet's raffles run on. A raffle keeps no reference to the entry, and a reclaimed prize, the rent and the rest of the draw fee still go to `Raffle.creator` (spec E-C6).
 - **The rent goes to the authority that removes,** not to the one that paid. After the bootstrap of section 7 that is the vault, for entries the deployer's key paid for.
 - **A removed wallet can be added again.** The new entry has its own `added_at` and label. The account keeps no history: the events do.
 - **A creator key that leaked is removed, and its raffles aren't cancelled.** A cancel would make their prizes reclaimable to that key (registries §7e).
@@ -247,10 +249,11 @@ Adds an entry to the Prize Allowlist: it creates the `PrizeEntry` for a kind and
 
 **It writes** the entry: the kind, the address, the cluster time as `added_at`, and `_reserved` at zero. It emits `PrizeAllowlisted`.
 
-- **The entry existing is the permission.** From here on `create_raffle` admits what the entry admits (PIG-85, PIG-142). Nothing else reads the entry.
+- **The entry existing is the permission.** From here on a create admits what the entry admits: `create_raffle` under kinds 0 and 1, and `create_core_raffle` under kind 2 (PIG-85, PIG-142). Nothing else reads the entry.
 - **The check catches a slip, not a bad prize.** A pasted wallet, a token account or a Token-2022 mint fails it. Whether a collection or a token is one to give away is the authority's call, by the checklist of registries §7c.
 - **A `Collection`'s address is the collection NFT's mint,** and the program can't tell that it is one: the authority vouches for that. Any NFT can be a collection's: its update authority verifies other NFTs into it, and `create_raffle` then admits them, since it compares the prize's verified collection with the entry's address (registries §5). So an entry of this kind trusts that update authority, and a 1/1 belongs under `Mint`.
-- **Only the classic Token program's mints.** Token-2022's are another program's accounts, and fail (registries RD10).
+- **A `CoreCollection` entry trusts the collection's update authority** too. That key signs assets into the collection, and can block one of them in escrow (`create_core_raffle`, below). The add doesn't read the collection's plugins: `create_core_raffle` does, at every create.
+- **Only the classic Token program's mints,** for kinds 0 and 1. Token-2022's are another program's accounts, and fail (registries RD10).
 - **An address can have an entry of each kind it fits.** A collection NFT's mint fits `Mint` as well. The kind is a seed, so the two are two accounts, and each says what it admits.
 - **A SOL prize is wSOL:** a `Mint` entry for the wSOL mint.
 - **The authority pays 1,066,800 lamports of rent** at today's rate ([account model](account-model.md), section 3). `allowlist_remove` returns them. As for a `CreatorEntry`, lamports at the entry's address are no obstacle, and a stranger's call leaves nothing behind.
@@ -274,7 +277,7 @@ Removes an entry from the Prize Allowlist: it closes the `PrizeEntry` for a kind
 
 **It closes** the entry, and pays every lamport the entry holds to `authority`. It emits `PrizeDelisted`.
 
-- **It gates the next `create_raffle`, and nothing else.** A raffle that holds such a prize runs on. The prize is in escrow, and the raffle keeps no reference to the entry (spec E-C7).
+- **It gates the next create with such a prize, and nothing else.** A raffle that holds one runs on. The prize is in escrow, and the raffle keeps no reference to the entry (spec E-C7).
 - **It takes neither the mint nor the collection.** An entry can go, whatever became of what it admitted.
 - **It closes one entry.** The entry of another kind for the same address stays. So does every other entry that admits the same prize: an NFT with a `Mint` entry of its own stays a prize for as long as its collection has a `Collection` entry.
 - **The rent goes to the authority that removes,** as for a `CreatorEntry`.
@@ -320,7 +323,7 @@ Creates a raffle, escrows its prize and pays for its draw. Arguments: `nonce`, a
     | ---: | --- | --- | --- |
     | 0 | `Collection` | An NFT of the collection at the entry's `address`: `prize_metadata` names that collection with the verified flag set, and the mint has a supply of one and no decimals | `PrizeNotAllowlisted` when the metadata names another collection or none, then `PrizeCollectionUnverified` when the flag isn't set, then `PrizeNotNft` |
     | 1 | `Mint` | The mint at the entry's `address` | `PrizeNotAllowlisted` |
-    | 2 | `CoreCollection` | No token. A Core collection's assets have no mint, and they land with PIG-142. | `PrizeNotAllowlisted` |
+    | 2 | `CoreCollection` | No token. A Core collection's assets have no mint: `create_core_raffle` takes one. | `PrizeNotAllowlisted` |
 
 13. with `InvalidPrizeAmount`, when `prize_amount` is zero.
 14. with the error of the first rule that `terms` break, in the order of their table in section 4: `InvalidDuration`, `InvalidRaffleCap`, `FullGangBonusMismatch`, `InvalidRulesHash`, `InvalidRulesUri`, `InvalidTitle`, `InvalidDescription`.
@@ -338,10 +341,9 @@ Anchor does the first eight before the program runs: it reads the arguments and 
 
 It moves `prize_amount` of the prize from `creator_token` to `escrow` and the draw fee from `creator` to `vault`, and emits `RaffleCreated`, which carries the description as well.
 
-- **Nothing follows a create yet** (PIG-84, PIG-83, PIG-82, PIG-142).
+- **Nothing follows a create yet** (PIG-84, PIG-83, PIG-82).
   - No instruction enters a raffle, draws it or moves its prize. `claim_entries` is PIG-84 and the draw PIG-83. `reclaim_prize`, which returns the prize of a raffle that ended without an entry, is PIG-82.
-  - So this build isn't one to deploy. A prize escrowed with it stays in escrow, and its draw fee in the vault, until a program that has those instructions is deployed in its place.
-  - PIG-142 adds Core prizes.
+  - So this build isn't one to deploy. A prize escrowed with it stays in escrow, and its draw fee in the vault, until a program that has those instructions is deployed in its place. That holds for a token and for a Core asset.
 - **The registries are read here, and nowhere else.** The create reads both entries and writes neither, and the Raffle holds no reference to them. Removing a creator or delisting a prize gates the next create, and changes nothing for a raffle that exists (spec E-C6, E-C7).
 - **The authority needs no entry, and gets no way around the allowlist** (registries RD4, RD5). The authority is whoever `Config.authority` names when the create runs. The event's `created_by_authority` says which way the creator was admitted, and its `allowlist_kind` and `allowlist_address` which entry admitted the prize.
 - **Either optional account can always be passed.**
@@ -400,9 +402,101 @@ It moves `prize_amount` of the prize from `creator_token` to `escrow` and the dr
   - The tests send the proposal and its first approval in a transaction of their own. Next to the largest create they fit only when the member pays the fee itself, and then barely. Squads v4 also takes a message in pieces, through its transaction buffer, which the tests don't use.
   - The create runs inside Squads' one instruction, with Squads' own work on top. In the tests the transaction that executes it used about 105,000 to 145,000 units, and stays under the 200,000 that one instruction has by default.
 
+### create_core_raffle
+
+Creates a raffle whose prize is a Metaplex Core asset: `create_raffle` for a prize that has no mint (spec D22). It makes the Raffle the asset's owner and pays for the draw. Arguments: `nonce`, a `u64`, and `terms`, a `RaffleTerms` (section 4).
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `creator` | yes | yes | `Config.authority`, or a wallet with a `CreatorEntry`. It pays the Raffle's rent and the draw fee, and signs the prize over. |
+| 1 | `config` | no | no | `Config` |
+| 2 | `creator_entry` | no | no | Optional. The creator's `CreatorEntry`, at `[b"creator", creator]`. |
+| 3 | `prize_entry` | no | no | The `PrizeEntry` that admits the prize: its collection's, of the kind `CoreCollection` |
+| 4 | `raffle` | yes | no | The `Raffle`, at `[b"raffle", creator, nonce]`. Created here. |
+| 5 | `vault` | yes | no | The raffle's draw-fee vault, at `[b"vault", raffle]`: a system account without data. Funded here. |
+| 6 | `prize_asset` | yes | no | The prize: a Core asset of the entry's collection. The Raffle owns it from here on. |
+| 7 | `prize_collection` | no | no | The asset's collection: the account at `prize_entry`'s `address` |
+| 8 | `mpl_core_program` | no | no | Metaplex Core, `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d` |
+| 9 | `system_program` | no | no | |
+| 10 | `event_authority` | no | no | The event authority |
+| 11 | `program` | no | no | The raffles program |
+
+**It fails** at the first of these that holds, in this order:
+
+1. with Anchor's `InstructionDidNotDeserialize`, when the data doesn't read as the two arguments.
+2. with Anchor's error for an account that isn't what its row says (section 1): `creator` didn't sign, `Config` or the `PrizeEntry` isn't there, the account in `vault`'s place isn't the system program's, or one of the two programs is another.
+3. with Anchor's `ConstraintSeeds`, unless `raffle` is at the address of `creator` and `nonce`.
+4. with the system program's error 0, "already in use", when the creator has a raffle with this `nonce`, whatever its prize.
+5. with the system program's error 1, "insufficient funds", when the creator can't pay the Raffle's rent.
+6. with Anchor's `ConstraintSeeds`, unless `creator_entry` and `vault` are each at the address their row gives, and `prize_entry` is at the address of its own kind and address.
+7. with Anchor's `ConstraintAddress`, unless `prize_collection` is the account at `prize_entry`'s `address`.
+8. with `Paused`, while the program is paused (section 5).
+9. with `CreatorNotApproved`, unless `creator` is `Config.authority`, or the account at `creator_entry` is its `CreatorEntry`.
+10. with `PrizeNotAllowlisted`, unless `prize_entry` admits `prize_asset`:
+    - the entry is a `CoreCollection`'s
+    - `prize_asset` is an account of mpl-core's that it keys as `AssetV1`, and its update authority is the collection at the entry's `address`
+    - `prize_collection` is an account of mpl-core's that it keys as `CollectionV1`
+11. with `PrizeUnknownPlugin`, when the asset or the collection has a plugin the program doesn't know.
+12. with `PrizePermanentDelegate`, when either has a `PermanentTransferDelegate`, a `PermanentBurnDelegate` or a `PermanentFreezeDelegate`.
+13. with `PrizeExternalPlugin`, when either has an external plugin.
+14. with the error of the first rule that `terms` break, as for `create_raffle`.
+15. with mpl-core's error, when the asset doesn't move: 26, `NoApprovals`, when `creator` isn't the one that may move it, and 9, `InvalidAuthority`, when the asset is frozen or its collection's royalties refuse the transfer.
+16. with the system program's error 1, "insufficient funds", when the creator can't pay the draw fee.
+
+Anchor does the first seven before the program runs, as for `create_raffle`. From 8 on the checks are the program's own, and 15 is mpl-core's.
+
+**It writes** the Raffle as `create_raffle` does, every field of it, with the escrow kind `Core`, the asset's address as `prize_mint` and 1 as `prize_amount`. It has mpl-core make the Raffle the asset's owner, moves the draw fee from `creator` to `vault`, and emits `RaffleCreated`.
+
+- **It is `create_raffle` in everything but the prize.**
+  - Who may create, the nonce, the terms, the copy of `Config`, the draw fee and its vault are that instruction's, and the same code does them: its section has each.
+  - A creator's nonces are one series. A raffle of an asset and a raffle of a token are both at `[b"raffle", creator, nonce]`, so the two can't share a nonce.
+  - The event is `RaffleCreated` for both. Its `escrow_kind` says which create it was, and its `allowlist_kind` is 2 here.
+  - It takes no amount: an asset is one of a kind.
+- **Nothing follows a create yet** (PIG-82). `claim_prize` and `reclaim_prize` are what moves an asset out of escrow, and neither is built. Until they are, this build isn't one to deploy: an asset escrowed with it stays the Raffle's.
+- **The Raffle is the escrow.**
+  - A Core asset has no token account. mpl-core keeps an asset's owner in the asset's own account, and the create has it write the Raffle's address there: mpl-core's `TransferV1`, signed by the creator (prize escrow §4).
+  - Only the program signs for a Raffle. So nobody moves or burns the asset from then on: not the creator, and not the update authority of its collection.
+  - Nothing is created for the prize, and mpl-core takes no fee for the transfer.
+- **The client passes the asset, its collection and the collection's entry.** The entry is at `[b"prize", [2], collection]`. The IDL places neither the asset nor the collection, so a builder takes both from its caller.
+- **What a `CoreCollection` entry admits.**
+  - An asset whose update authority is `Collection(address)`: the collection the entry names. mpl-core writes that only with the signature of the collection's own update authority. So it is mpl-core's word that the asset is of the collection, as the verified flag is Token Metadata's.
+  - An asset that names the collection's address as a plain update authority is what anyone can make, and isn't of it.
+  - A compressed asset isn't admitted: its account holds a hash, and no update authority to read.
+  - `prize_collection` is the account at the entry's `address`, and no other. The create reads the collection's plugins there, so it has to be the entry's own.
+  - An entry of another kind names a mint, and admits no asset.
+- **A plugin that reaches an asset in escrow is refused** (spec E-C10). The asset's plugins and its collection's are both read: a collection's plugin holds for every asset of it.
+  - **A permanent transfer, burn or freeze delegate.** Its authority moves, destroys or locks the asset whoever owns it. A permanent freeze delegate is refused whether or not it has frozen the asset yet.
+  - **An external plugin, of any kind.** It gives an oracle or another program a say in what happens to the asset. A kind that only holds data is refused with the rest: the rule is that the asset and its collection have none.
+  - **A plugin the program doesn't know.** mpl-core is upgradeable, and can come to write a plugin, or an authority, of a kind that this build can't read. Such a plugin could be the next permanent delegate, so it is refused until a release of the program knows it.
+- **Every other plugin passes.**
+  - The update authority's own, such as the `Royalties` that Piggy Gang's collection has, or `Attributes`: they change what the asset says, and not who holds it.
+  - The owner's own, whoever the creator handed them to: a `TransferDelegate`, a `BurnDelegate` or a `FreezeDelegate` that hasn't frozen the asset. mpl-core gives an owner's plugins to the new owner with the asset. After the create they are the Raffle's, which hands out nothing (prize escrow §3).
+  - `PermanentFreezeExecute`, which is permanent and no delegate. It keeps the asset's owner from acting through the asset, and has no say in a transfer or a burn.
+- **A permanent delegate can't appear later.** mpl-core takes one only where it creates an asset or a collection, and moves no asset into a collection that has one. So that part of the check holds for as long as the raffle does (prize escrow §3).
+- **What mpl-core refuses itself.** The create fails with mpl-core's error, and nothing of it stays (spec E-C4).
+  - The creator isn't the asset's owner: error 26. mpl-core moves an asset for its owner, or for a delegate the owner named.
+  - The asset is frozen: error 9. Thawed, it is a prize.
+  - The royalties of its collection refuse the transfer: error 9. A rule set lists the programs that an asset may move between, or may not. mpl-core asks it about the program that owns the sender and about the one that owns the receiver: a creator's wallet is the system program's, and a Raffle is this program's. So an allow list has to name both, and a rule set that lets an asset into escrow lets it out to a wallet again (prize escrow §5).
+- **What the update authority of the collection can still do** (prize escrow §5, spec E-S10).
+  - It can block the prize, as a token's issuer can freeze an escrow. It can add an oracle that refuses a transfer, change the royalties' rule set, and move the asset into another collection of its own or out of any.
+  - It can't take the prize. It moves and burns nothing, before or after any of that, and it gets no permanent delegate onto the asset or its collection.
+  - That is what the mpl-core that mainnet runs today does, which the tests run: it takes an oracle only to refuse, and no lifecycle hook at all. An mpl-core that took a plugin which approves a transfer would let whoever adds one take an escrowed asset (section 9).
+  - So the authority vouches for a Core collection's update authority when it lists the collection, as it does for a token's issuer (registries §7c). For Piggy Gang that is the team's own key.
+- **A collection is read at every create,** and not when it is listed. One that gains an external plugin admits no further prize, and the raffles that hold its assets run on.
+- **An asset sent to a Raffle's address isn't its prize.** A Raffle's address is known before the raffle exists, and anyone can make it an asset's owner. The prize is the asset the create names, which its creator signs over. Nothing moves any other asset out again (section 9).
+- **The creator pays 19,991,200 lamports** at today's rate: 4,475,480 for the Raffle, and the draw fee ([account model](account-model.md), section 3). That is a token prize's cost less the escrow's rent. What it pays must leave the creator empty or with an account's own minimum, as for `create_raffle`.
+- **It fits one transaction.**
+  - `create_core_raffle`'s data is 72 to 330 bytes: `create_raffle`'s without the amount.
+  - The largest create, with the creator's entry, every string at its longest and the creator paying its own fee, is 832 bytes of the 1,232 a transaction has, and 884 with a priority fee.
+  - In the tests it used about 45,000 to 50,000 compute units, mpl-core's transfer included.
+- **A Squads vault raffles an asset it owns.**
+  - A DAO Drop of a pig is one vault transaction: the `allowlist_add` for the pig's collection, unless it is listed, and the `create_core_raffle` (registries RD5). The vault owns the asset itself, and signs it over inside the vault transaction.
+  - With every string at its longest, a partner's largest create makes a `vault_transaction_create` of 1,118 bytes, and a DAO Drop's two instructions one of 1,138: about a hundred bytes less than a token prize takes.
+  - In the tests the transaction that executes one used about 85,000 to 110,000 compute units.
+
 ## 4. Arguments
 
-Borsh, little-endian, like the accounts. An instruction's data is its discriminator, then its arguments in the order its section gives them (section 3). The three below are the arguments that are structs. `create_raffle` takes two numbers in front of its `terms`.
+Borsh, little-endian, like the accounts. An instruction's data is its discriminator, then its arguments in the order its section gives them (section 3). The three below are the arguments that are structs. `create_raffle` takes two numbers in front of its `terms`, and `create_core_raffle` one.
 
 ### ConfigSettings
 
@@ -458,7 +552,7 @@ What `update_config` changes: one option per setting. `None` leaves the setting 
 
 ### RaffleTerms
 
-What a creator decides about its raffle beyond the prize. `create_raffle` takes it after `nonce` and `prize_amount`.
+What a creator decides about its raffle beyond the prize. `create_raffle` takes it after `nonce` and `prize_amount`, and `create_core_raffle` after `nonce`.
 
 | Field | Type | Bytes | Notes |
 | --- | --- | ---: | --- |
@@ -472,11 +566,11 @@ What a creator decides about its raffle beyond the prize. `create_raffle` takes 
 | **total** | | **54 to 314** | |
 
 - **A string** is its length in bytes as a `u32`, then that many bytes of UTF-8.
-- **With the discriminator and the two numbers,** `create_raffle`'s data is 80 to 338 bytes: no create has a URI or a title shorter than one byte.
+- **With the discriminator and the two numbers,** `create_raffle`'s data is 80 to 338 bytes: no create has a URI or a title shorter than one byte. `create_core_raffle` has no amount, and 8 bytes less.
 
 ### What the terms have to be
 
-`create_raffle` checks the terms against `Config`'s settings as they are when it runs, in this order. Terms that break a rule fail the instruction with that rule's error, and nothing is created.
+A create checks the terms against `Config`'s settings as they are when it runs, in this order. Terms that break a rule fail the instruction with that rule's error, and nothing is created.
 
 | Rule | Error | Why |
 | --- | --- | --- |
@@ -494,11 +588,11 @@ What a creator decides about its raffle beyond the prize. `create_raffle` takes 
 
 ## 5. The pause, and what a change reaches
 
-**The pause flag blocks three instructions,** and nothing that pays out a prize or returns rent (spec §10, D13):
+**The pause flag blocks creating, entering and drawing: four instructions,** and nothing that pays out a prize or returns rent (spec §10, D13):
 
 | Instruction | While paused | Lands with |
 | --- | --- | --- |
-| `create_raffle` | Blocked | PIG-85 |
+| `create_raffle`, `create_core_raffle` | Blocked | PIG-85, PIG-142 |
 | `claim_entries` | Blocked | PIG-84 |
 | `request_draw`, a re-request included | Blocked | PIG-83, PIG-152 |
 | `claim_prize`, `reclaim_prize` | Open | PIG-82 |
@@ -514,11 +608,11 @@ What a creator decides about its raffle beyond the prize. `create_raffle` takes 
 
 | What changes | Read by | A change reaches |
 | --- | --- | --- |
-| `Config`'s `membership_rules`, `entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` | `create_raffle`, which checks the terms against them and copies them onto the raffle, the cap as its creator set it | Raffles created from then on (spec D14, E-A2) |
-| `Config.paused` | The three blocked instructions | Every raffle, at once |
-| `Config.authority` | Every instruction of the authority, and `create_raffle`, where it needs no `CreatorEntry` | Everything, at once |
-| A `CreatorEntry` | `create_raffle`, for a creator that isn't the authority | Raffles created from then on (spec E-C6) |
-| A `PrizeEntry` | `create_raffle`, for its prize | Raffles created from then on (spec E-C7) |
+| `Config`'s `membership_rules`, `entry_cap`, `full_gang_bonus`, `min_duration`, `max_duration` | The two creates, which check the terms against them and copy them onto the raffle, the cap as its creator set it | Raffles created from then on (spec D14, E-A2) |
+| `Config.paused` | The four blocked instructions | Every raffle, at once |
+| `Config.authority` | Every instruction of the authority, and the two creates, where it needs no `CreatorEntry` | Everything, at once |
+| A `CreatorEntry` | The two creates, for a creator that isn't the authority | Raffles created from then on (spec E-C6) |
+| A `PrizeEntry` | `create_raffle` for a token, and `create_core_raffle` for a Core asset | Raffles created from then on (spec E-C7) |
 
 A raffle that exists is checked against its own copy and never against `Config`, so no update can change the rules of a raffle that is running. Nor does a raffle keep a reference to the entries that admitted its creator and its prize: removing either changes nothing for it.
 
@@ -535,7 +629,7 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6006 | `Unauthorized` | the signer isn't the authority this instruction takes | `update_config`, `set_authority`, `accept_authority`, and the four registry instructions |
 | 6007 | `InvalidInitializer` | the signer isn't the program's upgrade authority | `init_config` |
 | 6008 | `NoPendingAuthority` | no authority transfer is pending | `accept_authority` |
-| 6009 | `Paused` | the program is paused | `create_raffle`. The other two that a pause blocks aren't built: section 5 |
+| 6009 | `Paused` | the program is paused | `create_raffle`, `create_core_raffle`. The other two that a pause blocks aren't built: section 5 |
 | 6010 | `InvalidEntryCap` | the entry cap isn't between 1 and the highest the program allows | `init_config`, `update_config` |
 | 6011 | `InvalidFullGangBonus` | the entry cap and the Full Gang bonus don't fit one entry range | `init_config`, `update_config` |
 | 6012 | `InvalidDurationBounds` | the shortest duration is zero, or longer than the longest | `init_config`, `update_config` |
@@ -546,18 +640,21 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6017 | `InvalidCreator` | a creator's wallet is the zero address | `creator_add` |
 | 6018 | `InvalidLabel` | a creator's label is empty, or isn't UTF-8 padded with zero bytes | `creator_add` |
 | 6019 | `InvalidPrizeAddress` | the account at a prize entry's address doesn't fit the entry's kind | `allowlist_add` |
-| 6020 | `CreatorNotApproved` | the creator is neither the authority nor in the Creator Registry | `create_raffle` |
-| 6021 | `PrizeNotAllowlisted` | the prize entry doesn't admit the prize | `create_raffle` |
+| 6020 | `CreatorNotApproved` | the creator is neither the authority nor in the Creator Registry | `create_raffle`, `create_core_raffle` |
+| 6021 | `PrizeNotAllowlisted` | the prize entry doesn't admit the prize | `create_raffle`, `create_core_raffle` |
 | 6022 | `PrizeCollectionUnverified` | the prize names the entry's collection, but isn't verified as part of it | `create_raffle` |
 | 6023 | `PrizeNotNft` | a collection entry admits an NFT only: one token, no decimals | `create_raffle` |
 | 6024 | `InvalidPrizeAmount` | the prize amount is zero | `create_raffle` |
-| 6025 | `InvalidDuration` | the raffle's end isn't between the shortest and the longest duration from now | `create_raffle` |
-| 6026 | `InvalidRaffleCap` | the raffle's entry cap isn't between 1 and the config's | `create_raffle` |
-| 6027 | `FullGangBonusMismatch` | the Full Gang bonus isn't the config's | `create_raffle` |
-| 6028 | `InvalidRulesHash` | the rules hash is all zero | `create_raffle` |
-| 6029 | `InvalidRulesUri` | the rules URI is empty, or longer than the program allows | `create_raffle` |
-| 6030 | `InvalidTitle` | the title is empty, or longer than the program allows | `create_raffle` |
-| 6031 | `InvalidDescription` | the description is longer than the program allows | `create_raffle` |
+| 6025 | `InvalidDuration` | the raffle's end isn't between the shortest and the longest duration from now | `create_raffle`, `create_core_raffle` |
+| 6026 | `InvalidRaffleCap` | the raffle's entry cap isn't between 1 and the config's | `create_raffle`, `create_core_raffle` |
+| 6027 | `FullGangBonusMismatch` | the Full Gang bonus isn't the config's | `create_raffle`, `create_core_raffle` |
+| 6028 | `InvalidRulesHash` | the rules hash is all zero | `create_raffle`, `create_core_raffle` |
+| 6029 | `InvalidRulesUri` | the rules URI is empty, or longer than the program allows | `create_raffle`, `create_core_raffle` |
+| 6030 | `InvalidTitle` | the title is empty, or longer than the program allows | `create_raffle`, `create_core_raffle` |
+| 6031 | `InvalidDescription` | the description is longer than the program allows | `create_raffle`, `create_core_raffle` |
+| 6032 | `PrizeUnknownPlugin` | the Core prize or its collection has a plugin the program doesn't know | `create_core_raffle` |
+| 6033 | `PrizePermanentDelegate` | the Core prize or its collection has a permanent transfer, burn or freeze delegate | `create_core_raffle` |
+| 6034 | `PrizeExternalPlugin` | the Core prize or its collection has an external plugin | `create_core_raffle` |
 
 An error's number is 6000 plus its place in `RaffleError`, and clients match on the number. A new error goes at the end.
 
@@ -584,7 +681,7 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 - **The vault inherits the registries.** The entries stay as the deployer's key made them, so the members review them before they accept (registries §7a). From then on the vault removes them, and their rent is its own.
 - **One vault transaction can hold several instructions.** Onboarding a partner is a `creator_add` and the `allowlist_add`s its prizes need (registries §7b), and rotating a creator's key is an add and a remove (registries §7f). Each instruction emits its event, in the order they ran.
 - **A vault needs a balance for what it creates:** `Config` in `init_config`, and an entry in each `creator_add` and `allowlist_add`. A remove returns its entry's rent, and the other instructions of the authority create no account. A rotation adds before it removes, so the vault pays the new entry's rent before it has the old one's back. Registries §6 starts the vault with about 0.2 SOL.
-- **A vault that creates raffles pays for those too:** the Raffle's rent, its escrow's and the draw fee in each `create_raffle`. `close_raffle` returns the rent, and what the draw left of the fee. It holds the prize in a token account of its own, and signs it over inside the vault transaction.
+- **A vault that creates raffles pays for those too:** the Raffle's rent, its escrow's and the draw fee in each `create_raffle`. `close_raffle` returns the rent, and what the draw left of the fee. It holds the prize in a token account of its own, and signs it over inside the vault transaction. A Core asset it owns itself: `create_core_raffle` costs it the Raffle's rent and the draw fee.
 
 ## 8. Where this differs from the design documents
 
@@ -610,7 +707,15 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 | `create_raffle`'s `prize_metadata` | "Owner + derivation checked in the handler" (registries §5) | The derivation is in the accounts struct, and so in the IDL. The handler checks the owner. | The clients derive the address from the IDL. An account at another address fails with Anchor's `ConstraintSeeds`, also where the create doesn't read it. |
 | A `Collection` entry without `prize_metadata` | "Required iff `prize_entry.kind == Collection`" (registries §5) | Anchor's `ConstraintAccountIsNone` | An account that is missing is a malformed instruction, like one at the wrong address |
 | A token without Token Metadata, under a `Collection` entry | Unspecified | `PrizeNotAllowlisted` | A token without metadata names no collection |
-| A `CoreCollection` entry in `create_raffle` | The client passes the asset and its collection "in place of `prize_mint` and `prize_metadata`" (registries §5) | `PrizeNotAllowlisted`: the instruction takes a mint, and no mint is of a Core collection | PIG-142 lands the Core path, with accounts of its own |
+| A Core prize's instruction | A `create_raffle` that "branches on the admitting entry's kind" (prize escrow §7), with the asset and its collection "in place of `prize_mint` and `prize_metadata`" (registries §5) | An instruction of its own, `create_core_raffle`. `create_raffle` refuses a `CoreCollection` entry with `PrizeNotAllowlisted`. | `create_raffle` takes a mint, two token accounts and two programs for them, and Anchor checks each. A Core asset has none of the five: a branch would make them optional, and leave their checks to the handler. The two instructions share the code of everything but the prize. |
+| A Core prize's amount | Unspecified | No argument: `prize_amount` is 1 | An asset is one of a kind |
+| An account that is no asset of the collection | Checks 1 and 2 of E-C10 (prize escrow §4) | `PrizeNotAllowlisted` | It is what the entry doesn't admit, as a token of another collection is |
+| E-C10's errors | One edge case (spec E-C10) | `PrizePermanentDelegate` and `PrizeExternalPlugin` | Two causes, two errors: the create page can say which |
+| A plugin the program doesn't know | Unspecified. Prize escrow §3 has the plugins that take part in a transfer as mpl-core was on 2026-11-04. | Refused, with `PrizeUnknownPlugin` | mpl-core is upgradeable. A plugin this build can't read could do what a permanent delegate does. |
+| A permanent plugin that is no delegate | The three permanent delegates are refused (prize escrow §4). `PermanentFreezeExecute` isn't named. | It passes | It has no say in a transfer or a burn (section 3). The tests escrow an asset that has one, frozen. |
+| The collection of a Core prize | "Each instruction takes it as an account, and mpl-core validates it" (prize escrow §4) | `prize_collection`, at the entry's `address`. Another account in its place fails with Anchor's `ConstraintAddress`. | The create reads the collection's plugins before mpl-core sees the account, so it has to be the entry's own |
+| A transfer that mpl-core refuses | "`create_raffle` fails atomically (E-C4)" (prize escrow §5) | mpl-core's error: 26 or 9 | As the Token program's error for a token that doesn't move |
+| What reaches an escrowed asset | "The prize is stuck, but can't be taken" (prize escrow §5) | The same, for the mpl-core that mainnet runs today | Section 3. The tests run prize escrow §3 and §5 against that mpl-core, and fail on a later one that takes a plugin which approves a transfer. |
 | A prize of zero | "Zero amounts reject" (spec E-C4) | `InvalidPrizeAmount` | It needed a name |
 | The order of `create_raffle`'s checks | The gates, then the escrow (registries §5) | Anchor creates the Raffle and the escrow, then the program checks the pause, the creator, the prize and the amount, then the prize moves | Section 3: a nonce in use fails with the system program's error before the program checks anything of its own. Whatever fails, the instruction leaves nothing behind. |
 | The escrow's creation | An escrow ATA (spec D11) | Created unless it exists | [Account model](account-model.md), section 9: the raffle's address is public before the raffle exists, so anyone can create the escrow first |
@@ -634,16 +739,17 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - Its accounts struct has `#[event_cpi]`, and it emits once, after its last change ([events](events.md), section 7).
   - A new error goes at the end of `RaffleError`, with a row in section 6.
 - **The authority's instructions (PIG-152).** `Config` with `has_one = authority @ RaffleError::Unauthorized`, and no pause guard.
-- **`create_raffle`, what landed (PIG-85, PIG-141) and has to stay.**
-  - It calls `Config::require_not_paused`, before every other check of its own.
+- **The two creates, what landed (PIG-85, PIG-141, PIG-142) and has to stay.**
+  - Each calls `Config::require_not_paused`, before every other check of its own.
   - The creator is the authority exactly when it is `Config.authority` at that moment. Any other creator needs its `CreatorEntry`, the account at `[b"creator", creator]` (registries §5).
-  - It takes the `PrizeEntry` that admits the prize, and checks the prize against it by its kind (registries §5, prize escrow §4). `allowlist_add` checked only what section 3 lists: not that a `Collection`'s mint is a certified collection, and nothing about a `Mint`'s supply or its freeze authority.
-  - It reads both entries and writes neither, and the raffle stores no reference to them (spec E-C6, E-C7). The authority gets no way around the allowlist (registries RD5).
+  - Each takes the `PrizeEntry` that admits the prize, and checks the prize against it by its kind (registries §5, prize escrow §4). `allowlist_add` checked only what section 3 lists: not that a `Collection`'s mint is a certified collection, nothing about a `Mint`'s supply or its freeze authority, and nothing about a Core collection's plugins.
+  - Each reads both entries and writes neither, and the raffle stores no reference to them (spec E-C6, E-C7). The authority gets no way around the allowlist (registries RD5).
   - A `PrizeEntry`'s seeds are its own `kind` and `address` there (registries §5). [Releases](releases.md), section 7, has what that means for the IDL and the clients.
   - The Raffle is written whole, by `Raffle::new`: a field the create doesn't set is zero because the code says so.
-  - It checks the terms after the pause, the creator, the prize and the amount, against `Config::settings` as it is when the create runs. The raffle keeps that copy and the cap of its terms, and no later instruction reads `Config`'s rules, cap, bonus or bounds for a raffle (spec D14).
+  - Each checks the terms after the pause, the creator and the prize, and `create_raffle` after the amount too, against `Config::settings` as it is when the create runs. The raffle keeps that copy and the cap of its terms, and no later instruction reads `Config`'s rules, cap, bonus or bounds for a raffle (spec D14).
   - The fee is `Raffle::draw_fee`, from the Rent sysvar. No argument sets it, and the whole of it moves, whatever the vault held before.
   - The description is in the event and in the instruction's data, and in no account.
+  - What isn't about the prize is one piece of code for both: `is_creator_entry`, `RaffleTerms::validate`, `Raffle::new`, `fund_vault` and `raffle_created`. A change to one of them changes both creates.
 - **The draw (PIG-83, PIG-152).**
   - `request_draw` pays the provider from the vault, which the program signs for with `[b"vault", raffle]` and `Raffle.vault_bump`.
   - The fee covers `DRAW_FEE_REQUESTS` requests that are pending at once: for each, `VRF_REQUEST_FEE_LAMPORTS` and the rent of `VRF_REQUEST_SPACE` bytes. A unit test holds the space to ORAO's crate. The fee is ORAO's on mainnet as PIG-114 read it, and devnet's is lower.
@@ -651,7 +757,20 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - The fee is counted once, at the create's rent and at that constant. A request is paid at the rent and at the provider's fee of its own moment. So the vault pays for fewer than three pending requests once either has risen, and never for a fourth (section 3). The program can't rule out a rise between a create and its draw.
   - So `request_draw` never assumes that the vault can pay. A request it can't pay for fails whole and leaves the raffle as it was, and a later one can succeed. Before the draw ships, PIG-83 and PIG-152 settle who funds a shortfall: anyone can send the vault lamports, and the crank retries (PIG-160).
   - Whatever the vault holds at the end, `close_raffle` (PIG-153) returns to the creator: what is left of the fee, the rent that fulfilled requests returned, and what anyone sent.
-- **Core prizes (PIG-142).** `create_raffle` takes a mint, a token account and the Token program, none of which a Core asset has. The Core path needs accounts of its own: an instruction next to this one, or these as optional accounts. Either way a `CoreCollection` entry admits no token, and the Raffle it writes has the escrow kind `Core`. It takes the same `terms`, and pays the same draw fee into the same vault.
+- **A Core prize's check, what landed (PIG-142) and has to stay.**
+  - `PrizeEntry::admits_asset` is the whole of it. It reads the asset and the collection with mpl-core's own types, before mpl-core is called, and refuses what it can't read.
+  - A release that moves to a later `mpl-core` crate goes through the plugins the crate gained. One that reaches an asset whoever owns it joins the three that `admits_asset` refuses. The unit tests put every plugin type on one side or the other, and fail on a new one.
+  - `scripts/dump-fixtures.sh` brings mainnet's mpl-core, which is upgradeable, and Piggy Gang's collection with one of its pigs. The `create_core` tests run prize escrow §3 and §5 against that mpl-core: an owner's plugins pass to the new owner, a permanent delegate is taken only where an asset or a collection is created, and no external plugin approves a transfer. A test that fails after a new dump says which of them no longer holds. Section 3's "can block, can't take" has to be read again before that mpl-core is trusted with a prize.
+- **`claim_prize` and `reclaim_prize` for a Core prize (PIG-82).**
+  - `Raffle.escrow_kind` says which way a raffle's prize moves. A Core prize needs accounts of its own there too, as its create did.
+  - The asset moves by mpl-core's `TransferV1`, which the program signs as the Raffle, with `[b"raffle", creator, nonce]` and the Raffle's `bump`: to the winner, or to `Raffle.creator`, and to nobody else.
+  - The asset is `Raffle.prize_mint`. A Raffle can own other assets, which anyone sent to its address, and none of them is the prize.
+  - The collection is the one the asset names when the instruction runs, or none: the update authority can have moved the asset since the create (section 3). The Raffle doesn't store it, and mpl-core checks it (prize escrow §4).
+  - `TransferV1` takes a payer that signs. A Raffle holds data and can't be one, so the caller pays.
+  - The transfer out can fail where the transfer in didn't: an oracle was added, or the rule set changed (spec E-S10). The instruction then fails whole, and can run again once the block lifts.
+  - Both set `prize_out`, and the `amount` in their events is 1.
+  - With them the issue's acceptance can run: a pig from create to claim and from create to reclaim, on the clone of a mainnet pig and its collection that the create's tests escrow (prize escrow §7).
+- **`close_raffle` for a Core prize (PIG-153).** There is no escrow account to close. It requires `prize_out`: a Raffle closed while it owns its prize would lose it for good (prize escrow §6). An asset that isn't the prize has no way out of a Raffle's address either. PIG-82 and PIG-153 decide whether anything returns one.
 - **Programmable NFTs.** If they become prizes, the create moves them with Token Metadata's `TransferV1`, and `claim_prize` and `reclaim_prize` do the same (registries §11, Q1).
 - **`claim_entries` and `request_draw` (PIG-84, PIG-83, PIG-152).** Both call `Config::require_not_paused`, and read nothing else of `Config`. A claim is checked against the raffle's own `membership_rules`, `entry_cap` and `full_gang_bonus`, and against its `end_ts`: `Raffle::is_live`.
 - **Everything else.** It doesn't read `Config.paused`. Once `Config` exists, only `update_config` writes a setting, and only `accept_authority` writes `Config.authority`.
@@ -660,10 +779,13 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - The rehearsal runs section 7 on devnet with the DAO's own multisig. The tests here run the same steps in LiteSVM, against the Squads program that mainnet runs (section 10).
   - `init_config` on mainnet takes holder-proof §5's values. Whoever holds the upgrade authority at that point signs it.
   - The registries are seeded by whoever is the authority then: the deployer's key before the handover, or the vault after it (section 7). SOL Gang and Girl Gang can be listed as collections only once they are certified ones (section 8).
+  - A DAO Drop of a pig needs the vault to own the pig: the DAO admin names the wallet that funds Core prizes (prize escrow §3). The devnet fixtures have a Core collection to rehearse one with, Test Core Prizes (`scripts/fixtures`).
 - **The create page and `raffles-gm` (PIG-73, PIG-124, PIG-165, PIG-161).**
   - They pass the prize's `Mint` entry if the mint has one, and else the `Collection` entry of the collection that its metadata names, with the verified flag set.
   - The checks of section 3 are worth making before a create is signed: the wallet is the authority or has an entry, the entry exists, and the wallet holds the prize in the token account it names.
   - A programmable NFT isn't offered as a prize.
+  - A Core asset is `create_core_raffle`'s: they pass the asset, its collection and the collection's `CoreCollection` entry.
+  - Before that create is signed, the checks worth making are the wallet owning the asset, the asset not being frozen, and neither it nor its collection having a permanent delegate, an external plugin or a plugin the client doesn't know.
   - A DAO Drop's proposal holds the `allowlist_add` for its prize, if the prize isn't listed, and the `create_raffle`.
   - They read `Config` before they write the rules document, and pass in `terms` what the document states: its `ends_at` as `end_ts`, its cap, its bonus and its title, with the document's hash and URI.
   - `InvalidDuration`, `InvalidRaffleCap` or `FullGangBonusMismatch` says that `Config` changed, or that the create came too late: read `Config` again, and publish the rules again.
@@ -678,8 +800,10 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - The rules of sections 3 and 4 are worth checking before a proposal is raised: a vault transaction that fails stays approved and unexecuted. For an add that means the entry doesn't exist yet, the label is one `creator_add` takes, and the account at the address fits its kind.
   - A label is padded with zero bytes to 32, and shown without them. The TypeScript client cuts a longer one to 32 bytes without an error, so the page checks the length itself.
   - A wallet that isn't the authority gets `Unauthorized` from an add only if it could pay the entry's rent. Otherwise the system program's error 1 comes first.
-- **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5). `RaffleCreated` has a raffle's title and description, which the index shows without the rules document.
-- **The clients.** The TypeScript generator keeps an instruction's arguments as the IDL has them: `settings` and `update`, not their fields ([releases](releases.md)). The TypeScript builders derive an entry's address from the instruction's arguments, and the Rust client has it in `pda`. For `create_raffle` a TypeScript caller passes the creator, the prize's mint, its entry and the token account it comes from, and the builder places the rest, the vault included. `terms` stays one argument, a `RaffleTerms`.
+  - Before a Core collection is listed, registries §7c's vetting: who its update authority is, and that the collection has neither a permanent delegate nor an external plugin. `allowlist_add` checks neither, and `create_core_raffle` then refuses every asset of the collection.
+- **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5). `RaffleCreated` has a raffle's title and description, which the index shows without the rules document. It is one event for both creates: `escrow_kind` says which, and `prize_mint` is the asset's address for a Core prize.
+- **The clients.** The TypeScript generator keeps an instruction's arguments as the IDL has them: `settings` and `update`, not their fields ([releases](releases.md)). The TypeScript builders derive an entry's address from the instruction's arguments, and the Rust client has it in `pda`. For `create_raffle` a TypeScript caller passes the creator, the prize's mint, its entry and the token account it comes from, and the builder places the rest, the vault included. For `create_core_raffle` it passes the creator, the asset, its collection and the collection's entry. `terms` stays one argument, a `RaffleTerms`.
+- **The runbooks (PIG-136).** An upgrade of mpl-core on mainnet is a reason to dump the fixtures again and run the tests, before the next Core collection is listed or the next pig raffled (above).
 
 ## 10. Tests
 
@@ -688,13 +812,13 @@ cargo test -p raffles                       # after anchor build
 ```
 
 - **The settings and the terms.** Unit tests in `src/state` take each rule of section 4 to both sides of its limit. They check that an update is judged by what it leaves, and that terms are checked in the order of their fields.
-- **The entries.** Unit tests in `src/state` take a wallet, a label and the account of each prize kind to both sides of each check of section 3. They take a prize to both sides of what each kind of entry admits.
+- **The entries.** Unit tests in `src/state` take a wallet, a label and the account of each prize kind to both sides of each check of section 3. They take a prize to both sides of what each kind of entry admits. For a Core prize that is an asset and a collection as mpl-core writes them, with each plugin type there is, and with plugins that don't read.
 - **A raffle and its fee.** Unit tests in `src/state` hold a new raffle to its fields, one by one, and to the settings it is created under. They recompute the draw fee at today's rent, which sections 3 and 8 give, and hold the request's size to ORAO's own crate.
 - **The tables.** Unit tests hold the three argument tables of section 4 to the bytes, section 2 to the discriminators, and section 6 to the error numbers and messages. The integration tests hold section 2, each accounts table of section 3 and section 6 to the IDL of record. So the document lists every instruction, every account and every error a client has, the accounts in the order and with the flags a client sends, and no other.
 - **The instructions.** The `config`, `authority`, `registry` and `create` modules of the integration tests run each one in LiteSVM: who can call it, what `Config`, the entry or the raffle holds afterwards, each way it fails, and its event read from the inner instructions, field by field.
 - **The registries.** The `registry` module also covers:
   - an entry byte for byte, its rent, and where the rent goes when the authority has moved in between
-  - an entry that exists from its add to its remove and at no other time, found at its seeds and by a scan of the program's accounts. That is what `create_raffle` reads, and its own tests land with it (PIG-85).
+  - an entry that exists from its add to its remove and at no other time, found at its seeds and by a scan of the program's accounts. That is what a create reads, and the creates have their own tests.
   - a prize of each kind, made by the Token Metadata and mpl-core programs among the fixtures the way the fixture set makes them (`scripts/fixtures`), and every account a kind doesn't fit
   - several changes in one transaction, with an event for each, in order
 - **`create_raffle`.** The `create` module also covers:
@@ -710,12 +834,23 @@ cargo test -p raffles                       # after anchor build
   - the Rent sysvar at today's rate, where a create fronts the lamports that section 3 gives
   - a creator removed and a prize delisted after a create, and in one transaction with it: the raffle and its escrow stay byte for byte
   - the largest create's size on the wire, alone and with a priority fee, which section 3 gives, and its compute
+- **`create_core_raffle`.** The `create_core` module runs it against the mpl-core that mainnet runs, which is among the fixtures. It covers:
+  - a raffle byte for byte, the asset with the Raffle as its owner and nothing else about it changed, the vault, and who paid what
+  - a pig and its collection as mainnet has them, cloned from the fixtures: the collection's one plugin is its royalties, the pig has none, and the pig is escrowed at mainnet's rent
+  - that a raffle of an asset is a raffle of a token in everything but the prize, its event included, and that the two share a creator's nonces
+  - another account in the place of each of the create's accounts, with the error and the account that Anchor names for it
+  - what a `CoreCollection` entry admits: an asset of another collection, of none, a look-alike under the collection's address, and each thing in the asset's place or the collection's that isn't one of mpl-core's
+  - each permanent delegate, and an external plugin of each kind that mpl-core takes there, on the asset and on the collection; a plugin type that mpl-core doesn't have; the plugins that pass; and an asset with what removed plugins and a transfer leave in its account
+  - what mpl-core refuses itself: an asset that isn't the creator's, a frozen one, and royalties whose rule set names the wrong programs
+  - prize escrow §5 on an asset that a Raffle owns: who can't move or burn it, the delegates that the transfer took back, the permanent delegates that can't be added, and what the update authority can still do
+  - the order of section 3, the pause, the terms, and a creator that can't pay
+  - the largest create's size on the wire, which section 3 gives, and its compute
 - **A transaction's size.** LiteSVM takes a transaction of any size. The harness refuses one over 1,232 bytes, the most a cluster takes, so no test passes on a transaction that couldn't be sent.
 - **The upgrade authority.** The harness makes its deployer the program's upgrade authority, as a deploy does. The tests cover a stranger, a program without an upgrade authority, a deployer that gave the upgrade authority away, the ProgramData account of another program, and a missing signature when `Config`'s address already holds its rent.
-- **A Squads vault.** The `vault` module runs the authority's eight instructions and `create_raffle` as vault transactions of the Squads v4 program, whose mainnet bytecode is among the fixtures: a multisig of two out of three without a time lock, a transaction for its vault, two approvals and the execution.
+- **A Squads vault.** The `vault` module runs the authority's eight instructions and the two creates as vault transactions of the Squads v4 program, whose mainnet bytecode is among the fixtures: a multisig of two out of three without a time lock, a transaction for its vault, two approvals and the execution.
   - It covers the bootstrap of section 7 in both orders, a move from one vault to another, and the largest update in one vault transaction.
   - It covers the registries a vault inherits from the deployer's key, a partner onboarded in one vault transaction of three instructions, and a creator's key rotated in one.
-  - It covers a DAO Drop, whose vault transaction lists the prize and creates the raffle, and a partner's own vault that creates with its entry: each with every string at its longest, in a `vault_transaction_create` of the size that section 3 gives.
+  - It covers a DAO Drop, whose vault transaction lists the prize and creates the raffle, and a partner's own vault that creates with its entry: each for a token and for a Core asset, with every string at its longest, in a `vault_transaction_create` of the size that section 3 gives. The DAO Drop of a Core asset raffles the clone of a mainnet pig.
   - Each event is found at stack height 3.
   - One approval is below the threshold, and Squads doesn't execute.
   - The multisig account, proposed in place of its vault, never becomes the authority: Squads refuses a transaction that needs its signature, and the program refuses it without one.

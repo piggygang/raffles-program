@@ -125,7 +125,7 @@ pub struct Raffle {
     pub prize_mint: Pubkey,
     /// Base units escrowed at create: 1 for an NFT or a Core asset.
     pub prize_amount: u64,
-    /// Cluster time of `create_raffle`.
+    /// Cluster time of the create.
     pub start_ts: i64,
     /// Cluster time at which entries close and the draw opens. It never
     /// moves, not even under a pause.
@@ -190,7 +190,7 @@ pub struct Raffle {
 }
 
 /// What a creator decides about its raffle beyond the prize, as
-/// `create_raffle` takes it.
+/// `create_raffle` and `create_core_raffle` take it.
 ///
 /// A creator states here what its rules document states: the end time, the
 /// cap, the bonus and the title, with the document's own hash and URI (rules
@@ -319,9 +319,8 @@ impl Raffle {
         get_associated_token_address(raffle, prize_mint)
     }
 
-    /// The draw fee: what `create_raffle` moves from the creator into the
-    /// raffle's vault, and what the vault then pays the VRF provider from
-    /// (spec R14).
+    /// The draw fee: what a create moves from the creator into the raffle's
+    /// vault, and what the vault then pays the VRF provider from (spec R14).
     ///
     /// It covers `DRAW_FEE_REQUESTS` requests that are all pending at once. A
     /// re-request is made because the request before it wasn't fulfilled, so
@@ -347,7 +346,7 @@ impl Raffle {
             .saturating_add(rent.minimum_balance(0))
     }
 
-    /// The raffle `create_raffle` writes: Active, without an entry, with
+    /// The raffle a create writes: Active, without an entry, with
     /// `prize_amount` of `prize_mint` in the escrow that `escrow_kind` names
     /// and the draw fee in its vault. The caller has checked the creator, the
     /// prize and `terms`, and escrows the prize and funds the vault in the

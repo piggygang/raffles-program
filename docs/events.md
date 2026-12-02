@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated` ([instructions](instructions.md)). Every other one lands with its instruction's issue. |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). Every other one lands with its instruction's issue. |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -51,7 +51,7 @@ The program emits events with Anchor's `emit_cpi!`: it invokes itself, and the e
 | `CreatorRemoved` | `5b3daf217ee1cc4c` | `creator_remove` | |
 | `PrizeAllowlisted` | `db2ce32f2bec8e45` | `allowlist_add` | |
 | `PrizeDelisted` | `e4fe5bbc5aa743c8` | `allowlist_remove` | |
-| `RaffleCreated` | `b2acc960e9ab0663` | `create_raffle` | Active |
+| `RaffleCreated` | `b2acc960e9ab0663` | `create_raffle`, and `create_core_raffle` for a Core prize | Active |
 | `EntriesClaimed` | `d853894fdc70778e` | `claim_entries` | Active |
 | `DrawRequested` | `3bacdb2a1c5e5d4b` | `request_draw`, the first request and every later one | Drawing |
 | `WinnerDrawn` | `d5670576914b9278` | `fulfill_draw` and finalize | Drawn |
@@ -174,7 +174,7 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 
 ### RaffleCreated
 
-`create_raffle` created the raffle and escrowed its prize. The event is everything about the raffle that never changes.
+`create_raffle` or `create_core_raffle` created the raffle and escrowed its prize: `escrow_kind` says which. The event is everything about the raffle that never changes.
 
 | Offset | Field | Type | Bytes | Notes |
 | ---: | --- | --- | ---: | --- |
@@ -183,11 +183,11 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 | 40 | `creator` | `Pubkey` | 32 | |
 | 72 | `nonce` | `u64` | 8 | With `creator`, the seeds of `raffle` |
 | 80 | `created_by_authority` | `bool` | 1 | The creator signed as `Config.authority`, which needs no `CreatorEntry`. Otherwise its entry admitted it (registries §5). |
-| 81 | `escrow_kind` | `u8` | 1 | An `EscrowKind` |
+| 81 | `escrow_kind` | `u8` | 1 | An `EscrowKind`: `Token` from `create_raffle`, `Core` from `create_core_raffle` |
 | 82 | `prize_mint` | `Pubkey` | 32 | A classic SPL Token mint, or the Core asset itself |
 | 114 | `prize_amount` | `u64` | 8 | Base units escrowed: 1 for an NFT or a Core asset |
 | 122 | `allowlist_kind` | `u8` | 1 | The `PrizeKind` of the `PrizeEntry` that admitted the prize |
-| 123 | `allowlist_address` | `Pubkey` | 32 | That entry's `address`: the collection, or the mint itself |
+| 123 | `allowlist_address` | `Pubkey` | 32 | That entry's `address`: the collection, or the mint itself. A Core prize's is its collection. |
 | 155 | `start_ts` | `i64` | 8 | Cluster time of the create |
 | 163 | `end_ts` | `i64` | 8 | Cluster time at which entries close and the draw opens |
 | 171 | `draw_fee_lamports` | `u64` | 8 | What the creator put into the draw-fee vault. The vault can hold more: anyone can send it lamports. |
@@ -331,7 +331,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 ## 5. What a reader rebuilds from them
 
 - **A raffle, for good.** `RaffleCreated` has what the Raffle account holds from create and never changes, plus the description, which the account doesn't hold. The rules page reads `rules_uri`, `rules_hash`, `title` and `prize_amount` from it once the account is closed (rules §3).
-- **The same values in instruction data.** `create_raffle`'s arguments carry the title, the description, `rules_uri` and `rules_hash` too, so they can be read from either place. A reader that takes the events needs to decode no instruction.
+- **The same values in instruction data.** A create's arguments carry the title, the description, `rules_uri` and `rules_hash` too, so they can be read from either place. A reader that takes the events needs to decode no instruction.
 - **Entries.** Each `EntriesClaimed` gives the receipts (`raffle`, each of `nfts`, `wallet`), the range the position gained, and the position's and the raffle's totals after it. The wallet's ranges are every claim's `range` with a `count` above zero.
 - **The draw.** `DrawRequested` has every attempt, and `WinnerDrawn` the result. Anyone can check it: `winner_index` is the first 8 bytes of `vrf_randomness` as a little-endian `u64`, modulo `total_entries`, and one of the winner's ranges holds it.
 - **Who took the prize.** `PrizeClaimed` is the winner's claim. `PrizeReclaimed` is one of three returns to the creator:
@@ -378,7 +378,8 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - `CreatorAdded.label` is the entry's 32 bytes, padding included.
   - An add's event has what the new entry holds. A remove's names the entry it closed: its fields are the instruction's arguments, which the seeds tie to the entry.
   - A transaction that changes the registries several times, as a Squads proposal for a new partner does, emits an event for each change, in the order they ran ([instructions](instructions.md), section 7).
-- **`create_raffle` (PIG-85, PIG-141, PIG-142).** Landed for a token prize.
+- **`create_raffle` and `create_core_raffle` (PIG-85, PIG-141, PIG-142).** Landed. Both emit `RaffleCreated`, which one function builds for the two.
+  - `escrow_kind` is `Token` from the first and `Core` from the second. A Core prize's `prize_mint` is the asset's address, its `prize_amount` is 1, and its `allowlist_kind` is `CoreCollection`.
   - `created_by_authority` is true exactly when the creator is `Config.authority`, whether or not it also has a `CreatorEntry`, and whether or not it passed one.
   - `allowlist_kind` and `allowlist_address` are the `PrizeEntry` the instruction was given.
   - Every field named like one of the Raffle's is read from the Raffle once it is written: its terms and its copy of `Config` among them. `draw_fee_lamports` is what the creator paid, not what the vault holds.
@@ -393,7 +394,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - `vrf_request` is the provider's request account in both events: ORAO's, derived from `vrf_seed`.
   - `WinnerDrawn` is emitted by the instruction that moves the raffle to Drawn. If PIG-146 splits `fulfill_draw` from finalize, the first of the two emits nothing.
 - **`cancel_raffle` (PIG-152).** One event for both edges. The break-glass cancel is the one whose raffle had a `DrawRequested`.
-- **`claim_prize` and `reclaim_prize` (PIG-82).** `amount` is what left the escrow, not `prize_amount`.
+- **`claim_prize` and `reclaim_prize` (PIG-82).** `amount` is what left the escrow, not `prize_amount`. For a Core prize it is 1.
 - **`close_entry_accounts` (PIG-147).** `wallets` and `nfts` list what this instruction closed, each once.
 - **`close_raffle` (PIG-153).** If it gets a way to return lamports that reach the vault after the close, that instruction needs an event of its own.
 - **The indexer (PIG-119, PIG-78).** Section 1 for finding an event, section 5 for folding them, and the layouts here or the release's Rust client ([releases](releases.md)).

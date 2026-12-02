@@ -8,7 +8,8 @@
 
 use {
     crate::harness::{
-        custom_error, failed_program, wire_size, Sent, Test, FIXTURES, LAMPORTS_PER_SOL,
+        custom_error, failed_program, fixture_account, wire_size, Sent, Test, FIXTURES,
+        LAMPORTS_PER_SOL,
     },
     anchor_lang::{
         prelude::Pubkey,
@@ -18,8 +19,6 @@ use {
         },
         AnchorSerialize,
     },
-    base64::{engine::general_purpose::STANDARD as BASE64, Engine},
-    solana_account::Account,
     solana_keypair::Keypair,
     solana_message::Message,
     solana_signer::Signer,
@@ -85,30 +84,10 @@ fn install(test: &mut Test) -> Pubkey {
         .add_program_from_file(ID, format!("{FIXTURES}/squads_multisig.so"))
         .unwrap_or_else(|err| panic!("loading fixture squads_multisig.so: {err}"));
 
-    let path = format!("{FIXTURES}/squads_program_config.json");
-    let json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let config: Pubkey = json["pubkey"].as_str().unwrap().parse().unwrap();
-    assert_eq!(
-        config,
-        address(&[SEED_PREFIX, SEED_PROGRAM_CONFIG]),
-        "{path}"
-    );
-    let account = &json["account"];
-    let data = BASE64.decode(account["data"][0].as_str().unwrap()).unwrap();
-    let treasury = treasury(&data);
-    test.svm
-        .set_account(
-            config,
-            Account {
-                lamports: account["lamports"].as_u64().unwrap(),
-                data,
-                owner: account["owner"].as_str().unwrap().parse().unwrap(),
-                executable: account["executable"].as_bool().unwrap(),
-                rent_epoch: account["rentEpoch"].as_u64().unwrap(),
-            },
-        )
-        .unwrap();
+    let (config, account) = fixture_account("squads_program_config");
+    assert_eq!(config, address(&[SEED_PREFIX, SEED_PROGRAM_CONFIG]));
+    let treasury = treasury(&account.data);
+    test.svm.set_account(config, account).unwrap();
     // The creation fee is a transfer. An address without an account can't
     // take one that is smaller than the rent, so the treasury gets an
     // account.

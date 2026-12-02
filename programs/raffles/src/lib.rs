@@ -100,4 +100,20 @@ pub mod raffles {
     ) -> Result<()> {
         instructions::create_raffle::handle_create_raffle(ctx, nonce, prize_amount, terms)
     }
+
+    /// Creates a raffle of a Metaplex Core asset: `create_raffle` for a prize
+    /// that has no mint. The prize is the asset among the accounts, one of
+    /// the Core collection that an entry of the Prize Allowlist names, and
+    /// the Raffle itself comes to own it. Neither the asset nor its
+    /// collection may have a permanent delegate or an external plugin, which
+    /// could move, burn or freeze the asset there. `nonce` and `terms` are
+    /// what they are to `create_raffle`, and so is everything else about the
+    /// raffle.
+    pub fn create_core_raffle(
+        ctx: Context<CreateCoreRaffle>,
+        nonce: u64,
+        terms: RaffleTerms,
+    ) -> Result<()> {
+        instructions::create_core_raffle::handle_create_core_raffle(ctx, nonce, terms)
+    }
 }

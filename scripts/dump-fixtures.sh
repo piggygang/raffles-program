@@ -24,6 +24,17 @@ programs=(
 squads_program_config=$(solana find-program-derived-address "$squads" string:multisig string:program_config |
   awk '{ print $1 }')
 [[ -n $squads_program_config ]] || { echo "could not derive the program config address of $squads" >&2; exit 1; }
+# Piggy Gang as mainnet has it: the Core collection, and one pig of it. The
+# `create_core` tests raffle a clone of the pig under a clone of the
+# collection (prize escrow §3). #2369 is 166 bytes, the largest of the 745.
+piggy_gang_collection=J3nHgSDJj6CPj2ypuDWNuvuiYii965RcSmFAPQVDWA18
+piggy_gang_asset=12ruPvhouMCmAQRTMXhxmeu4NsTd3BXv6ZjCqgXvXvvA
+# Each account: its file, its address, and what it is.
+accounts=(
+  "squads_program_config $squads_program_config Squads' program config: the multisig creation fee, and the treasury it goes to"
+  "piggy_gang_collection $piggy_gang_collection Piggy Gang's Core collection, as mpl-core holds it"
+  "piggy_gang_asset $piggy_gang_asset Piggy Gang #2369, a Core asset of that collection"
+)
 
 mkdir -p "$dir"
 # A failed dump or parse exits mid-write; don't leave the partial file behind.
@@ -48,14 +59,17 @@ trap 'rm -f "$dir/README.md.tmp"' EXIT
   done
 
   slot=$(solana slot --url "$rpc_url")
-  solana account --url "$rpc_url" "$squads_program_config" --output json \
-    --output-file "$dir/squads_program_config.json" >/dev/null
   echo
   echo "Accounts of those programs, in the \`solana account --output json\` format, read at slot $slot:"
   echo
   echo "| File | Account | Is |"
   echo "| --- | --- | --- |"
-  echo "| \`squads_program_config.json\` | \`$squads_program_config\` | Squads' program config: the multisig creation fee, and the treasury it goes to |"
+  for entry in "${accounts[@]}"; do
+    read -r name address is <<<"$entry"
+    solana account --url "$rpc_url" "$address" --output json \
+      --output-file "$dir/$name.json" >/dev/null
+    echo "| \`$name.json\` | \`$address\` | $is |"
+  done
 } >"$dir/README.md.tmp"
 mv "$dir/README.md.tmp" "$dir/README.md"
 echo "Wrote $dir:"
