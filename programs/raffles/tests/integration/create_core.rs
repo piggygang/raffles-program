@@ -35,7 +35,7 @@ use {
         error::ErrorCode,
         prelude::Pubkey,
         solana_program::{
-            instruction::{error::InstructionError, Instruction},
+            instruction::{error::InstructionError, AccountMeta, Instruction},
             system_program,
         },
         AnchorSerialize,
@@ -51,10 +51,11 @@ use {
         },
         types::{
             AppDataInitInfo, Attribute, Attributes, BurnDelegate, ExternalCheckResult,
-            ExternalPluginAdapterInitInfo, FreezeDelegate, HookableLifecycleEvent, Key,
-            LifecycleHookInitInfo, LinkedAppDataInitInfo, OracleInitInfo, PermanentBurnDelegate,
-            PermanentFreezeDelegate, PermanentFreezeExecute, PermanentTransferDelegate, Plugin,
-            PluginAuthority, PluginType, RuleSet, TransferDelegate, UpdateAuthority,
+            ExternalPluginAdapterInitInfo, ExternalValidationResult, FreezeDelegate,
+            HookableLifecycleEvent, Key, LifecycleHookInitInfo, LinkedAppDataInitInfo,
+            OracleInitInfo, OracleValidation, PermanentBurnDelegate, PermanentFreezeDelegate,
+            PermanentFreezeExecute, PermanentTransferDelegate, Plugin, PluginAuthority, PluginType,
+            RuleSet, TransferDelegate, UpdateAuthority,
         },
         AuthorityType, DataBlob,
     },
@@ -99,9 +100,15 @@ const APPROVES: u32 = 2;
 const REFUSES: u32 = 4;
 
 /// An oracle with a say in a transfer and in a burn: `flags` is that say.
+/// Nothing is at its address.
 fn oracle_that(flags: u32) -> ExternalPluginAdapterInitInfo {
+    oracle_at(Keypair::new().pubkey(), flags)
+}
+
+/// The same, for the oracle whose account is at `base_address`.
+fn oracle_at(base_address: Pubkey, flags: u32) -> ExternalPluginAdapterInitInfo {
     ExternalPluginAdapterInitInfo::Oracle(OracleInitInfo {
-        base_address: Keypair::new().pubkey(),
+        base_address,
         init_plugin_authority: None,
         lifecycle_checks: vec![
             (
@@ -113,6 +120,30 @@ fn oracle_that(flags: u32) -> ExternalPluginAdapterInitInfo {
         base_address_config: None,
         results_offset: None,
     })
+}
+
+/// Puts an oracle's account at `oracle`, as mpl-core reads one: what the
+/// oracle says of each thing that can happen to an asset. It says `verdict`
+/// of a transfer and of a burn, and passes the rest. The account is its own
+/// program's, which here is nobody's.
+fn set_oracle(test: &mut Test, oracle: Pubkey, verdict: ExternalValidationResult) {
+    let mut data = Vec::new();
+    OracleValidation::V1 {
+        create: ExternalValidationResult::Pass,
+        transfer: verdict.clone(),
+        burn: verdict,
+        update: ExternalValidationResult::Pass,
+    }
+    .serialize(&mut data)
+    .unwrap();
+    let account = Account {
+        lamports: rent(test, data.len()),
+        data,
+        owner: Keypair::new().pubkey(),
+        executable: false,
+        rent_epoch: 0,
+    };
+    test.svm.set_account(oracle, account).unwrap();
 }
 
 /// An external plugin that can refuse a transfer: an oracle (prize escrow
@@ -954,6 +985,7 @@ fn create_core_raffle_needs_the_creators_signature() {
 
     let failed = test.try_send(&[instruction], &[]).unwrap_err();
 
+    assert_eq!(failed_program(&failed), raffles::ID);
     assert_eq!(
         custom_error(&failed),
         u32::from(ErrorCode::AccountNotSigner)
@@ -1241,6 +1273,7 @@ fn the_prize_asset_is_passed_as_writable() {
 
     let failed = test.try_send(&[instruction], &[&creator]).unwrap_err();
 
+    assert_eq!(failed_program(&failed), raffles::ID);
     assert_eq!(custom_error(&failed), u32::from(ErrorCode::ConstraintMut));
     assert_eq!(failed_account(&failed).as_deref(), Some("prize_asset"));
     assert_eq!(core_owner(&test, &asset), creator.pubkey());
@@ -1915,18 +1948,17 @@ fn no_permanent_delegate_reaches_an_asset_after_it_is_escrowed() {
     assert_eq!(test.svm.get_account(&collection), listed);
 }
 
-/// The one risk the program can't close (prize escrow §5, spec E-S10): the
-/// update authority of the collection can still change what an escrowed
-/// asset says, and what a transfer of it needs. It can block the prize, as a
-/// token's issuer can freeze an escrow. It can't take it.
+/// The update authority of the collection can't take an escrowed asset,
+/// whatever it changes about it (prize escrow §5). Each change here leaves a
+/// transfer open, so nothing stands in its way but its own standing: its
+/// transfer and its burn fail with mpl-core's `NoApprovals`, the error of an
+/// instruction that nobody with a say in the asset approved.
 ///
-/// It gives the royalties a rule set that refuses the program, adds an
-/// oracle that can refuse a transfer, moves the asset into another
-/// collection of its own, and takes it out of any. After each the Raffle
-/// still owns the asset, and the update authority still moves and burns
-/// nothing.
+/// It puts an oracle on the asset, which passes, moves the asset into
+/// another collection of its own, and takes it out of any. Each attempt
+/// brings the oracle's account, so the oracle isn't what refuses it.
 #[test]
-fn the_update_authority_can_block_an_escrowed_asset_and_cannot_take_it() {
+fn the_update_authority_cannot_take_an_escrowed_asset() {
     let (mut test, deployer) = initialized();
     let creator = partner(&mut test, &deployer);
     let (collection, asset) = listed_pig(&mut test, &deployer, creator.pubkey());
@@ -1934,6 +1966,8 @@ fn the_update_authority_can_block_an_escrowed_asset_and_cannot_take_it() {
     create.send(&mut test, &creator);
     // The payer is the collection's update authority.
     let me = test.payer.pubkey();
+    let oracle = Keypair::new().pubkey();
+    set_oracle(&mut test, oracle, ExternalValidationResult::Pass);
     let update = |collection: Pubkey| {
         let mut update = UpdateV2Builder::new();
         update
@@ -1943,8 +1977,8 @@ fn the_update_authority_can_block_an_escrowed_asset_and_cannot_take_it() {
             .authority(Some(me));
         update
     };
-    // What the update authority tries after each change, with the collection
-    // the asset then has: none of it goes through.
+    // The update authority's transfer and burn of the asset, with the
+    // collection the asset then has: neither is its to make.
     let takes_nothing = |test: &mut Test, collection: Option<Pubkey>| {
         let transfer = TransferV1Builder::new()
             .asset(asset)
@@ -1952,30 +1986,25 @@ fn the_update_authority_can_block_an_escrowed_asset_and_cannot_take_it() {
             .payer(me)
             .authority(Some(me))
             .new_owner(me)
+            .add_remaining_account(AccountMeta::new_readonly(oracle, false))
             .instruction();
         let burn = BurnV1Builder::new()
             .asset(asset)
             .collection(collection)
             .payer(me)
             .authority(Some(me))
+            .add_remaining_account(AccountMeta::new_readonly(oracle, false))
             .instruction();
         for instruction in [transfer, burn] {
-            let failed = test.try_send(&[instruction], &[]).unwrap_err();
-            assert_eq!(failed_program(&failed), mpl_core::ID);
+            assert_eq!(refused_by_mpl_core(test, instruction, &[]), NO_APPROVALS);
         }
         assert_eq!(core_owner(test, &asset), create.accounts.raffle);
     };
-
-    // A rule set for the collection's royalties that names this program:
-    // mpl-core now refuses every transfer to a Raffle or from one.
-    let deny = royalties(&test, RuleSet::ProgramDenyList(vec![raffles::ID])).plugin;
-    let ruled = core_update_collection_plugin(&test, collection, deny);
-    test.send(&[ruled], &[]);
     takes_nothing(&mut test, Some(collection));
 
-    // An oracle on the asset: a transfer now needs the oracle's account, and
-    // the oracle's consent.
-    let add = core_add_external_plugin(&test, asset, collection, oracle());
+    // An oracle on the asset: from here on mpl-core asks it about every
+    // transfer and every burn, and it passes each.
+    let add = core_add_external_plugin(&test, asset, collection, oracle_at(oracle, REFUSES));
     test.send(&[add], &[]);
     let oracles = core_asset_at(&test, &asset)
         .external_plugin_adapter_list
@@ -2008,6 +2037,94 @@ fn the_update_authority_can_block_an_escrowed_asset_and_cannot_take_it() {
     takes_nothing(&mut test, None);
 
     // The raffle still names the asset, and knows nothing of all this.
+    assert_eq!(create.raffle(&test), Some(create.expected(&test)));
+}
+
+/// The one risk the program can't close (prize escrow §5, spec E-S10): the
+/// update authority of the collection can block an escrowed asset, as a
+/// token's issuer can freeze an escrow.
+///
+/// It puts an oracle on the asset after the create. While the oracle
+/// refuses, mpl-core refuses every transfer of the asset, before it asks who
+/// wants one: the same oracle on an asset outside escrow stops that asset's
+/// own owner, and so it stops the Raffle. A rule set for the collection's
+/// royalties that names this program does the same for every asset of the
+/// collection.
+#[test]
+fn the_update_authority_can_block_an_escrowed_asset() {
+    let (mut test, deployer) = initialized();
+    let creator = partner(&mut test, &deployer);
+    let (collection, asset) = listed_pig(&mut test, &deployer, creator.pubkey());
+    // Two more of the collection, which stay their owner's.
+    let outside = core_collection_asset(&mut test, collection, creator.pubkey());
+    let next = core_collection_asset(&mut test, collection, creator.pubkey());
+    let create = Create::with_nonce(creator.pubkey(), 1, asset, collection);
+    create.send(&mut test, &creator);
+    // The payer is the collection's update authority.
+    let me = test.payer.pubkey();
+    let buyer = Keypair::new().pubkey();
+    let oracle = Keypair::new().pubkey();
+    // `authority` moves `asset` to `new_owner`, with the oracle's account.
+    let transfer = |asset: Pubkey, authority: Pubkey, new_owner: Pubkey| {
+        TransferV1Builder::new()
+            .asset(asset)
+            .collection(Some(collection))
+            .payer(me)
+            .authority(Some(authority))
+            .new_owner(new_owner)
+            .add_remaining_account(AccountMeta::new_readonly(oracle, false))
+            .instruction()
+    };
+
+    // The same oracle on the escrowed asset and on the one outside: mpl-core
+    // takes it from the update authority, whoever owns the asset.
+    set_oracle(&mut test, oracle, ExternalValidationResult::Rejected);
+    for each in [asset, outside] {
+        let add = core_add_external_plugin(&test, each, collection, oracle_at(oracle, REFUSES));
+        test.send(&[add], &[]);
+    }
+
+    // While the oracle refuses, the owner of the asset outside can't move it:
+    // mpl-core's refusal, where its transfer was the owner's to make.
+    assert_eq!(
+        refused_by_mpl_core(
+            &mut test,
+            transfer(outside, creator.pubkey(), buyer),
+            &[&creator]
+        ),
+        INVALID_AUTHORITY
+    );
+    // A transfer of the escrowed one is refused the same way, before the
+    // question of who asks.
+    assert_eq!(
+        refused_by_mpl_core(&mut test, transfer(asset, me, me), &[]),
+        INVALID_AUTHORITY
+    );
+
+    // Once the oracle passes, the owner's transfer goes through, and the
+    // update authority's attempt is the one nobody approved.
+    set_oracle(&mut test, oracle, ExternalValidationResult::Pass);
+    test.send(&[transfer(outside, creator.pubkey(), buyer)], &[&creator]);
+    assert_eq!(core_owner(&test, &outside), buyer);
+    assert_eq!(
+        refused_by_mpl_core(&mut test, transfer(asset, me, me), &[]),
+        NO_APPROVALS
+    );
+
+    // A rule set that names this program, given to the collection's
+    // royalties after the create: mpl-core moves no asset of the collection
+    // to a Raffle, and so none from one (prize escrow §5).
+    let deny = royalties(&test, RuleSet::ProgramDenyList(vec![raffles::ID])).plugin;
+    let ruled = core_update_collection_plugin(&test, collection, deny);
+    test.send(&[ruled], &[]);
+    assert_eq!(
+        Create::with_nonce(creator.pubkey(), 2, next, collection)
+            .refused_by_mpl_core(&mut test, &creator),
+        INVALID_AUTHORITY
+    );
+
+    // The Raffle owns its asset through all of it.
+    assert_eq!(core_owner(&test, &asset), create.accounts.raffle);
     assert_eq!(create.raffle(&test), Some(create.expected(&test)));
 }
 
@@ -2294,10 +2411,12 @@ fn a_core_create_fails_at_the_first_thing_that_is_checked() {
     let mut cut_short = no_entry.instruction();
     cut_short.data.pop();
     let failed = test.try_send(&[cut_short], &[&creator]).unwrap_err();
+    assert_eq!(failed_program(&failed), raffles::ID);
     assert_eq!(
         custom_error(&failed),
         u32::from(ErrorCode::InstructionDidNotDeserialize)
     );
+    assert_eq!(failed_account(&failed), None);
 
     // The accounts are read before the Raffle is created: a nonce in use,
     // with a collection without an entry, with an account in the vault's
@@ -2507,6 +2626,7 @@ fn the_draw_fee_of_a_core_raffle_goes_to_its_own_vault() {
         .unwrap();
     vault.is_writable = false;
     let failed = test.try_send(&[instruction], &[&creator]).unwrap_err();
+    assert_eq!(failed_program(&failed), raffles::ID);
     assert_eq!(custom_error(&failed), u32::from(ErrorCode::ConstraintMut));
     assert_eq!(failed_account(&failed).as_deref(), Some("vault"));
 

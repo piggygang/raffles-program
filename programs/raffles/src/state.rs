@@ -174,9 +174,15 @@ mod tests {
                 grouped(pending),
                 grouped(rent(0))
             ),
+            // With a token prize, whose escrow has a rent of its own, and
+            // with a Core prize, which has none.
             format!(
-                "Together a creator fronts {} lamports",
+                "Together a creator fronts {} lamports (0.0215 SOL) for a token prize",
                 grouped(rent(Raffle::SPACE) + rent(TokenAccount::LEN) + fee)
+            ),
+            format!(
+                "and {} lamports (0.0200 SOL) for a Core prize",
+                grouped(rent(Raffle::SPACE) + fee)
             ),
             format!(
                 "a fulfilled request has returned {} of its rent",

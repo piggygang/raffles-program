@@ -15,19 +15,24 @@ use {
         harness::{
             accept_authority, allowlist_add, allowlist_remove, create_core_raffle,
             create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
-            creator_remove, label, set_authority, settings, terms, update_config, Sent, Test,
+            creator_remove, decode_event, label, set_authority, settings, terms, update_config,
+            Emitted, Sent, Test,
         },
         metaplex::{core_collection, core_collection_asset, give, token},
     },
     anchor_lang::{
         prelude::Pubkey,
         solana_program::instruction::{AccountMeta, Instruction},
-        AccountDeserialize, AccountSerialize, Event,
+        AccountDeserialize, AccountSerialize, Discriminator, Event,
     },
     anchor_spl::metadata::mpl_token_metadata::accounts::Metadata,
     raffles::{
         constants::PROGRAM_DATA,
-        events::{EntriesClaimed, EntryAccountsClosed, RaffleClosed, RaffleCreated},
+        events::{
+            AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
+            CreatorRemoved, EntriesClaimed, EntryAccountsClosed, PrizeAllowlisted, PrizeDelisted,
+            RaffleClosed, RaffleCreated,
+        },
         state::{
             Config, ConfigUpdate, CreatorEntry, EntryPosition, EntryRange, EntryReceipt,
             EscrowKind, MembershipRule, PrizeEntry, PrizeKind, Raffle,
@@ -35,7 +40,6 @@ use {
     },
     raffles_client::{parsers, pda, read_event, EVENT_TAG},
     solana_signer::Signer,
-    std::collections::BTreeSet,
 };
 
 /// Written by `anchor build`, next to the program the tests load.
@@ -224,13 +228,27 @@ fn the_client_reads_the_events_the_program_emits() {
     }
 }
 
+/// What `every_instruction` ran, and what it left.
+struct Ran {
+    /// The transactions, in the order they ran: the config's init; the
+    /// pause, with a wallet added and two prizes listed; the token's create;
+    /// the asset's create; the removes, with the authority handed on.
+    sent: Vec<Sent>,
+    /// The config, the wallet's entry, the token's and the two raffles as
+    /// the program stored them.
+    accounts: Vec<Vec<u8>>,
+    /// The two prizes that were listed and delisted, in that order: the
+    /// token's mint, and the Core collection.
+    prizes: [(PrizeKind, Pubkey); 2],
+    /// The token's raffle, and the asset's.
+    raffles: [Pubkey; 2],
+}
+
 /// Each of the ten instructions the program has so far: a config made and
 /// changed, a wallet added to the Creator Registry and a prize of each path
 /// to the Prize Allowlist, a raffle created for a token and one for a Core
-/// asset, the entries removed again, and the authority handed on. It returns
-/// the transactions, and the config, the wallet's entry, the token's and the
-/// two raffles as the program stored them.
-fn every_instruction() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
+/// asset, the entries removed again, and the authority handed on.
+fn every_instruction() -> Ran {
     let mut test = Test::new();
     let deployer = test.deployer.insecure_clone();
     let heir = test.stranger();
@@ -260,8 +278,8 @@ fn every_instruction() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
         ],
         &[&deployer],
     ));
-    // It does keep a raffle from being created: lifted here, and not part of
-    // the count. An update's event is in the transaction above already.
+    // It does keep a raffle from being created: lifted here, and not among
+    // the transactions returned. An update's event is in the one above.
     test.send(
         &[update_config(
             deployer.pubkey(),
@@ -295,24 +313,92 @@ fn every_instruction() -> (Test, Vec<Sent>, Vec<Vec<u8>>) {
         ],
         &[&deployer, &heir],
     ));
-    (test, sent, accounts)
+    Ran {
+        sent,
+        accounts,
+        prizes: [
+            (PrizeKind::Mint, mint),
+            (PrizeKind::CoreCollection, collection),
+        ],
+        raffles: [create.raffle, create_core.raffle],
+    }
 }
 
 /// The same for the events the program emitted in transactions: what a
 /// reader takes from the inner instructions is what the client reads. Every
-/// instruction the program has so far is among them.
+/// instruction the program has so far is among them, and each emitted its
+/// own event: one, in its transaction, in the order the instructions ran.
 #[test]
 fn the_client_reads_each_event_from_its_transaction() {
-    let (_, sent, _) = every_instruction();
+    let ran = every_instruction();
 
-    let events: Vec<_> = sent.iter().flat_map(Sent::events).collect();
-    // One for each instruction that ran: the ten, and a second add and
-    // remove for the second prize. The two creates emit the same event, so
-    // the ten instructions have nine kinds of them.
-    assert_eq!(events.len(), 12);
-    let kinds: BTreeSet<&[u8]> = events.iter().map(|event| &event.data[..8]).collect();
-    assert_eq!(kinds.len(), 9);
-    for event in events {
+    // Each transaction's events by their kind. An instruction that emitted
+    // nothing, or twice, changes its own transaction's list, where a count
+    // of them all could hide it behind another's.
+    let emitted: Vec<Vec<Vec<u8>>> = ran
+        .sent
+        .iter()
+        .map(|sent| {
+            let kind = |event: &Emitted| event.data[..8].to_vec();
+            sent.events().iter().map(kind).collect()
+        })
+        .collect();
+    let expected: [&[&[u8]]; 5] = [
+        &[ConfigInitialized::DISCRIMINATOR],
+        &[
+            ConfigUpdated::DISCRIMINATOR,
+            CreatorAdded::DISCRIMINATOR,
+            PrizeAllowlisted::DISCRIMINATOR,
+            PrizeAllowlisted::DISCRIMINATOR,
+        ],
+        &[RaffleCreated::DISCRIMINATOR],
+        &[RaffleCreated::DISCRIMINATOR],
+        &[
+            CreatorRemoved::DISCRIMINATOR,
+            PrizeDelisted::DISCRIMINATOR,
+            PrizeDelisted::DISCRIMINATOR,
+            AuthorityProposed::DISCRIMINATOR,
+            AuthorityAccepted::DISCRIMINATOR,
+        ],
+    ];
+    assert_eq!(emitted.len(), expected.len());
+    for (index, (emitted, expected)) in emitted.iter().zip(expected).enumerate() {
+        assert_eq!(emitted, expected, "transaction {index}");
+    }
+
+    // Two events of one kind are told apart by what they name: each prize
+    // has its own add and its own remove, and each raffle its own create.
+    let events = |transaction: usize| ran.sent[transaction].events();
+    let (listed, delisted) = (events(1), events(4));
+    for (place, (kind, address)) in ran.prizes.into_iter().enumerate() {
+        assert_eq!(
+            decode_event::<PrizeAllowlisted>(&listed[2 + place].data),
+            PrizeAllowlisted {
+                kind: kind.into(),
+                address
+            }
+        );
+        assert_eq!(
+            decode_event::<PrizeDelisted>(&delisted[1 + place].data),
+            PrizeDelisted {
+                kind: kind.into(),
+                address
+            }
+        );
+    }
+    for (transaction, raffle, escrow_kind) in [
+        (2, ran.raffles[0], EscrowKind::Token),
+        (3, ran.raffles[1], EscrowKind::Core),
+    ] {
+        let created = decode_event::<RaffleCreated>(&events(transaction)[0].data);
+        assert_eq!(
+            (created.raffle, created.escrow_kind),
+            (raffle, escrow_kind.into())
+        );
+    }
+
+    // And the client reads each of them: the ten instructions' nine kinds.
+    for event in ran.sent.iter().flat_map(Sent::events) {
         let data = [EVENT_TAG, &event.data].concat();
         assert!(matches!(read_event(&data), Some(Ok(_))));
         assert!(matches!(read_event(&data[..data.len() - 1]), Some(Err(_))));
@@ -323,7 +409,7 @@ fn the_client_reads_each_event_from_its_transaction() {
 /// a `Raffle` of each escrow kind as the program stores them.
 #[test]
 fn the_client_reads_the_accounts_the_program_stores() {
-    let (_, _, accounts) = every_instruction();
+    let accounts = every_instruction().accounts;
     assert_eq!(accounts.len(), 5);
 
     for data in accounts {

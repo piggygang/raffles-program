@@ -16,7 +16,7 @@
   - Entry accounts name the wallet that paid for them.
   - A raffle names its creator.
   - Registry entries return to the authority.
-- **An entrant fronts 0.0025 SOL for a first pig** and 0.0012 SOL for each one after: 0.0132 SOL for ten pigs, 0.0155 SOL at the most. A creator fronts 0.0060 SOL of rent and 0.0155 SOL for the draw (section 3).
+- **An entrant fronts 0.0025 SOL for a first pig** and 0.0012 SOL for each one after: 0.0132 SOL for ten pigs, 0.0155 SOL at the most. A creator fronts 0.0060 SOL of rent and 0.0155 SOL for the draw, or 0.0045 SOL of rent with a Core prize, which needs no token escrow (section 3).
 - **The state machine has five states and six edges** (section 7). "Ended" isn't a state: a raffle has ended when it is still Active and the clock has passed `end_ts`.
 - **The tests hold the tables here to the code.** A layout, a size, a rent figure, a seed, a constant, an enum value or a state change can't differ between the two (section 10).
 - **Where the design documents left a choice, section 8 records it,** and section 9 lists what each later issue has to keep true.
@@ -89,7 +89,7 @@ Rent is `(128 + bytes) × 5,080` lamports today. Rent per byte has dropped once 
   | Ten pigs, the cap | 1 position, 10 receipts | 13,157,200 | 0.0132 |
   | Twelve pigs, the most: the cap plus two that complete the Full Gang set | 1 position, 12 receipts | 15,524,480 | 0.0155 |
 
-- **A creator.** The Raffle and a token escrow are 5,963,920 lamports (0.0060 SOL); a Core prize needs no token account, and its creator fronts the Raffle's 4,475,480 alone. The draw fee is 15,515,720 lamports (0.0155 SOL): three randomness requests at 500,000 lamports of the provider's fee and 4,455,160 of rent each, and the vault's own 650,240 (PIG-114 §3). Together a creator fronts 21,479,640 lamports (0.0215 SOL). `close_raffle` returns the rent and whatever the draw left of the fee: a fulfilled request has returned 3,108,960 of its rent to the vault by then.
+- **A creator.** The Raffle and a token escrow are 5,963,920 lamports (0.0060 SOL); a Core prize needs no token account, and its creator fronts the Raffle's 4,475,480 alone. The draw fee is 15,515,720 lamports (0.0155 SOL): three randomness requests at 500,000 lamports of the provider's fee and 4,455,160 of rent each, and the vault's own 650,240 (PIG-114 §3). Together a creator fronts 21,479,640 lamports (0.0215 SOL) for a token prize, and 19,991,200 lamports (0.0200 SOL) for a Core prize. `close_raffle` returns the rent and whatever the draw left of the fee: a fulfilled request has returned 3,108,960 of its rent to the vault by then.
 - **The authority.** 20 creators and 60 prize entries lock 88,493,600 lamports (0.088 SOL), returned as entries are removed.
 
 ## 4. Layouts

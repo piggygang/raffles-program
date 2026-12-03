@@ -37,8 +37,12 @@ accounts=(
 )
 
 mkdir -p "$dir"
-# A failed dump or parse exits mid-write; don't leave the partial file behind.
-trap 'rm -f "$dir/README.md.tmp"' EXIT
+# Everything is dumped into a directory of its own, and replaces the fixtures
+# only once all of it is there. A dump or a parse that fails halfway leaves
+# the old set whole: the tests would otherwise run one dump's collection next
+# to another's pig.
+staging=$(mktemp -d)
+trap 'rm -rf "$staging"' EXIT
 {
   echo "# Program fixtures"
   echo
@@ -48,7 +52,7 @@ trap 'rm -f "$dir/README.md.tmp"' EXIT
   echo "| --- | --- | --- | --- |"
   for entry in "${programs[@]}"; do
     read -r name id <<<"$entry"
-    solana program dump --url "$rpc_url" "$id" "$dir/$name.so" >/dev/null
+    solana program dump --url "$rpc_url" "$id" "$staging/$name.so" >/dev/null
     show=$(solana program show --url "$rpc_url" "$id")
     slot=$(awk '/^Last Deployed In Slot:/ { print $5 }' <<<"$show")
     authority=$(awk '/^Authority:/ { print $2 }' <<<"$show")
@@ -67,10 +71,10 @@ trap 'rm -f "$dir/README.md.tmp"' EXIT
   for entry in "${accounts[@]}"; do
     read -r name address is <<<"$entry"
     solana account --url "$rpc_url" "$address" --output json \
-      --output-file "$dir/$name.json" >/dev/null
+      --output-file "$staging/$name.json" >/dev/null
     echo "| \`$name.json\` | \`$address\` | $is |"
   done
-} >"$dir/README.md.tmp"
-mv "$dir/README.md.tmp" "$dir/README.md"
+} >"$staging/README.md"
+mv "$staging"/* "$dir"/
 echo "Wrote $dir:"
 ls -l "$dir"

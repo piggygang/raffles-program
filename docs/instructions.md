@@ -842,7 +842,7 @@ cargo test -p raffles                       # after anchor build
   - what a `CoreCollection` entry admits: an asset of another collection, of none, a look-alike under the collection's address, and each thing in the asset's place or the collection's that isn't one of mpl-core's
   - each permanent delegate, and an external plugin of each kind that mpl-core takes there, on the asset and on the collection; a plugin type that mpl-core doesn't have; the plugins that pass; and an asset with what removed plugins and a transfer leave in its account
   - what mpl-core refuses itself: an asset that isn't the creator's, a frozen one, and royalties whose rule set names the wrong programs
-  - prize escrow §5 on an asset that a Raffle owns: who can't move or burn it, the delegates that the transfer took back, the permanent delegates that can't be added, and what the update authority can still do
+  - prize escrow §5 on an asset that a Raffle owns: who can't move or burn it, the delegates that the transfer took back, the permanent delegates that can't be added, and the update authority of its collection, which can't take it with an oracle that passes in hand, and can block it with one that refuses or with a rule set
   - the order of section 3, the pause, the terms, and a creator that can't pay
   - the largest create's size on the wire, which section 3 gives, and its compute
 - **A transaction's size.** LiteSVM takes a transaction of any size. The harness refuses one over 1,232 bytes, the most a cluster takes, so no test passes on a transaction that couldn't be sent.
