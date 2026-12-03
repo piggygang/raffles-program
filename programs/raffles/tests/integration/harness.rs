@@ -2,7 +2,7 @@ use {
     anchor_lang::{
         prelude::{Clock, ProgramData, Pubkey},
         solana_program::{
-            instruction::{error::InstructionError, Instruction},
+            instruction::{error::InstructionError, AccountMeta, Instruction},
             program_pack::Pack,
             system_program,
         },
@@ -25,8 +25,8 @@ use {
             VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE,
         },
         state::{
-            Config, ConfigSettings, ConfigUpdate, CreatorEntry, MembershipRule, PrizeEntry,
-            PrizeKind, Raffle, RaffleTerms, RuleKind,
+            Config, ConfigSettings, ConfigUpdate, CreatorEntry, EntryPosition, EntryReceipt,
+            MembershipRule, PrizeEntry, PrizeKind, Raffle, RaffleTerms, RuleKind,
         },
     },
     raffles_client::{pda, EVENT_TAG},
@@ -224,6 +224,16 @@ impl Test {
     /// The raffle at `address`, or `None` when there is none.
     pub fn raffle(&self, address: &Pubkey) -> Option<Raffle> {
         self.account(address)
+    }
+
+    /// The position of `wallet` in `raffle`, or `None` while it has none.
+    pub fn entry_position(&self, raffle: &Pubkey, wallet: &Pubkey) -> Option<EntryPosition> {
+        self.account(&pda::entry_position(raffle, wallet).0)
+    }
+
+    /// The receipt of `nft` in `raffle`, or `None` while it has none.
+    pub fn entry_receipt(&self, raffle: &Pubkey, nft: &Pubkey) -> Option<EntryReceipt> {
+        self.account(&pda::entry_receipt(raffle, nft).0)
     }
 
     /// The token account at `address` as the Token program holds it, or
@@ -481,6 +491,52 @@ pub fn settings(seed: u8) -> ConfigSettings {
         min_duration: 3_600,
         max_duration: 2_592_000,
     }
+}
+
+/// Membership rules for Piggies that a test can make (`metaplex::piggy`): SOL
+/// Gang and Girl Gang as two symbols under `creator`, which a test holds the
+/// key of, and under `update_authority`, with a Core collection for Piggy
+/// Gang. Mainnet's have this shape (holder-proof §5).
+pub fn piggy_rules(
+    creator: Pubkey,
+    update_authority: Pubkey,
+    collection: Pubkey,
+) -> [MembershipRule; 3] {
+    let tm_rule = |symbol: &[u8; 3]| {
+        let mut padded = [0; MembershipRule::SYMBOL_LEN];
+        padded[..3].copy_from_slice(symbol);
+        MembershipRule {
+            kind: RuleKind::TmCreator.into(),
+            address: creator,
+            update_authority,
+            symbol: padded,
+        }
+    };
+    [
+        tm_rule(b"PSG"),
+        tm_rule(b"PGG"),
+        MembershipRule {
+            kind: RuleKind::CoreCollection.into(),
+            address: collection,
+            ..MembershipRule::default()
+        },
+    ]
+}
+
+/// The places of the three rules, which a claim names each NFT's rule by:
+/// bit `i` of a position's `collections_seen` is rule `i`.
+pub const SOL_GANG: u8 = 0;
+pub const GIRL_GANG: u8 = 1;
+pub const PIGGY_GANG: u8 = 2;
+
+/// Mainnet's membership rules: the values `init_config` takes there
+/// (holder-proof §5, PIG-175).
+pub fn mainnet_rules() -> [MembershipRule; 3] {
+    piggy_rules(
+        Pubkey::from_str_const("Pigv3gFWLWJL8QwrFBkdZLe1RYzNJTSJPGEUNVimJjh"),
+        Pubkey::from_str_const("7NsngNMtXJNdHgeK4znQDZ5xVzT2nkGoGRGhMWApejCV"),
+        Pubkey::from_str_const("J3nHgSDJj6CPj2ypuDWNuvuiYii965RcSmFAPQVDWA18"),
+    )
 }
 
 /// Terms that `settings` admit for a raffle created at `now`: a week, the
@@ -747,5 +803,62 @@ pub fn create_core_raffle(
         }
         .data(),
         accounts.to_account_metas(None),
+    )
+}
+
+/// One NFT of a claim: the rule it is claimed under, and the accounts it
+/// brings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Nft {
+    /// The place of its membership rule among the raffle's three.
+    pub rule_index: u8,
+    /// The NFT itself: a Token Metadata NFT's mint, which its receipt
+    /// derives from.
+    pub mint: Pubkey,
+    /// Its accounts, which follow the instruction's own in the order of the
+    /// claim's NFTs.
+    pub accounts: Vec<Pubkey>,
+}
+
+impl Nft {
+    /// A Token Metadata NFT, `mint`, as its holder claims with it: the
+    /// holder's associated token account, then the mint's metadata. The
+    /// claim isn't passed the mint.
+    pub fn token(rule_index: u8, holder: &Pubkey, mint: &Pubkey) -> Self {
+        Self {
+            rule_index,
+            mint: *mint,
+            accounts: vec![
+                get_associated_token_address(holder, mint),
+                pda::token_metadata(mint).0,
+            ],
+        }
+    }
+}
+
+/// `claim_entries` by `wallet` in `raffle`, with `nfts`: one rule index each
+/// in the data, and each one's accounts after the instruction's own, which
+/// the IDL doesn't list. None of them is written or signs.
+pub fn claim_entries(wallet: Pubkey, raffle: Pubkey, nfts: &[Nft]) -> Instruction {
+    let mut accounts = raffles::accounts::ClaimEntries {
+        wallet,
+        config: pda::config().0,
+        raffle,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+    .to_account_metas(None);
+    accounts.extend(
+        nfts.iter()
+            .flat_map(|nft| &nft.accounts)
+            .map(|&address| AccountMeta::new_readonly(address, false)),
+    );
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::ClaimEntries {
+            rule_indexes: nfts.iter().map(|nft| nft.rule_index).collect(),
+        }
+        .data(),
+        accounts,
     )
 }

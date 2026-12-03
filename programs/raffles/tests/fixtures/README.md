@@ -15,3 +15,10 @@ Accounts of those programs, in the `solana account --output json` format, read a
 | `squads_program_config.json` | `BSTq9w3kZwNwpBXJEvTZz2G9ZTNyKBvoSeXMvwb4cNZr` | Squads' program config: the multisig creation fee, and the treasury it goes to |
 | `piggy_gang_collection.json` | `J3nHgSDJj6CPj2ypuDWNuvuiYii965RcSmFAPQVDWA18` | Piggy Gang's Core collection, as mpl-core holds it |
 | `piggy_gang_asset.json` | `12ruPvhouMCmAQRTMXhxmeu4NsTd3BXv6ZjCqgXvXvvA` | Piggy Gang #2369, a Core asset of that collection |
+
+And two that `scripts/dump-claim-spike-fixtures.sh` read at slot 467373812, copied here from the claim spike's fixtures. The next run of `scripts/dump-fixtures.sh` reads them with the rest:
+
+| File | Account | Is |
+| --- | --- | --- |
+| `sol_gang_metadata.json` | `AzDYEUbWsA3z5QvmQU3M22yYctnmap2KEWgQHLgsazoD` | Token Metadata's account for SOL Gang #6545, the mint `CVqmUYDPX4FgVjoTCLASdt4Nz3TUgKEV8KCYoxrwcUuv` |
+| `girl_gang_metadata.json` | `EeXZ1TeLuBTfDh3VA1uMx1b7WD13984Pf28xQ7fZE3gM` | Token Metadata's account for Girl Gang #1310, the mint `Dk1cJAAYPMa6Y39Qs31Jo8EofTJqJFFE62FXDdtyRQmN` |

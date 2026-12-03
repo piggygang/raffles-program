@@ -116,4 +116,24 @@ pub mod raffles {
     ) -> Result<()> {
         instructions::create_core_raffle::handle_create_core_raffle(ctx, nonce, terms)
     }
+
+    /// Claims entries in a raffle with a batch of the signer's NFTs, while
+    /// the raffle is live. `rule_indexes` names, for each NFT, the raffle's
+    /// membership rule that it is claimed under, and the NFTs' accounts
+    /// follow the instruction's own in that order: for a Token Metadata NFT,
+    /// the signer's token account and the NFT's metadata account. Every NFT
+    /// has to be the signer's, and a Piggy by its rule: the rule's creator
+    /// verified, with the rule's update authority and symbol, and no print
+    /// of another NFT. One that isn't fails the whole claim.
+    ///
+    /// The instruction isn't complete: it proves the NFTs, and enters none.
+    /// The entries themselves, each NFT's receipt and the signer's position
+    /// with its cap, and the proof of a Metaplex Core asset are still to
+    /// come.
+    pub fn claim_entries<'info>(
+        ctx: Context<'info, ClaimEntries<'info>>,
+        rule_indexes: Vec<u8>,
+    ) -> Result<()> {
+        instructions::claim_entries::handle_claim_entries(ctx, rule_indexes)
+    }
 }
