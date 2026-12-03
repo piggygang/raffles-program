@@ -812,7 +812,8 @@ pub fn create_core_raffle(
 pub struct Nft {
     /// The place of its membership rule among the raffle's three.
     pub rule_index: u8,
-    /// What the claim's event names it by: a Token Metadata NFT's mint.
+    /// The NFT itself: a Token Metadata NFT's mint, which its receipt
+    /// derives from.
     pub mint: Pubkey,
     /// Its accounts, which follow the instruction's own in the order of the
     /// claim's NFTs.

@@ -541,14 +541,14 @@ Claims entries in a raffle with a batch of the signer's NFTs, while the raffle i
 
 Anchor does the first three before the program runs. From 4 on the checks are the program's own.
 
-**It writes** nothing yet. It emits `EntriesClaimed` with the NFTs it proved, each by its mint, in the claim's order.
+**It writes** nothing yet. It emits `EntriesClaimed`, which names no NFT and no entry: none was entered.
 
 - **It isn't complete** (PIG-143, PIG-144, PIG-145).
   - It proves each NFT, and enters none. A claim creates no account and changes none, and the raffle's `total_entries` stays where it is.
   - PIG-144 adds what makes a proved NFT an entry: the NFT's `EntryReceipt`, the wallet's `EntryPosition` with its cap and its entry ranges, and the raffle's counts. With them the position and the system program join the instruction's accounts, each NFT brings its receipt after its own accounts, and `wallet` and `raffle` become writable. It also keeps a raffle's creator out (spec E-E12).
   - PIG-143 adds the proof of a Core asset, and PIG-145 the Full Gang bonus.
   - Until PIG-144 lands, nothing keeps an NFT from being proved again, in the same claim or in the next, and a raffle's creator claims like any wallet. Nothing is entered either way.
-  - The event says as much. Its `nfts` are the NFTs the claim proved. Its `range` holds no entry, and the fields named like a position's are zero: there is no position ([events](events.md), section 7).
+  - The event says as much. It names no NFT, since none has a receipt. Its `range` holds no entry, and the fields named like a position's are zero: there is no position. A reader that folds the event records nothing ([events](events.md), section 7).
   - So this build still isn't one to deploy (`create_raffle`, above).
 - **A claim is checked against the raffle's own rules** (spec D14, E-A2). The raffle copied `Config`'s three rules when it was created. A claim reads those, and nothing of `Config` but the pause flag. Rules that the authority changes afterwards reach the raffles created after the change: an NFT that was a Piggy stays one in a raffle that exists, and one that became a Piggy isn't one there.
 - **The claim names each NFT's rule** (holder-proof §5).
@@ -587,7 +587,7 @@ Anchor does the first three before the program runs. From 4 on the checks are th
   - Such a claim is 334 bytes before its first NFT, and 67 for each Token Metadata NFT: two addresses, their two places in the instruction, and the rule index. 13 fit.
   - PIG-144 adds 66 bytes to every claim, for the position and the system program, and 33 to every NFT, for its receipt. That is PIG-133's rule with the 34 bytes of the event's two accounts: `400 + 100 × Token Metadata + 67 × Core ≤ 1,232` ([events](events.md), section 7).
   - The batch PIG-133 sized is 8 Token Metadata NFTs. It is 870 bytes of the 1,232 a transaction has today, and 1,200 bytes with what PIG-144 adds.
-  - In the tests a claim of 8 used about 22,000 compute units, and one of 13 about 30,000: some 1,500 for each NFT. An instruction has 200,000 by default. The receipts will be most of a claim's compute (PIG-133 §4.2), so PIG-144 measures again.
+  - In the tests a claim of 8 used about 20,000 compute units, and one of 13 about 26,000: some 1,200 for each NFT. An instruction has 200,000 by default. The receipts will be most of a claim's compute (PIG-133 §4.2), so PIG-144 measures again.
   - A claim needs no lookup table (PIG-133 §3).
 - **The clients don't place the NFTs' accounts.** The IDL has the five accounts of the table. A caller appends each NFT's accounts to the instruction that a client builds, read-only and in the claim's order ([releases](releases.md), section 2).
 
@@ -848,7 +848,7 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 | Accounts left over, and a claim without an NFT | Unspecified. The spike refused both. | `ClaimAccountsLeftOver` and `EmptyClaim` | Section 3: a claim's accounts come out even with its NFTs |
 | The raffle's address in a claim | Unspecified | Checked against the raffle's own creator and nonce | Every account of the program's is taken at its address (section 1) |
 | A claim's errors | One `RuleMismatch` for every part of the rule (the spike) | `MembershipRuleNotMet` for the rule, and one error each for the token account, for who holds it, for who controls it, and for the metadata | The claim page can say which: a look-alike, a sold pig, a listed one |
-| The event of a claim that enters nothing | "Emit `EntriesClaimed` with the new range(s)" (PIG-144) | Emitted from the first slice on, with the NFTs it proved and a range without an entry | Every instruction emits one event ([events](events.md), section 1). The fields that PIG-144 writes are zero until it lands. |
+| The event of a claim that enters nothing | "Emit `EntriesClaimed` with the new range(s)" (PIG-144) | Emitted from the first slice on, without an NFT and with a range of no entry | Every instruction emits one event ([events](events.md), section 1). What says that a claim entered something is empty or zero until PIG-144 lands: an event that named the NFTs a claim only proved would have a reader record receipts that don't exist. |
 
 ## 9. What the later issues have to keep true
 
@@ -893,7 +893,7 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 - **`claim_entries`, what landed (PIG-84) and has to stay.**
   - It calls `Config::require_not_paused` before every other check of its own, and reads nothing else of `Config`. It is open while `Raffle::is_live`.
   - Each NFT is checked against the raffle's own rule at its `rule_index`, and against no other. The cap and the bonus are the raffle's own too, once they are read.
-  - `MembershipRule::admits_token` is the whole of a Token Metadata NFT's proof: who holds it, who controls it, whose metadata it is, and the rule. It returns the mint, which is what the NFT's receipt derives from and what the event names.
+  - `MembershipRule::admits_token` is the whole of a Token Metadata NFT's proof: who holds it, who controls it, whose metadata it is, and the rule. It returns the mint, which is what the NFT's receipt derives from and what the event comes to name. Until a claim creates the receipt, it names none.
   - An NFT's accounts are taken in the claim's order, by the kind of its rule, and a claim's accounts come out even with its NFTs.
   - What the claim's tests pin as still open, each in a test that says which issue turns it around: nothing is entered, an NFT is proved as often as it is claimed, a raffle's creator claims, and a claim under a Core rule fails.
 - **The Core proof (PIG-143).**

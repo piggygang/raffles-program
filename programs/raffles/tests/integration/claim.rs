@@ -218,11 +218,12 @@ impl Claims {
         refused(&mut self.test, instruction, &wallet)
     }
 
-    /// The event of the wallet's claim with `nfts`, as far as PIG-84 takes
-    /// it: the NFTs it proved, in their order, and no entry. The range is
-    /// empty, where the raffle's next entry would start, and the position's
-    /// fields are zero: there is no position.
-    fn proved(&self, nfts: &[Nft]) -> EntriesClaimed {
+    /// The event of a claim by the wallet, as far as PIG-84 takes it,
+    /// whatever the claim proved: nothing was entered. It names no NFT,
+    /// since none has a receipt. The range is empty, where the raffle's next
+    /// entry would start, and the position's fields are zero: there is no
+    /// position.
+    fn nothing_entered(&self) -> EntriesClaimed {
         EntriesClaimed {
             raffle: self.raffle,
             wallet: self.wallet.pubkey(),
@@ -232,7 +233,7 @@ impl Claims {
             collections_seen: 0,
             bonus_awarded: false,
             total_entries: 0,
-            nfts: nfts.iter().map(|nft| nft.mint).collect(),
+            nfts: Vec::new(),
         }
     }
 
@@ -266,9 +267,11 @@ impl Claims {
 
 // What a claim does.
 
-/// A claim proves each of its NFTs, and says so in its event. It enters none
-/// yet: it creates no receipt and no position, and the raffle counts no
-/// entry. Those are PIG-144's, and this test changes with them.
+/// A claim proves each of its NFTs, and enters none yet: it creates no
+/// receipt and no position, and the raffle counts no entry. Its event says
+/// what was entered, which is nothing: no NFT, and a range without an entry.
+/// So a reader that folds the event records no receipt that doesn't exist.
+/// The entries are PIG-144's, and this test changes with them.
 #[test]
 fn a_claim_proves_its_nfts_and_enters_none_yet() {
     let mut claims = Claims::new();
@@ -283,7 +286,7 @@ fn a_claim_proves_its_nfts_and_enters_none_yet() {
     let events = sent.events();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].stack_height, 2);
-    assert_eq!(sent.event::<EntriesClaimed>(), claims.proved(&nfts));
+    assert_eq!(sent.event::<EntriesClaimed>(), claims.nothing_entered());
 
     // The raffle is as it was, byte for byte, and counts nothing.
     assert_eq!(
@@ -307,33 +310,6 @@ fn a_claim_proves_its_nfts_and_enters_none_yet() {
     assert_eq!(claims.test.lamports(&wallet), lamports_before);
 }
 
-/// The event names the NFTs in the order the claim gave them, each by its
-/// mint. The claim isn't passed a mint: an NFT's token account names it
-/// (PIG-133 §6).
-#[test]
-fn a_claim_names_its_nfts_in_the_order_it_was_given_them() {
-    let mut claims = Claims::new();
-    let nfts = [
-        claims.piggy(GIRL_GANG),
-        claims.piggy(SOL_GANG),
-        claims.piggy(GIRL_GANG),
-        claims.piggy(SOL_GANG),
-    ];
-    // Four NFTs of four mints.
-    for (place, nft) in nfts.iter().enumerate() {
-        assert!(nfts[..place].iter().all(|other| other.mint != nft.mint));
-    }
-
-    let event: EntriesClaimed = claims.claim(&nfts).event();
-
-    assert_eq!(event, claims.proved(&nfts));
-    let reversed: Vec<Nft> = nfts.iter().rev().cloned().collect();
-    assert_eq!(
-        claims.claim(&reversed).event::<EntriesClaimed>(),
-        claims.proved(&reversed)
-    );
-}
-
 /// A wallet holds an NFT in any token account of its own, not only in the
 /// associated one. The claim takes the account it is given.
 #[test]
@@ -348,12 +324,7 @@ fn an_nft_counts_in_any_token_account_of_the_wallets() {
         ..nft.clone()
     };
 
-    assert_eq!(
-        claims
-            .claim(std::slice::from_ref(&moved))
-            .event::<EntriesClaimed>(),
-        claims.proved(std::slice::from_ref(&moved))
-    );
+    claims.claim(std::slice::from_ref(&moved));
     // The associated account is still the wallet's, and empty.
     assert_eq!(claims.test.tokens(&nft.accounts[0]), 0);
     assert_eq!(claims.refused(&[nft]), u32::from(RaffleError::NftNotHeld));
@@ -370,11 +341,7 @@ fn nothing_keeps_an_nft_or_the_creator_out_yet() {
     let nft = claims.piggy(SOL_GANG);
 
     // The same NFT twice in one claim, and again in the next.
-    let twice = [nft.clone(), nft.clone()];
-    assert_eq!(
-        claims.claim(&twice).event::<EntriesClaimed>(),
-        claims.proved(&twice)
-    );
+    claims.claim(&[nft.clone(), nft.clone()]);
     claims.claim(std::slice::from_ref(&nft));
 
     // The raffle's creator, with a Piggy of its own.
@@ -692,11 +659,7 @@ fn a_delegated_nft_does_not_count_until_its_owner_revokes() {
 
     let delist = revoke(token_account, wallet.pubkey());
     let claim = claims.instruction(std::slice::from_ref(&nft));
-    let sent = claims.test.send(&[delist, claim], &[&wallet]);
-    assert_eq!(
-        sent.event::<EntriesClaimed>(),
-        claims.proved(std::slice::from_ref(&nft))
-    );
+    claims.test.send(&[delist, claim], &[&wallet]);
 
     // A delegate without an allowance moves nothing, and is no obstacle.
     // Token Metadata doesn't freeze the account for one either.
@@ -1352,12 +1315,12 @@ fn mainnets_rules_admit_mainnets_piggies() {
     ];
     let claim = |test: &mut Test, nfts: &[Nft]| {
         test.try_send(&[claim_entries(wallet.pubkey(), raffle, nfts)], &[&wallet])
-            .map(|sent| sent.event::<EntriesClaimed>().nfts)
+            .map(|_| ())
             .map_err(|failed| custom_error(&failed))
     };
     let not_met = Err(u32::from(RaffleError::MembershipRuleNotMet));
 
-    assert_eq!(claim(&mut test, &nfts), Ok(vec![sol, girl]));
+    assert_eq!(claim(&mut test, &nfts), Ok(()));
 
     // Each under the other collection's rule.
     let misfiled = [
@@ -1375,7 +1338,7 @@ fn mainnets_rules_admit_mainnets_piggies() {
         assert_eq!(account.data.len(), 607);
         account.data.resize(679, 0);
     });
-    assert_eq!(claim(&mut test, &nfts), Ok(vec![sol, girl]));
+    assert_eq!(claim(&mut test, &nfts), Ok(()));
 
     // The three assets on mainnet that name the creator and are no Piggy
     // (holder-proof §3). #293 and #835: the creator isn't verified.
@@ -1412,7 +1375,7 @@ fn mainnets_rules_admit_mainnets_piggies() {
     edit(&mut test, &sol_gang_metadata, |account| {
         account.data = piggy.data.clone()
     });
-    assert_eq!(claim(&mut test, &nfts), Ok(vec![sol, girl]));
+    assert_eq!(claim(&mut test, &nfts), Ok(()));
 }
 
 // A claim's size and its compute.
@@ -1503,15 +1466,15 @@ fn a_claim_of_the_batch_pig_133_sized_fits_a_transaction() {
     }
 
     // The batch runs, and so does the most that fits.
-    let proved = |claims: &Claims, count: usize| EntriesClaimed {
+    let emitted = EntriesClaimed {
         wallet,
-        ..claims.proved(&nfts[..count])
+        ..claims.nothing_entered()
     };
     let sent = claims.test.send(&transaction(&claims, BATCH), &[]);
-    assert_eq!(sent.event::<EntriesClaimed>(), proved(&claims, BATCH));
+    assert_eq!(sent.event::<EntriesClaimed>(), emitted);
     let units = sent.meta.compute_units_consumed;
     let sent = claims.test.send(&transaction(&claims, most), &[]);
-    assert_eq!(sent.event::<EntriesClaimed>(), proved(&claims, most));
+    assert_eq!(sent.event::<EntriesClaimed>(), emitted);
     let most_units = sent.meta.compute_units_consumed;
     println!(
         "claim_entries: {BATCH} Token Metadata NFTs took {units} compute units, and {most} took \

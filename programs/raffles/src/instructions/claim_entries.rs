@@ -53,8 +53,8 @@ pub struct ClaimEntries<'info> {
 /// enters none. The receipt that makes an NFT enter a raffle once, the
 /// wallet's position with its cap and its entry ranges, and the creator's
 /// exclusion are PIG-144, and the Full Gang bonus is PIG-145. Until they
-/// land a claim writes nothing: its event names the NFTs it proved, with a
-/// range of no entries.
+/// land a claim writes nothing, and its event says so: it names no NFT, and
+/// a range of no entries.
 pub fn handle_claim_entries<'info>(
     ctx: Context<'info, ClaimEntries<'info>>,
     rule_indexes: Vec<u8>,
@@ -69,37 +69,37 @@ pub fn handle_claim_entries<'info>(
 
     let wallet = ctx.accounts.wallet.key();
     let mut accounts = ctx.remaining_accounts.iter();
-    // An NFT brings an account at the least, so the accounts bound the list
-    // whatever the data claims.
-    let mut nfts = Vec::with_capacity(rule_indexes.len().min(ctx.remaining_accounts.len()));
     for &rule_index in &rule_indexes {
         let rule = raffle
             .membership_rules
             .get(usize::from(rule_index))
             .ok_or(RaffleError::InvalidRuleIndex)?;
-        let nft = match rule.kind()? {
+        match rule.kind()? {
             RuleKind::TmCreator => {
                 let (token, metadata) =
                     (next_account(&mut accounts)?, next_account(&mut accounts)?);
+                // The mint this returns is the NFT. Its receipt derives from
+                // it, and the event names it, once a claim enters what it
+                // proves (PIG-144).
                 rule.admits_token(
                     &wallet,
                     (token.owner, &token.try_borrow_data()?),
                     (metadata.owner, &metadata.try_borrow_data()?),
-                )?
+                )?;
             }
             // The program takes such a rule into `Config`, and can't prove
             // an asset under one yet: PIG-143.
             RuleKind::CoreCollection => return err!(RaffleError::InvalidRuleKind),
-        };
-        nfts.push(nft);
+        }
     }
     require!(
         accounts.next().is_none(),
         RaffleError::ClaimAccountsLeftOver
     );
 
-    // Nothing is entered yet (PIG-144): the range is empty, where the next
-    // entry would start, and no position has a field to report.
+    // Nothing is entered yet (PIG-144), and the event says what was entered:
+    // no NFT, since none has a receipt, and an empty range where the next
+    // entry would start. No position has a field to report.
     emit_cpi!(EntriesClaimed {
         raffle: raffle.key(),
         wallet,
@@ -112,7 +112,7 @@ pub fn handle_claim_entries<'info>(
         collections_seen: 0,
         bonus_awarded: false,
         total_entries: raffle.total_entries,
-        nfts,
+        nfts: Vec::new(),
     });
     Ok(())
 }

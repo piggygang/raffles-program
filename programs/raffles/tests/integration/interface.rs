@@ -244,9 +244,8 @@ struct Ran {
     prizes: [(PrizeKind, Pubkey); 2],
     /// The token's raffle, and the asset's.
     raffles: [Pubkey; 2],
-    /// The wallet that claimed in the token's raffle, and the NFT it claimed
-    /// with.
-    claim: (Pubkey, Pubkey),
+    /// The wallet that claimed in the token's raffle.
+    claimed_by: Pubkey,
 }
 
 /// Each of the eleven instructions the program has so far: a config made and
@@ -341,7 +340,7 @@ fn every_instruction() -> Ran {
             (PrizeKind::CoreCollection, collection),
         ],
         raffles: [create.raffle, create_core.raffle],
-        claim: (holder.pubkey(), nft),
+        claimed_by: holder.pubkey(),
     }
 }
 
@@ -419,11 +418,12 @@ fn the_client_reads_each_event_from_its_transaction() {
         );
     }
 
-    // The claim names its raffle, its wallet and the NFT it proved.
+    // The claim names its raffle and its wallet. It entered nothing yet, so
+    // it names no NFT.
     let claimed = decode_event::<EntriesClaimed>(&events(4)[0].data);
     assert_eq!(
         (claimed.raffle, claimed.wallet, claimed.nfts),
-        (ran.raffles[0], ran.claim.0, vec![ran.claim.1])
+        (ran.raffles[0], ran.claimed_by, Vec::new())
     );
 
     // And the client reads each of them: the eleven instructions' ten kinds.
