@@ -7,8 +7,9 @@
 
 use {
     anchor_lang::{
-        prelude::Pubkey, solana_program::instruction::Instruction, Discriminator, Event,
-        InstructionData, ToAccountMetas,
+        prelude::Pubkey,
+        solana_program::instruction::{AccountMeta, Instruction},
+        Discriminator, Event, InstructionData, ToAccountMetas,
     },
     raffles_client::{client, events, parsers, pda, read_event, types, EVENT_TAG, ID, IDL},
 };
@@ -360,6 +361,84 @@ fn the_accounts_of_create_core_raffle_are_where_the_idl_derives_them() {
         account("mpl_core_program")["address"],
         "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
     );
+}
+
+/// `claim_entries` takes `Config` at its one address, and the raffle at the
+/// address of the raffle's own creator and nonce: an address made of the
+/// account's own fields, as a prize's entry is, which the caller passes.
+/// Those are all the IDL knows. Each NFT of a claim brings its accounts after
+/// the instruction's own, and a caller appends them to what the client
+/// builds.
+#[test]
+fn the_accounts_of_claim_entries_are_its_own_and_a_callers_nfts() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let (creator, nonce) = (key(7), 0x0807_0605_0403_0201_u64);
+    let value = |path: &str| match path {
+        "raffle.creator" => creator.to_bytes().to_vec(),
+        "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+    let at = |account: &str| derived(&idl, "claim_entries", account, &value);
+
+    assert_eq!(at("config"), pda::config());
+    assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+
+    let listed: Vec<&str> = idl["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["name"] == "claim_entries")
+        .unwrap()["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|account| account["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listed,
+        ["wallet", "config", "raffle", "event_authority", "program"]
+    );
+
+    // A claim with one Token Metadata NFT, under the raffle's first rule: the
+    // wallet's token account and the mint's metadata, which nobody writes
+    // and nobody signs for.
+    let (wallet, raffle, token_account, mint) =
+        (key(1), pda::raffle(&creator, nonce).0, key(2), key(3));
+    let mut accounts = client::accounts::ClaimEntries {
+        wallet,
+        config: pda::config().0,
+        raffle,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    }
+    .to_account_metas(None);
+    assert_eq!(accounts.len(), listed.len());
+    accounts.push(AccountMeta::new_readonly(token_account, false));
+    accounts.push(AccountMeta::new_readonly(
+        pda::token_metadata(&mint).0,
+        false,
+    ));
+    let instruction = Instruction::new_with_bytes(
+        ID,
+        &client::args::ClaimEntries {
+            rule_indexes: vec![0],
+        }
+        .data(),
+        accounts,
+    );
+
+    // The discriminator, the count and the one index.
+    assert_eq!(instruction.data.len(), 8 + 4 + 1);
+    // The client's parser reads the instruction's own accounts, and passes
+    // over the NFTs' after them.
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::ClaimEntries { accounts, args }) => {
+            assert_eq!((accounts.wallet, accounts.raffle), (wallet, raffle));
+            assert_eq!(args.rule_indexes, vec![0]);
+        }
+        _ => panic!("not read as a ClaimEntries"),
+    }
 }
 
 /// An optional account that isn't there is the program's own address in its

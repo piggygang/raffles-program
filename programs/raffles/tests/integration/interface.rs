@@ -13,12 +13,12 @@
 use {
     crate::{
         harness::{
-            accept_authority, allowlist_add, allowlist_remove, create_core_raffle,
+            accept_authority, allowlist_add, allowlist_remove, claim_entries, create_core_raffle,
             create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
-            creator_remove, decode_event, label, set_authority, settings, terms, update_config,
-            Emitted, Sent, Test,
+            creator_remove, decode_event, label, piggy_rules, set_authority, settings, terms,
+            update_config, Emitted, Nft, Sent, Test, SOL_GANG,
         },
-        metaplex::{core_collection, core_collection_asset, give, token},
+        metaplex::{core_collection, core_collection_asset, give, piggy, token},
     },
     anchor_lang::{
         prelude::Pubkey,
@@ -34,11 +34,12 @@ use {
             RaffleClosed, RaffleCreated,
         },
         state::{
-            Config, ConfigUpdate, CreatorEntry, EntryPosition, EntryRange, EntryReceipt,
-            EscrowKind, MembershipRule, PrizeEntry, PrizeKind, Raffle,
+            Config, ConfigSettings, ConfigUpdate, CreatorEntry, EntryPosition, EntryRange,
+            EntryReceipt, EscrowKind, MembershipRule, PrizeEntry, PrizeKind, Raffle,
         },
     },
     raffles_client::{parsers, pda, read_event, EVENT_TAG},
+    solana_keypair::Keypair,
     solana_signer::Signer,
 };
 
@@ -232,7 +233,8 @@ fn the_client_reads_the_events_the_program_emits() {
 struct Ran {
     /// The transactions, in the order they ran: the config's init; the
     /// pause, with a wallet added and two prizes listed; the token's create;
-    /// the asset's create; the removes, with the authority handed on.
+    /// the asset's create; a claim in the token's raffle; the removes, with
+    /// the authority handed on.
     sent: Vec<Sent>,
     /// The config, the wallet's entry, the token's and the two raffles as
     /// the program stored them.
@@ -242,12 +244,16 @@ struct Ran {
     prizes: [(PrizeKind, Pubkey); 2],
     /// The token's raffle, and the asset's.
     raffles: [Pubkey; 2],
+    /// The wallet that claimed in the token's raffle, and the NFT it claimed
+    /// with.
+    claim: (Pubkey, Pubkey),
 }
 
-/// Each of the ten instructions the program has so far: a config made and
+/// Each of the eleven instructions the program has so far: a config made and
 /// changed, a wallet added to the Creator Registry and a prize of each path
 /// to the Prize Allowlist, a raffle created for a token and one for a Core
-/// asset, the entries removed again, and the authority handed on.
+/// asset, a claim in the first of them, the entries removed again, and the
+/// authority handed on.
 fn every_instruction() -> Ran {
     let mut test = Test::new();
     let deployer = test.deployer.insecure_clone();
@@ -260,8 +266,15 @@ fn every_instruction() -> Ran {
     let collection = core_collection(&mut test);
     let asset = core_collection_asset(&mut test, collection, wallet);
     let create_core = create_core_raffle_accounts(wallet, 8, asset, collection);
+    // The config's rules name a creator whose key is at hand, so that a
+    // Piggy can be made for the claim.
+    let piggy_creator = Keypair::new();
+    let membership_rules = piggy_rules(piggy_creator.pubkey(), test.payer.pubkey(), collection);
 
-    let mut sent = vec![test.init_config(settings(0))];
+    let mut sent = vec![test.init_config(ConfigSettings {
+        membership_rules,
+        ..settings(0)
+    })];
     // A pause doesn't keep the authority from seeding the registries.
     sent.push(test.send(
         &[
@@ -294,6 +307,13 @@ fn every_instruction() -> Ran {
     // A transaction of its own each: the two don't fit one.
     sent.push(test.send(&[create_raffle(&create, 7, 400, &terms)], &[&creator]));
     sent.push(test.send(&[create_core_raffle(&create_core, 8, &terms)], &[&creator]));
+    let holder = test.stranger();
+    let nft = piggy(&mut test, &piggy_creator, "PSG", holder.pubkey());
+    let claimed = [Nft::token(SOL_GANG, &holder.pubkey(), &nft)];
+    sent.push(test.send(
+        &[claim_entries(holder.pubkey(), create.raffle, &claimed)],
+        &[&holder],
+    ));
     let accounts = [
         pda::config().0,
         pda::creator_entry(&wallet).0,
@@ -321,6 +341,7 @@ fn every_instruction() -> Ran {
             (PrizeKind::CoreCollection, collection),
         ],
         raffles: [create.raffle, create_core.raffle],
+        claim: (holder.pubkey(), nft),
     }
 }
 
@@ -343,7 +364,7 @@ fn the_client_reads_each_event_from_its_transaction() {
             sent.events().iter().map(kind).collect()
         })
         .collect();
-    let expected: [&[&[u8]]; 5] = [
+    let expected: [&[&[u8]]; 6] = [
         &[ConfigInitialized::DISCRIMINATOR],
         &[
             ConfigUpdated::DISCRIMINATOR,
@@ -353,6 +374,7 @@ fn the_client_reads_each_event_from_its_transaction() {
         ],
         &[RaffleCreated::DISCRIMINATOR],
         &[RaffleCreated::DISCRIMINATOR],
+        &[EntriesClaimed::DISCRIMINATOR],
         &[
             CreatorRemoved::DISCRIMINATOR,
             PrizeDelisted::DISCRIMINATOR,
@@ -369,7 +391,7 @@ fn the_client_reads_each_event_from_its_transaction() {
     // Two events of one kind are told apart by what they name: each prize
     // has its own add and its own remove, and each raffle its own create.
     let events = |transaction: usize| ran.sent[transaction].events();
-    let (listed, delisted) = (events(1), events(4));
+    let (listed, delisted) = (events(1), events(5));
     for (place, (kind, address)) in ran.prizes.into_iter().enumerate() {
         assert_eq!(
             decode_event::<PrizeAllowlisted>(&listed[2 + place].data),
@@ -397,7 +419,14 @@ fn the_client_reads_each_event_from_its_transaction() {
         );
     }
 
-    // And the client reads each of them: the ten instructions' nine kinds.
+    // The claim names its raffle, its wallet and the NFT it proved.
+    let claimed = decode_event::<EntriesClaimed>(&events(4)[0].data);
+    assert_eq!(
+        (claimed.raffle, claimed.wallet, claimed.nfts),
+        (ran.raffles[0], ran.claim.0, vec![ran.claim.1])
+    );
+
+    // And the client reads each of them: the eleven instructions' ten kinds.
     for event in ran.sent.iter().flat_map(Sent::events) {
         let data = [EVENT_TAG, &event.data].concat();
         assert!(matches!(read_event(&data), Some(Ok(_))));

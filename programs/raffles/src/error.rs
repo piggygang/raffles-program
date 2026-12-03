@@ -77,6 +77,24 @@ pub enum RaffleError {
     PrizePermanentDelegate,
     #[msg("the Core prize or its collection has an external plugin")]
     PrizeExternalPlugin,
+    #[msg("the raffle isn't taking entries: it has ended, or it isn't active")]
+    RaffleNotLive,
+    #[msg("the claim names no NFT")]
+    EmptyClaim,
+    #[msg("an NFT's rule index names no membership rule of the raffle")]
+    InvalidRuleIndex,
+    #[msg("an NFT's token account isn't a token account of the classic Token program")]
+    InvalidTokenAccount,
+    #[msg("the signer doesn't hold the NFT: the token account isn't its own, or doesn't hold exactly one token")]
+    NftNotHeld,
+    #[msg("the NFT's token account is frozen, or a delegate can move the NFT")]
+    NftDelegatedOrFrozen,
+    #[msg("an NFT's metadata account isn't Token Metadata's account for its mint")]
+    InvalidNftMetadata,
+    #[msg("the NFT doesn't meet its membership rule")]
+    MembershipRuleNotMet,
+    #[msg("accounts are left over after the claim's last NFT")]
+    ClaimAccountsLeftOver,
 }
 
 #[cfg(test)]
@@ -123,6 +141,15 @@ mod tests {
         RaffleError::PrizeUnknownPlugin,
         RaffleError::PrizePermanentDelegate,
         RaffleError::PrizeExternalPlugin,
+        RaffleError::RaffleNotLive,
+        RaffleError::EmptyClaim,
+        RaffleError::InvalidRuleIndex,
+        RaffleError::InvalidTokenAccount,
+        RaffleError::NftNotHeld,
+        RaffleError::NftDelegatedOrFrozen,
+        RaffleError::InvalidNftMetadata,
+        RaffleError::MembershipRuleNotMet,
+        RaffleError::ClaimAccountsLeftOver,
     ];
 
     #[test]
@@ -160,5 +187,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::InvalidDescription), 6031);
         assert_eq!(u32::from(RaffleError::PrizeUnknownPlugin), 6032);
         assert_eq!(u32::from(RaffleError::PrizeExternalPlugin), 6034);
+        assert_eq!(u32::from(RaffleError::RaffleNotLive), 6035);
+        assert_eq!(u32::from(RaffleError::ClaimAccountsLeftOver), 6043);
     }
 }

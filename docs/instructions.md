@@ -2,15 +2,15 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle`, PIG-142 for `create_core_raffle` |
-| Date | 2026-11-17, 2026-11-28 for the registries, 2026-11-30 for `create_raffle`, and 2026-12-02 for `create_core_raffle` |
+| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle`, PIG-142 for `create_core_raffle`, PIG-84 for `claim_entries` |
+| Date | 2026-11-17, 2026-11-28 for the registries, 2026-11-30 for `create_raffle`, 2026-12-02 for `create_core_raffle`, and 2026-12-03 for `claim_entries` |
 | Code | `programs/raffles/src/instructions`, `state/config.rs`, `state/membership_rule.rs`, `state/creator_entry.rs`, `state/prize_entry.rs`, `state/raffle.rs` and `error.rs` |
-| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. `create_core_raffle`, the same for a Metaplex Core asset, which the Raffle comes to own. Every other instruction lands with its own issue, and gets its section here. |
-| Built on | Spec 1.6 §7, §8, §10 and §11, registries §3 to §7, holder-proof §5, prize escrow §3 to §5, rules §2 to §7, the PIG-114 spike, the [account model](account-model.md) and the [events](events.md) |
+| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. `create_core_raffle`, the same for a Metaplex Core asset, which the Raffle comes to own. `claim_entries`, as far as PIG-84 takes it: when a raffle takes a claim, how a claim's batch of NFTs is read, and what makes a Token Metadata NFT a Piggy that its wallet holds. It proves its NFTs and enters none: PIG-143 adds the proof of a Core asset, PIG-144 the receipts, the positions, the cap and the creator's exclusion, and PIG-145 the Full Gang bonus. Every other instruction lands with its own issue, and gets its section here. |
+| Built on | Spec 1.6 §5 to §8, §10 and §11, registries §3 to §7, holder-proof §3 to §5, prize escrow §3 to §5, rules §2 to §7, the PIG-114 and PIG-133 spikes, the [account model](account-model.md) and the [events](events.md) |
 
 ## Summary
 
-- **Ten instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on. `creator_add` and `creator_remove` keep the Creator Registry, and `allowlist_add` and `allowlist_remove` the Prize Allowlist. `create_raffle` creates a raffle and escrows its prize, a token, and `create_core_raffle` does the same for a Metaplex Core asset (section 2).
+- **Eleven instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on. `creator_add` and `creator_remove` keep the Creator Registry, and `allowlist_add` and `allowlist_remove` the Prize Allowlist. `create_raffle` creates a raffle and escrows its prize, a token, and `create_core_raffle` does the same for a Metaplex Core asset. `claim_entries` proves a batch of a wallet's NFTs against a raffle's membership rules (section 2).
 - **Only the program's upgrade authority can run `init_config`.** It is the one key known to be ours when the program is deployed, so nobody can create the config ahead of us (section 3).
 - **`update_config` changes the settings it names and no other.** A pause is 7 bytes of arguments, and can't undo a change that landed while it waited for its signatures (section 4).
 - **The authority moves in two steps.** The successor has to sign before it is the authority, so an address that can't sign never becomes one (section 7).
@@ -20,10 +20,12 @@
 - **A raffle is created on its terms.** The creator sets when it ends and its entry cap, within what `Config` allows, and gives its rules document's hash and URI, its title and a description (sections 3 and 4).
 - **A raffle has the end, the cap and the Full Gang bonus that its create states.** The create states them as the rules document gives them, and fails when `Config` doesn't allow them. A change of `Config` after the document was written fails only a create whose terms it no longer allows, and gives no raffle another end, cap or bonus. The program checks the terms against `Config`, and not against the document, which it can't read (section 3).
 - **The creator pays for the draw at create.** The program moves the draw fee into the raffle's vault: 15,515,720 lamports at today's rent, for three randomness requests. No argument sets it, so no raffle exists that paid less (section 3).
-- **Nothing follows a create yet.** No instruction enters a raffle, draws it or returns its prize. Until they land, this build isn't one to deploy (section 3).
+- **A claim is a batch of NFTs, each checked against the rule it names.** The rules are the raffle's own copy. A Token Metadata NFT is a Piggy when the rule's creator has verified it, under the rule's update authority and symbol, and it is no print of another NFT. The wallet that signs has to hold it and control it alone. One NFT that fails fails the claim (section 3).
+- **`claim_entries` isn't complete.** It proves each NFT and enters none: it creates no receipt and no position, and counts no entry. It proves no Core asset either. PIG-143, PIG-144 and PIG-145 add those (section 3).
+- **Nothing follows a create yet.** A claim enters nothing, and no instruction draws a raffle or returns its prize. Until they land, this build isn't one to deploy (section 3).
 - **A config edit reaches later raffles only,** and so does a registry change. A raffle copies the rules, the bonus and the bounds when it is created, with the cap its creator set, and keeps no reference to an entry. The pause flag and the authority are read live (section 5).
 - **Each instruction emits one event,** as an inner instruction ([events](events.md)).
-- **The authority's eight stay open while the program is paused,** and the two creates are blocked (section 5).
+- **The authority's eight stay open while the program is paused,** and the two creates and `claim_entries` are blocked (section 5).
 - **The tests hold the tables here to the code.** An instruction, an account, an argument or an error can't differ between the two (section 10).
 - **Where the design documents left a choice, section 8 records it,** and section 9 lists what each later issue has to keep true.
 
@@ -31,20 +33,22 @@
 
 - **The data** is the instruction's 8-byte discriminator, then its arguments in Borsh, little-endian. A discriminator is the first 8 bytes of `sha256("global:<name>")`.
 - **The accounts** come in the order of the instruction's table in section 3. The IDL has the same order, and both released clients build from it ([releases](releases.md)).
+- **`claim_entries` takes more accounts than its table has:** those of each NFT it claims with, after its own. The IDL doesn't list them, so a caller appends them to what a client builds (section 3).
 - **An instruction that emits ends with two accounts:** the event authority and the program itself ([events](events.md), section 1). The TypeScript client fills both in, and the Rust client has `pda::event_authority`.
 - **"Signer" means a signature the runtime vouches for.** A wallet signs the transaction. A program's address, such as a Squads vault, signs when its program calls the instruction for it (section 7).
-- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. A registry entry's address derives from the instruction's arguments ([account model](account-model.md), section 2), and `allowlist_add`'s `prize` is the account at its `address` argument. `create_raffle` derives the raffle from its creator and its `nonce`, the vault from the raffle, and the creator's entry, the prize's metadata and the escrow from its other accounts. `create_core_raffle` derives the raffle, the vault and the creator's entry the same way, and takes `prize_collection` at the address its `prize_entry` names. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
+- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. A registry entry's address derives from the instruction's arguments ([account model](account-model.md), section 2), and `allowlist_add`'s `prize` is the account at its `address` argument. `create_raffle` derives the raffle from its creator and its `nonce`, the vault from the raffle, and the creator's entry, the prize's metadata and the escrow from its other accounts. `create_core_raffle` derives the raffle, the vault and the creator's entry the same way, and takes `prize_collection` at the address its `prize_entry` names. `claim_entries` takes the raffle at the address of the raffle's own creator and nonce. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
 - **An optional account that isn't passed** is the program's own address in its place: Anchor's convention, which both clients follow. `create_raffle` has two, and `create_core_raffle` one.
 - **Errors.** The program's own start at 6000 (section 6). Anchor's account checks keep Anchor's numbers:
 
-  - 102 `InstructionDidNotDeserialize`: the data doesn't read as the instruction's arguments. For a create, a string that isn't UTF-8, or data that stops short.
+  - 102 `InstructionDidNotDeserialize`: the data doesn't read as the instruction's arguments. For a create, a string that isn't UTF-8, or data that stops short. For a claim, data that stops short of its rule indexes.
+  - 3005 `AccountNotEnoughKeys`: the instruction has fewer accounts than it takes. For a claim, fewer than its NFTs bring (section 3).
   - 3010 `AccountNotSigner`: an account that has to sign didn't.
-  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet, or a remove names an entry that doesn't exist. For a create, there is no `PrizeEntry` at `prize_entry`.
-  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's. For a remove, the entry's address holds lamports that someone sent there, and no entry. For a create, `prize_entry` isn't the program's. For `create_raffle`, `prize_mint` or `creator_token` isn't the classic Token program's: a Token-2022 mint, for one.
-  - 3002 `AccountDiscriminatorMismatch`: the account in `Config`'s place, or in an entry's for a remove, is the program's but of another type. So is the one in `prize_entry`'s place for a create.
+  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet, or a remove names an entry that doesn't exist. For a create, there is no `PrizeEntry` at `prize_entry`. For a claim, there is nothing at `raffle`.
+  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's. For a remove, the entry's address holds lamports that someone sent there, and no entry. For a create, `prize_entry` isn't the program's. For `create_raffle`, `prize_mint` or `creator_token` isn't the classic Token program's: a Token-2022 mint, for one. For a claim, `raffle` isn't the program's.
+  - 3002 `AccountDiscriminatorMismatch`: the account in `Config`'s place, or in an entry's for a remove, is the program's but of another type. So is the one in `prize_entry`'s place for a create, and the one in `raffle`'s for a claim.
   - 3011 `AccountNotSystemOwned`: the account in `vault`'s place for a create isn't the system program's.
   - 2000 `ConstraintMut`: an account that the instruction writes without creating it isn't passed as writable. For a create that is the creator and the vault, with the creator's token account for `create_raffle` and the asset for `create_core_raffle`.
-  - 2006 `ConstraintSeeds`: the account in `Config`'s place is a config at another address, or the one in an entry's place isn't at the address the arguments derive. For `init_config`, any other address. For a create, an account that isn't at the address its row derives.
+  - 2006 `ConstraintSeeds`: the account in `Config`'s place is a config at another address, or the one in an entry's place isn't at the address the arguments derive. For `init_config`, any other address. For a create, an account that isn't at the address its row derives. For a claim, a `Raffle` that isn't at the address of its own creator and nonce.
   - 2012 `ConstraintAddress`: `program_data` isn't this program's ProgramData account, the event authority isn't the program's, `allowlist_add`'s `prize` isn't the account at `address`, or `create_core_raffle`'s `prize_collection` isn't the account at its entry's `address`.
   - 2014 `ConstraintTokenMint` and 2015 `ConstraintTokenOwner`: a token account that `create_raffle` takes isn't of the prize's mint, or isn't its owner's.
   - 3014 `AccountNotAssociatedTokenAccount`: the token account in `escrow`'s place is the Raffle's, and not its associated one.
@@ -69,8 +73,9 @@
 | `allowlist_remove` | `1e1453d2bc9bd3a3` | `Config.authority` | Closes a `PrizeEntry` | `PrizeDelisted` |
 | `create_raffle` | `e2ce9f22d5cf627e` | The creator: `Config.authority`, or a wallet of the Creator Registry | Creates a `Raffle`, and its token escrow unless it exists, and funds its draw-fee vault | `RaffleCreated` |
 | `create_core_raffle` | `ddd4957f3b53d6b7` | The creator, as for `create_raffle` | Creates a `Raffle`, makes it the owner of the prize, a Core asset, and funds its draw-fee vault | `RaffleCreated` |
+| `claim_entries` | `7f90385a1d119168` | The wallet that holds the NFTs | Nothing yet: the entries land with PIG-144 | `EntriesClaimed` |
 
-No instruction closes `Config`. Only the two creates touch a raffle, and they read the registries and `Config` without writing them.
+No instruction closes `Config`. Only the two creates write a raffle, and they read the registries and `Config` without writing them. `claim_entries` reads a raffle and `Config`, and writes neither.
 
 ## 3. Accounts and checks
 
@@ -341,8 +346,8 @@ Anchor does the first eight before the program runs: it reads the arguments and 
 
 It moves `prize_amount` of the prize from `creator_token` to `escrow` and the draw fee from `creator` to `vault`, and emits `RaffleCreated`, which carries the description as well.
 
-- **Nothing follows a create yet** (PIG-84, PIG-83, PIG-82).
-  - No instruction enters a raffle, draws it or moves its prize. `claim_entries` is PIG-84 and the draw PIG-83. `reclaim_prize`, which returns the prize of a raffle that ended without an entry, is PIG-82.
+- **Nothing follows a create yet** (PIG-144, PIG-83, PIG-82).
+  - No instruction enters a raffle, draws it or moves its prize. `claim_entries` proves the NFTs of a claim and enters none: the entries are PIG-144 (below). The draw is PIG-83. `reclaim_prize`, which returns the prize of a raffle that ended without an entry, is PIG-82.
   - So this build isn't one to deploy. A prize escrowed with it stays in escrow, and its draw fee in the vault, until a program that has those instructions is deployed in its place. That holds for a token and for a Core asset.
 - **The registries are read here, and nowhere else.** The create reads both entries and writes neither, and the Raffle holds no reference to them. Removing a creator or delisting a prize gates the next create, and changes nothing for a raffle that exists (spec E-C6, E-C7).
 - **The authority needs no entry, and gets no way around the allowlist** (registries RD4, RD5). The authority is whoever `Config.authority` names when the create runs. The event's `created_by_authority` says which way the creator was admitted, and its `allowlist_kind` and `allowlist_address` which entry admitted the prize.
@@ -494,9 +499,101 @@ Anchor does the first seven before the program runs, as for `create_raffle`. Fro
   - With every string at its longest, a partner's largest create makes a `vault_transaction_create` of 1,118 bytes, and a DAO Drop's two instructions one of 1,138: about a hundred bytes less than a token prize takes.
   - In the tests the transaction that executes one used about 85,000 to 110,000 compute units.
 
+### claim_entries
+
+Claims entries in a raffle with a batch of the signer's NFTs, while the raffle is live. Argument: `rule_indexes`, a `Vec<u8>` with one byte per NFT: the place of the membership rule that the NFT is claimed under, among the raffle's three. As far as PIG-84 takes it, the instruction proves each NFT and enters none.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `wallet` | no | yes | The wallet that holds every NFT of the claim |
+| 1 | `config` | no | no | `Config` |
+| 2 | `raffle` | no | no | The `Raffle` to enter, at `[b"raffle", creator, nonce]` of its own creator and nonce |
+| 3 | `event_authority` | no | no | The event authority |
+| 4 | `program` | no | no | The raffles program |
+
+- **Each NFT's accounts follow these five,** in the order of `rule_indexes`. None of them is written, and none signs. The kind of an NFT's rule says which accounts it brings ([account model](account-model.md), section 5):
+
+  | `kind` | `RuleKind` | The NFT brings |
+  | ---: | --- | --- |
+  | 0 | `TmCreator` | The wallet's token account for the NFT, then Token Metadata's account for the NFT's mint |
+  | 1 | `CoreCollection` | Nothing yet: the proof of a Core asset is PIG-143 |
+
+- **The mint isn't passed.** The rule reads nothing of it, and the token account names it (PIG-133 §6).
+
+**It fails** at the first of these that holds, in this order:
+
+1. with Anchor's `InstructionDidNotDeserialize`, when the data doesn't read as `rule_indexes`: it stops short of the count, or of the indexes the count announces.
+2. with Anchor's error for an account that isn't what its row says (section 1): `wallet` didn't sign, `Config` isn't there, or the account at `raffle` isn't a `Raffle` of the program's.
+3. with Anchor's `ConstraintSeeds`, unless `config` is at its one address, and `raffle` at the address of its own creator and nonce.
+4. with `Paused`, while the program is paused (section 5).
+5. with `RaffleNotLive`, unless the raffle is Active and the cluster time is before its `end_ts` (spec E-E6).
+6. with `EmptyClaim`, when `rule_indexes` is empty.
+7. for each NFT, in the claim's order:
+    1. with `InvalidRuleIndex`, unless its rule index is 0, 1 or 2.
+    2. with `InvalidRuleKind`, when its rule is a `CoreCollection`'s: this build proves no Core asset (PIG-143).
+    3. with Anchor's `AccountNotEnoughKeys`, when the claim has fewer than two accounts left for it.
+    4. with `InvalidTokenAccount`, unless the first of the two is a token account of the classic Token program.
+    5. with `NftNotHeld`, unless that account is `wallet`'s own and holds exactly one token.
+    6. with `NftDelegatedOrFrozen`, when the account is frozen, or has a delegate that can move the token.
+    7. with `InvalidNftMetadata`, unless the second is Token Metadata's account for the mint that the token account names.
+    8. with `MembershipRuleNotMet`, unless that metadata has the rule's update authority, the rule's symbol, and the rule's creator among its creators, verified, and isn't a print's.
+8. with `ClaimAccountsLeftOver`, when accounts are left after the last NFT's.
+
+Anchor does the first three before the program runs. From 4 on the checks are the program's own.
+
+**It writes** nothing yet. It emits `EntriesClaimed` with the NFTs it proved, each by its mint, in the claim's order.
+
+- **It isn't complete** (PIG-143, PIG-144, PIG-145).
+  - It proves each NFT, and enters none. A claim creates no account and changes none, and the raffle's `total_entries` stays where it is.
+  - PIG-144 adds what makes a proved NFT an entry: the NFT's `EntryReceipt`, the wallet's `EntryPosition` with its cap and its entry ranges, and the raffle's counts. With them the position and the system program join the instruction's accounts, each NFT brings its receipt after its own accounts, and `wallet` and `raffle` become writable. It also keeps a raffle's creator out (spec E-E12).
+  - PIG-143 adds the proof of a Core asset, and PIG-145 the Full Gang bonus.
+  - Until PIG-144 lands, nothing keeps an NFT from being proved again, in the same claim or in the next, and a raffle's creator claims like any wallet. Nothing is entered either way.
+  - The event says as much. Its `nfts` are the NFTs the claim proved. Its `range` holds no entry, and the fields named like a position's are zero: there is no position ([events](events.md), section 7).
+  - So this build still isn't one to deploy (`create_raffle`, above).
+- **A claim is checked against the raffle's own rules** (spec D14, E-A2). The raffle copied `Config`'s three rules when it was created. A claim reads those, and nothing of `Config` but the pause flag. Rules that the authority changes afterwards reach the raffles created after the change: an NFT that was a Piggy stays one in a raffle that exists, and one that became a Piggy isn't one there.
+- **The claim names each NFT's rule** (holder-proof §5).
+  - A rule's place among the three is its index. Under mainnet's rules 0 is SOL Gang's, 1 Girl Gang's and 2 Piggy Gang's.
+  - The program checks an NFT against the rule at its index and against no other. It searches nothing.
+  - A Piggy claimed under another collection's rule fails. The place of its rule is the bit it sets in the wallet's `collections_seen`, so the wrong rule would count it for the wrong collection.
+- **What makes a Token Metadata NFT a Piggy** (spec D19, holder-proof §4).
+  - The rule's creator is among the metadata's creators with its verified flag set, at whatever place. Token Metadata sets that flag with the creator's own signature and with nothing else, so it is the one thing a look-alike can't have.
+  - The metadata's update authority is the rule's, and its symbol is the rule's. Anyone can write a symbol, and hand an update authority to any address. The two prove nothing alone: they tell one creator's collections apart, SOL Gang from Girl Gang, and both from that creator's other pieces.
+  - The symbol is compared as text: exactly, case included, without the zero bytes at its end. Token Metadata padded a symbol to ten bytes when the Piggies were minted, and doesn't promise to keep the padding.
+  - Nothing else of the metadata is read: not the collection, which no Piggy has, nor the account's size, which is one of two (holder-proof §3). The program reads the account from its start through its token standard, each field where the lengths before it put it, and nothing after.
+  - The program can't tell whether a rule names the Piggies. The authority vouches for that when it sets the rules (section 4). Whoever holds the creator's key can make a Piggy (holder-proof §4).
+- **A print of a Piggy is no Piggy.**
+  - The verified flag takes the creator's signature on the NFT itself. Token Metadata also copies an NFT's creators, their flags included, onto every edition that the NFT's holder prints from it. The holder prints alone, as far as the NFT's print supply goes, and names any address as the print's update authority: that address signs nothing.
+  - So a print of a Piggy has the creator verified, the rule's update authority and its symbol, under a mint of its own. Counted as a Piggy, it would be one more for every edition its holder prints.
+  - Token Metadata gives every print the token standard of an edition: `NonFungibleEdition`, or `ProgrammableNonFungibleEdition` for a programmable NFT's. A print's own update authority can't change that. The program refuses both, with `MembershipRuleNotMet`.
+  - A Piggy has the standard `NonFungible`, or none: 5,024 of them were minted before Token Metadata had token standards (holder-proof §3). Both pass.
+  - A Piggy whose master edition prints nothing has no print at all. Whether mainnet's can be printed is worth reading off the chain (section 9). The program doesn't rely on the answer.
+- **The metadata is the mint's, without its address** (PIG-133 §6).
+  - The claim isn't passed the mint, and derives no address.
+  - The token account names the mint. The metadata is an account that Token Metadata owns, that it keys as a metadata account, and that names the same mint.
+  - Token Metadata creates a mint's metadata at one address and writes the mint into it. So the three make the account that mint's metadata, and deriving the address would say nothing more.
+  - A copy of a Piggy's metadata under another program fails with `InvalidNftMetadata`. So do another mint's metadata, another account of Token Metadata's, and what Token Metadata leaves of a burned NFT's metadata: one byte.
+- **The wallet holds the NFT, and controls it alone** (spec §6, E-E4).
+  - The token account is of the classic Token program, the signer's own, with exactly one token. Any token account of the wallet's counts, not only the associated one.
+  - An NFT that was sold, or moved into a marketplace's escrow, is in somebody else's account. The wallet's own is empty or gone, and the claim fails with `NftNotHeld`.
+  - An NFT that is listed or staked without leaving the wallet is still in the wallet's account. That account then has a delegate that can move the token, or is frozen. Such an NFT doesn't count, and fails with `NftDelegatedOrFrozen`.
+  - The owner takes the delegate away with the Token program's `Revoke`, and claims: one transaction can do both. A frozen account has to be thawed first, by whoever froze it.
+  - A delegate without an allowance moves nothing, and is no obstacle.
+  - A programmable NFT's token account is frozen for as long as it exists, so none is claimed with. No Piggy is one (section 9).
+  - NFTs in another wallet don't count. A claim's NFTs are checked against its signer (spec D12).
+- **One NFT that fails fails the claim** (spec §6). A claim is one instruction: nothing of a failed one stands, also for the NFTs before the one that failed.
+- **A claim's accounts come out even with its NFTs.** One that is short of an NFT's account fails with Anchor's `AccountNotEnoughKeys`, like an instruction without one of its own accounts. One with accounts left over fails with `ClaimAccountsLeftOver`: an NFT that a claim brought and didn't name would otherwise be left out without a word.
+- **It fits one transaction, as PIG-133 sized it.**
+  - The sizes are of a claim as a wallet sends it: the wallet pays its own fee, and two instructions in front set a compute-unit limit and a price.
+  - Such a claim is 334 bytes before its first NFT, and 67 for each Token Metadata NFT: two addresses, their two places in the instruction, and the rule index. 13 fit.
+  - PIG-144 adds 66 bytes to every claim, for the position and the system program, and 33 to every NFT, for its receipt. That is PIG-133's rule with the 34 bytes of the event's two accounts: `400 + 100 × Token Metadata + 67 × Core ≤ 1,232` ([events](events.md), section 7).
+  - The batch PIG-133 sized is 8 Token Metadata NFTs. It is 870 bytes of the 1,232 a transaction has today, and 1,200 bytes with what PIG-144 adds.
+  - In the tests a claim of 8 used about 22,000 compute units, and one of 13 about 30,000: some 1,500 for each NFT. An instruction has 200,000 by default. The receipts will be most of a claim's compute (PIG-133 §4.2), so PIG-144 measures again.
+  - A claim needs no lookup table (PIG-133 §3).
+- **The clients don't place the NFTs' accounts.** The IDL has the five accounts of the table. A caller appends each NFT's accounts to the instruction that a client builds, read-only and in the claim's order ([releases](releases.md), section 2).
+
 ## 4. Arguments
 
-Borsh, little-endian, like the accounts. An instruction's data is its discriminator, then its arguments in the order its section gives them (section 3). The three below are the arguments that are structs. `create_raffle` takes two numbers in front of its `terms`, and `create_core_raffle` one.
+Borsh, little-endian, like the accounts. An instruction's data is its discriminator, then its arguments in the order its section gives them (section 3). The three below are the arguments that are structs. `create_raffle` takes two numbers in front of its `terms`, and `create_core_raffle` one. `claim_entries` takes one list of bytes, `rule_indexes`: its count as a `u32`, then a byte for each NFT (section 3).
 
 ### ConfigSettings
 
@@ -614,13 +711,13 @@ A create checks the terms against `Config`'s settings as they are when it runs, 
 | A `CreatorEntry` | The two creates, for a creator that isn't the authority | Raffles created from then on (spec E-C6) |
 | A `PrizeEntry` | `create_raffle` for a token, and `create_core_raffle` for a Core asset | Raffles created from then on (spec E-C7) |
 
-A raffle that exists is checked against its own copy and never against `Config`, so no update can change the rules of a raffle that is running. Nor does a raffle keep a reference to the entries that admitted its creator and its prize: removing either changes nothing for it.
+A raffle that exists is checked against its own copy and never against `Config`, so no update can change the rules of a raffle that is running: `claim_entries` reads a raffle's membership rules from the raffle (section 3). Nor does a raffle keep a reference to the entries that admitted its creator and its prize: removing either changes nothing for it.
 
 ## 6. Errors
 
 | Number | Error | Message | Returned by |
 | ---: | --- | --- | --- |
-| 6000 | `InvalidRuleKind` | not a membership rule kind the program knows | `init_config`, `update_config` |
+| 6000 | `InvalidRuleKind` | not a membership rule kind the program knows | `init_config`, `update_config`. Until PIG-143 lands, also `claim_entries`, for an NFT claimed under a `CoreCollection` rule |
 | 6001 | `InvalidPrizeKind` | not a prize kind the program knows | `allowlist_add` |
 | 6002 | `InvalidEscrowKind` | not an escrow kind the program knows | No instruction yet |
 | 6003 | `InvalidRaffleState` | not a raffle state the program knows | No instruction yet |
@@ -629,7 +726,7 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6006 | `Unauthorized` | the signer isn't the authority this instruction takes | `update_config`, `set_authority`, `accept_authority`, and the four registry instructions |
 | 6007 | `InvalidInitializer` | the signer isn't the program's upgrade authority | `init_config` |
 | 6008 | `NoPendingAuthority` | no authority transfer is pending | `accept_authority` |
-| 6009 | `Paused` | the program is paused | `create_raffle`, `create_core_raffle`. The other two that a pause blocks aren't built: section 5 |
+| 6009 | `Paused` | the program is paused | `create_raffle`, `create_core_raffle`, `claim_entries`. `request_draw`, which a pause blocks too, isn't built: section 5 |
 | 6010 | `InvalidEntryCap` | the entry cap isn't between 1 and the highest the program allows | `init_config`, `update_config` |
 | 6011 | `InvalidFullGangBonus` | the entry cap and the Full Gang bonus don't fit one entry range | `init_config`, `update_config` |
 | 6012 | `InvalidDurationBounds` | the shortest duration is zero, or longer than the longest | `init_config`, `update_config` |
@@ -655,6 +752,15 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6032 | `PrizeUnknownPlugin` | the Core prize or its collection has a plugin the program doesn't know | `create_core_raffle` |
 | 6033 | `PrizePermanentDelegate` | the Core prize or its collection has a permanent transfer, burn or freeze delegate | `create_core_raffle` |
 | 6034 | `PrizeExternalPlugin` | the Core prize or its collection has an external plugin | `create_core_raffle` |
+| 6035 | `RaffleNotLive` | the raffle isn't taking entries: it has ended, or it isn't active | `claim_entries` |
+| 6036 | `EmptyClaim` | the claim names no NFT | `claim_entries` |
+| 6037 | `InvalidRuleIndex` | an NFT's rule index names no membership rule of the raffle | `claim_entries` |
+| 6038 | `InvalidTokenAccount` | an NFT's token account isn't a token account of the classic Token program | `claim_entries` |
+| 6039 | `NftNotHeld` | the signer doesn't hold the NFT: the token account isn't its own, or doesn't hold exactly one token | `claim_entries` |
+| 6040 | `NftDelegatedOrFrozen` | the NFT's token account is frozen, or a delegate can move the NFT | `claim_entries` |
+| 6041 | `InvalidNftMetadata` | an NFT's metadata account isn't Token Metadata's account for its mint | `claim_entries` |
+| 6042 | `MembershipRuleNotMet` | the NFT doesn't meet its membership rule | `claim_entries` |
+| 6043 | `ClaimAccountsLeftOver` | accounts are left over after the claim's last NFT | `claim_entries` |
 
 An error's number is 6000 plus its place in `RaffleError`, and clients match on the number. A new error goes at the end.
 
@@ -731,6 +837,18 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 | The description | "A description or its hash" in the instruction's data (architecture §9, flag 1). Its limit was left to this issue ([events](events.md), section 7). | The text, at most 100 bytes | The indexer shows it without fetching the rules document. 100 bytes is what the largest create leaves in a Squads vault transaction (section 3). |
 | The GM period tag | "Optional GM period tag" (PIG-141) | The nonce | [Account model](account-model.md), section 2: as a seed it also stops a second create for the period while the first raffle exists |
 | `rules_uri`'s form | "1–96 bytes of UTF-8", and the program "doesn't parse the scheme" (rules §2) | The same | A later change of storage needs no upgrade. A `String` is UTF-8 by its type. |
+| An NFT's accounts in a claim | "Per NFT: mint, token account, metadata" (the issue), "account triples" (spec §6) | The token account and the metadata. No mint. | PIG-133 §6: the rule reads nothing of the mint, and the token account names it. Without it a transaction takes 8 Token Metadata NFTs where it took 6. |
+| The metadata's address | "Re-deriving the PDA is equivalent" (holder-proof §4) | Not derived | Section 3: Token Metadata's ownership, the account's key and the mint it names bind it to the mint. A derivation would cost a search for every NFT (PIG-133 §6). |
+| How the metadata is read | "Borsh-decode the account up to and including `creators`" (holder-proof §4). The spike decoded into a struct of byte lists. | Read in place, through the token standard: each field is a slice of the account's own data, where the lengths before it put it | The same bytes mean the same. A length that the account doesn't back fails the read, and can't ask for memory. The four fields after the creators are read for the print (below). |
+| A print of a Piggy | "Only the verified flag authenticates", and setting it "takes `Pigv3g…`'s signature". `token_standard` is "deliberately not checked" (holder-proof §4). | Refused: an NFT whose token standard is an edition's fails its rule. A missing standard still passes. | Token Metadata copies a verified creator onto each print, and takes any address as a print's update authority, so the rule's three fields don't tell a print from a Piggy. The tests print one with the Token Metadata program that mainnet runs: it has all three, and only its token standard keeps it out. The design didn't weigh prints. It checked that no other metadata met the rules on 2026-11-01, which says that no print existed then, and not that none can. |
+| An NFT that is listed or frozen in its owner's account | "Ownership check fails (owner ≠ signer or amount ≠ 1)" (spec E-E4). The policy was left to this issue (holder-proof §0). | `NftDelegatedOrFrozen`: the token account is frozen, or has a delegate with an allowance | The owner and the amount alone admit an NFT that never left the wallet, and spec §6 says a listed or delegated one doesn't count. The token account says both, so the check needs no account more (PIG-133 §3). PIG-143 asks the same of a Core asset. |
+| A delegate without an allowance | Unspecified | No obstacle | It can move nothing, and Token Metadata doesn't freeze an account for one |
+| A claim under a `CoreCollection` rule | The Core proof is part of the claim (holder-proof §4) | `InvalidRuleKind`, until PIG-143 lands | The work order split the Core proof off. The program takes such a rule into `Config`, and says so plainly where it can't prove an asset yet. No error is added for it: an error keeps its number for good (section 6). |
+| A claim that is short of an account | `MissingAccounts` (the spike) | Anchor's `AccountNotEnoughKeys` | A missing account is a malformed instruction, like one at the wrong address (section 1) |
+| Accounts left over, and a claim without an NFT | Unspecified. The spike refused both. | `ClaimAccountsLeftOver` and `EmptyClaim` | Section 3: a claim's accounts come out even with its NFTs |
+| The raffle's address in a claim | Unspecified | Checked against the raffle's own creator and nonce | Every account of the program's is taken at its address (section 1) |
+| A claim's errors | One `RuleMismatch` for every part of the rule (the spike) | `MembershipRuleNotMet` for the rule, and one error each for the token account, for who holds it, for who controls it, and for the metadata | The claim page can say which: a look-alike, a sold pig, a listed one |
+| The event of a claim that enters nothing | "Emit `EntriesClaimed` with the new range(s)" (PIG-144) | Emitted from the first slice on, with the NFTs it proved and a range without an entry | Every instruction emits one event ([events](events.md), section 1). The fields that PIG-144 writes are zero until it lands. |
 
 ## 9. What the later issues have to keep true
 
@@ -772,7 +890,37 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - With them the issue's acceptance can run: a pig from create to claim and from create to reclaim, on the clone of a mainnet pig and its collection that the create's tests escrow (prize escrow §7).
 - **`close_raffle` for a Core prize (PIG-153).** There is no escrow account to close. It requires `prize_out`: a Raffle closed while it owns its prize would lose it for good (prize escrow §6). An asset that isn't the prize has no way out of a Raffle's address either. PIG-82 and PIG-153 decide whether anything returns one.
 - **Programmable NFTs.** If they become prizes, the create moves them with Token Metadata's `TransferV1`, and `claim_prize` and `reclaim_prize` do the same (registries §11, Q1).
-- **`claim_entries` and `request_draw` (PIG-84, PIG-83, PIG-152).** Both call `Config::require_not_paused`, and read nothing else of `Config`. A claim is checked against the raffle's own `membership_rules`, `entry_cap` and `full_gang_bonus`, and against its `end_ts`: `Raffle::is_live`.
+- **`claim_entries`, what landed (PIG-84) and has to stay.**
+  - It calls `Config::require_not_paused` before every other check of its own, and reads nothing else of `Config`. It is open while `Raffle::is_live`.
+  - Each NFT is checked against the raffle's own rule at its `rule_index`, and against no other. The cap and the bonus are the raffle's own too, once they are read.
+  - `MembershipRule::admits_token` is the whole of a Token Metadata NFT's proof: who holds it, who controls it, whose metadata it is, and the rule. It returns the mint, which is what the NFT's receipt derives from and what the event names.
+  - An NFT's accounts are taken in the claim's order, by the kind of its rule, and a claim's accounts come out even with its NFTs.
+  - What the claim's tests pin as still open, each in a test that says which issue turns it around: nothing is entered, an NFT is proved as often as it is claimed, a raffle's creator claims, and a claim under a Core rule fails.
+- **The Core proof (PIG-143).**
+  - The `CoreCollection` arm of the claim's loop takes the asset, and `InvalidRuleKind` leaves the claim.
+  - A `MembershipRule::admits_asset` next to `admits_token`: an account of mpl-core's that it keys as `AssetV1`, with the wallet as its owner and `Collection(rule.address)` as its update authority (holder-proof §4). It returns nothing new: the asset's address is the NFT.
+  - The same policy for an asset that its owner no longer controls alone: frozen, or with a delegate that can move it (spec E-E4). On a Core asset both are plugins, the asset's own or its collection's.
+  - `NftNotHeld`, `NftDelegatedOrFrozen` and `MembershipRuleNotMet` are the errors it shares with the Token Metadata proof. An account that is no asset needs one of its own.
+  - A Core NFT brings one account where a Token Metadata NFT brings two: 34 bytes against 67, before the receipt (section 3).
+- **Receipts, positions and the cap (PIG-144).**
+  - Each NFT brings its `EntryReceipt` after its own accounts. The receipt is found with `find_program_address` and created with `create_account_allow_prefund` ([account model](account-model.md), section 9). An NFT whose receipt exists fails the claim, whoever holds it now (spec E-E3, E-E9).
+  - The wallet's `EntryPosition` and the system program join the instruction's accounts, and `wallet` and `raffle` become writable. The position's address derives from the raffle's and the wallet's, so both clients place it.
+  - The cap is the raffle's own `entry_cap`, and a claim that would pass it fails whole (spec E-E1). A raffle's creator is refused (spec E-E12).
+  - `total_entries` and `open_entry_accounts` are counted with checked arithmetic (spec E-D9).
+  - The event's `range`, `entries_claimed`, `collections_seen` and `total_entries` are then what the claim left ([events](events.md), section 7).
+  - It measures a claim again, bytes and compute: the receipts are most of a claim's compute, and their bump searches vary (PIG-133 §4).
+- **The Full Gang bonus (PIG-145).** The bit an NFT sets in `collections_seen` is its `rule_index`. PIG-145 also decides whether an NFT at the cap has to complete the set, or only add a collection (PIG-133 §6).
+- **The claim spike (`programs/claim-spike`).**
+  - It stays until the claim is whole here. It is still the only `claim_entries` with a Core proof, receipts, positions, the cap and the bonus, and the only one that the fixture set's stand-ins run through whole (`scripts/fixtures`).
+  - Its Token Metadata proof is the earlier one: it reads no delegate, no freeze and no token standard. The proof to keep is `MembershipRule::admits_token`.
+  - Its `budget` tests port with the receipts (PIG-144), where a claim's compute comes to vary with its bump searches. Its `stand_ins` test ports once the claim here proves a Core asset too (PIG-143).
+  - The last of PIG-143, PIG-144 and PIG-145 removes it, with `scripts/dump-claim-spike-fixtures.sh`. The stand-ins' dumps move to `programs/raffles/tests/fixtures` then, and `scripts/fixtures/localnet.sh` writes them there.
+- **Prints, mainnet and the design documents (PIG-175).**
+  - Before mainnet's rules are set, read each Piggy's master edition off the chain. One whose print supply isn't zero can be printed by its holder. The program refuses such a print either way. What the read says is whether one can come to exist at all: metadata that meets a rule's three fields and is in none of the indexer's mint lists (holder-proof §7).
+  - Holder-proof §4 belongs to piggygang/raffles, so this is a proposal: "only the verified flag authenticates" holds for an NFT that is no print, and the rule has a fourth part.
+  - `MembershipRule::admits_token` keeps refusing an edition's token standard for as long as a rule reads a creator's verified flag. Token Metadata is immutable on mainnet, so the standards are the six it has today.
+- **If the Piggies become programmable NFTs.** A programmable NFT's token account is always frozen, so `admits_token` refuses every one. The holder check then has to read Token Metadata's token record, which says whether an NFT is locked or delegated, and each NFT brings that account too.
+- **`request_draw` (PIG-83, PIG-152).** It calls `Config::require_not_paused`, and reads nothing else of `Config`.
 - **Everything else.** It doesn't read `Config.paused`. Once `Config` exists, only `update_config` writes a setting, and only `accept_authority` writes `Config.authority`.
 - **A release that tightens a rule of section 4.** `update_config` checks every setting, the ones an update doesn't name too. A stored setting that no longer passed would fail every update, a pause included, until one update names it. So such a release leaves the stored `Config` valid, or keeps accepting what is already stored.
 - **The Squads rehearsal and mainnet (PIG-129, PIG-67, PIG-175).**
@@ -780,6 +928,12 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - `init_config` on mainnet takes holder-proof §5's values. Whoever holds the upgrade authority at that point signs it.
   - The registries are seeded by whoever is the authority then: the deployer's key before the handover, or the vault after it (section 7). SOL Gang and Girl Gang can be listed as collections only once they are certified ones (section 8).
   - A DAO Drop of a pig needs the vault to own the pig: the DAO admin names the wallet that funds Core prizes (prize escrow §3). The devnet fixtures have a Core collection to rehearse one with, Test Core Prizes (`scripts/fixtures`).
+- **The claim page and the eligible-entries endpoint (PIG-76).**
+  - The endpoint returns, for each NFT, its rule index with its token account and its metadata: no mint (PIG-133 §7). The page appends those accounts to the claim that the client builds, in the order of the rule indexes.
+  - The checks of section 3 are worth making before a claim is signed: the wallet's token account holds the one token, it has no delegate with an allowance and isn't frozen, and the metadata meets the rule.
+  - A Piggy that is listed without an escrow is in the wallet and doesn't count. The page says so, and can put the Token program's `Revoke` in front of the claim.
+  - A claim's compute-unit limit comes from simulating it, plus 10% (PIG-133 §4.4).
+  - An error doesn't say which NFT of a claim failed. The page rechecks the batch on the chain before it rebuilds it (spec §6).
 - **The create page and `raffles-gm` (PIG-73, PIG-124, PIG-165, PIG-161).**
   - They pass the prize's `Mint` entry if the mint has one, and else the `Collection` entry of the collection that its metadata names, with the verified flag set.
   - The checks of section 3 are worth making before a create is signed: the wallet is the authority or has an entry, the entry exists, and the wallet holds the prize in the token account it names.
@@ -802,6 +956,7 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - A wallet that isn't the authority gets `Unauthorized` from an add only if it could pay the entry's rent. Otherwise the system program's error 1 comes first.
   - Before a Core collection is listed, registries §7c's vetting: who its update authority is, and that the collection has neither a permanent delegate nor an external plugin. `allowlist_add` checks neither, and `create_core_raffle` then refuses every asset of the collection.
 - **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5). `RaffleCreated` has a raffle's title and description, which the index shows without the rules document. It is one event for both creates: `escrow_kind` says which, and `prize_mint` is the asset's address for a Core prize.
+- **The clients and a claim.** For `claim_entries` a caller passes the wallet and the raffle, and appends each NFT's accounts to the instruction that a builder returns. Neither client knows of them: the IDL doesn't list what follows an instruction's own accounts ([releases](releases.md), section 2).
 - **The clients.** The TypeScript generator keeps an instruction's arguments as the IDL has them: `settings` and `update`, not their fields ([releases](releases.md)). The TypeScript builders derive an entry's address from the instruction's arguments, and the Rust client has it in `pda`. For `create_raffle` a TypeScript caller passes the creator, the prize's mint, its entry and the token account it comes from, and the builder places the rest, the vault included. For `create_core_raffle` it passes the creator, the asset, its collection and the collection's entry. `terms` stays one argument, a `RaffleTerms`.
 - **The runbooks (PIG-136).** An upgrade of mpl-core on mainnet is a reason to dump the fixtures again and run the tests, before the next Core collection is listed or the next pig raffled (above).
 
@@ -814,8 +969,9 @@ cargo test -p raffles                       # after anchor build
 - **The settings and the terms.** Unit tests in `src/state` take each rule of section 4 to both sides of its limit. They check that an update is judged by what it leaves, and that terms are checked in the order of their fields.
 - **The entries.** Unit tests in `src/state` take a wallet, a label and the account of each prize kind to both sides of each check of section 3. They take a prize to both sides of what each kind of entry admits. For a Core prize that is an asset and a collection as mpl-core writes them, with each plugin type there is, and with plugins that don't read.
 - **A raffle and its fee.** Unit tests in `src/state` hold a new raffle to its fields, one by one, and to the settings it is created under. They recompute the draw fee at today's rent, which sections 3 and 8 give, and hold the request's size to ORAO's own crate.
+- **A membership rule.** Unit tests in `src/state` take a Token Metadata NFT to both sides of each thing a rule asks of it: the token account, who holds it, a delegate and a freeze, the metadata's program, key and mint, the update authority, the symbol with and without its padding, the creator at every place, verified and not, and each token standard, a print's among them. They read metadata that stops short, or whose lengths point past its end, and hold what the rule reads to what Token Metadata's own type reads.
 - **The tables.** Unit tests hold the three argument tables of section 4 to the bytes, section 2 to the discriminators, and section 6 to the error numbers and messages. The integration tests hold section 2, each accounts table of section 3 and section 6 to the IDL of record. So the document lists every instruction, every account and every error a client has, the accounts in the order and with the flags a client sends, and no other.
-- **The instructions.** The `config`, `authority`, `registry` and `create` modules of the integration tests run each one in LiteSVM: who can call it, what `Config`, the entry or the raffle holds afterwards, each way it fails, and its event read from the inner instructions, field by field.
+- **The instructions.** The `config`, `authority`, `registry`, `create`, `create_core` and `claim` modules of the integration tests run each one in LiteSVM: who can call it, what `Config`, the entry or the raffle holds afterwards, each way it fails, and its event read from the inner instructions, field by field.
 - **The registries.** The `registry` module also covers:
   - an entry byte for byte, its rent, and where the rent goes when the authority has moved in between
   - an entry that exists from its add to its remove and at no other time, found at its seeds and by a scan of the program's accounts. That is what a create reads, and the creates have their own tests.
@@ -845,6 +1001,18 @@ cargo test -p raffles                       # after anchor build
   - prize escrow §5 on an asset that a Raffle owns: who can't move or burn it, the delegates that the transfer took back, the permanent delegates that can't be added, and the update authority of its collection, which can't take it with an oracle that passes in hand, and can block it with one that refuses or with a rule set
   - the order of section 3, the pause, the terms, and a creator that can't pay
   - the largest create's size on the wire, which section 3 gives, and its compute
+- **`claim_entries`.** The `claim` module makes its Piggies with the Token Metadata program among the fixtures, the way the fixture set makes its stand-ins: an NFT without a collection, which its creator verifies with a signature of its own. It covers:
+  - a claim's event, and that a claim writes nothing yet: the raffle byte for byte, and nothing at the position's address or at a receipt's
+  - each look-alike of holder-proof §7 that Token Metadata can make: another symbol, another update authority, the creator as its own update authority, another verified creator, and the creator named and not verified, which passes once the creator signs
+  - a print of a Piggy that can be printed, under the rule's update authority, which has all three of the rule's fields: refused, and unable to become anything but an edition, by the Token Metadata program that mainnet runs
+  - a Piggy under the other collection's rule, another mint's metadata, a copy of the metadata under another program, and another account of Token Metadata's in its place
+  - a Piggy in another wallet, one that was sold, one in a token account that isn't the associated one, one with a delegate, revoked in the claim's own transaction, one that Token Metadata froze for its delegate, and a programmable NFT
+  - the batch: no NFT, a rule index past the raffle's rules, a Core rule, too few accounts and too many, and one NFT that fails among others that pass
+  - the pause, the raffle's end to the second, every state but Active, and the order of section 3 for a claim with several things wrong
+  - another account in the place of each of the instruction's own, with the error and the account that Anchor names for it
+  - a config whose rules change after a raffle's create: the raffle keeps its own (spec E-A2)
+  - mainnet's rules against the metadata of two of mainnet's pigs, cloned from the fixtures: one without a token standard, both account sizes, and the three assets that name the creator and are no Piggy (holder-proof §3)
+  - a claim's size on the wire and its compute, which section 3 gives
 - **A transaction's size.** LiteSVM takes a transaction of any size. The harness refuses one over 1,232 bytes, the most a cluster takes, so no test passes on a transaction that couldn't be sent.
 - **The upgrade authority.** The harness makes its deployer the program's upgrade authority, as a deploy does. The tests cover a stranger, a program without an upgrade authority, a deployer that gave the upgrade authority away, the ProgramData account of another program, and a missing signature when `Config`'s address already holds its rent.
 - **A Squads vault.** The `vault` module runs the authority's eight instructions and the two creates as vault transactions of the Squads v4 program, whose mainnet bytecode is among the fixtures: a multisig of two out of three without a time lock, a transaction for its vault, two approvals and the execution.

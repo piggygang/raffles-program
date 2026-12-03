@@ -29,11 +29,29 @@ squads_program_config=$(solana find-program-derived-address "$squads" string:mul
 # collection (prize escrow §3). #2369 is 166 bytes, the largest of the 745.
 piggy_gang_collection=J3nHgSDJj6CPj2ypuDWNuvuiYii965RcSmFAPQVDWA18
 piggy_gang_asset=12ruPvhouMCmAQRTMXhxmeu4NsTd3BXv6ZjCqgXvXvvA
+# One pig of each legacy collection, as Token Metadata holds it: the `claim`
+# tests clone both, each for a mint of its own (holder-proof §7). The mints
+# are from the indexer's closed mint lists. SOL Gang #6545 has a token
+# standard; Girl Gang #1310, like every Girl Gang pig, has none.
+token_metadata=metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s
+sol_gang_mint=CVqmUYDPX4FgVjoTCLASdt4Nz3TUgKEV8KCYoxrwcUuv
+girl_gang_mint=Dk1cJAAYPMa6Y39Qs31Jo8EofTJqJFFE62FXDdtyRQmN
+metadata_of() {
+  local address
+  address=$(solana find-program-derived-address "$token_metadata" string:metadata \
+    "pubkey:$token_metadata" "pubkey:$1" | awk '{ print $1 }')
+  [[ -n $address ]] || { echo "could not derive the metadata address of $1" >&2; exit 1; }
+  echo "$address"
+}
+sol_gang_metadata=$(metadata_of "$sol_gang_mint")
+girl_gang_metadata=$(metadata_of "$girl_gang_mint")
 # Each account: its file, its address, and what it is.
 accounts=(
   "squads_program_config $squads_program_config Squads' program config: the multisig creation fee, and the treasury it goes to"
   "piggy_gang_collection $piggy_gang_collection Piggy Gang's Core collection, as mpl-core holds it"
   "piggy_gang_asset $piggy_gang_asset Piggy Gang #2369, a Core asset of that collection"
+  "sol_gang_metadata $sol_gang_metadata Token Metadata's account for SOL Gang #6545, the mint \`$sol_gang_mint\`"
+  "girl_gang_metadata $girl_gang_metadata Token Metadata's account for Girl Gang #1310, the mint \`$girl_gang_mint\`"
 )
 
 mkdir -p "$dir"

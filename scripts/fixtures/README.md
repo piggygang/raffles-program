@@ -68,7 +68,7 @@ They are held by `impostor`, and the rule must reject each one. Each is claimed 
 | `other-collection` | A Core asset in another collection |
 | `address-update-authority` | A Core asset whose update authority is an address |
 
-Holder-proof §7 lists two more rejections: metadata for one mint presented with another mint's token account, and a copy of a metadata account that Token Metadata doesn't own. Neither can be minted. The claim spike builds both in LiteSVM (`the_rules_reject_lookalikes`).
+Holder-proof §7 lists two more rejections: metadata for one mint presented with another mint's token account, and a copy of a metadata account that Token Metadata doesn't own. Neither can be minted. The claim spike builds both in LiteSVM (`the_rules_reject_lookalikes`), and so do the raffles program's `claim` tests (`the_metadata_is_the_nfts_own`), which also mint each Token Metadata look-alike of the table with the Token Metadata program.
 
 ### Prizes
 

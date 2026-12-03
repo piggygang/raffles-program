@@ -1,8 +1,8 @@
 //! The program's addresses: section 2 of docs/account-model.md, the event
 //! authority of docs/events.md, and the two accounts of other programs that
 //! an instruction reads: the ProgramData account for `init_config`, and a
-//! prize's Token Metadata account for `create_raffle`. Each returns the
-//! address with its bump.
+//! mint's Token Metadata account, for `create_raffle`'s prize and for an NFT
+//! of a claim. Each returns the address with its bump.
 //!
 //! The seed prefixes are the IDL's constants. The program's tests check every
 //! function here against the program's own.
@@ -85,7 +85,9 @@ pub fn token_escrow(raffle: &Pubkey, prize_mint: &Pubkey) -> (Pubkey, u8) {
 
 /// Token Metadata's account for `mint`: `create_raffle` takes it as
 /// `prize_metadata` when a `Collection` entry admits the prize, to read what
-/// collection the prize is of (docs/instructions.md).
+/// collection the prize is of. `claim_entries` takes it for each Token
+/// Metadata NFT, after the wallet's token account, to read whether the NFT
+/// meets its membership rule (docs/instructions.md).
 pub fn token_metadata(mint: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[b"metadata", TOKEN_METADATA_PROGRAM.as_ref(), mint.as_ref()],

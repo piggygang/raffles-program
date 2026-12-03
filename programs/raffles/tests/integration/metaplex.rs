@@ -1,9 +1,9 @@
 //! The mainnet fixtures load and execute under LiteSVM's mainnet feature set.
 //! The builders here make what the other tests need from them, the way the
 //! fixture set does (scripts/fixtures): a collection's NFT and the NFTs of
-//! that collection, a token, a Core collection and a Core asset. The payer
-//! holds what they mint, is the authority of each, and `give` hands a token
-//! on.
+//! that collection, a token, a Core collection and a Core asset, and a Piggy
+//! of each legacy collection. The payer holds what they mint, is the
+//! authority of each, and `give` hands a token on.
 
 use {
     crate::harness::{fixture_account, Test},
@@ -20,12 +20,15 @@ use {
             self,
             accounts::{MasterEdition, Metadata, TokenRecord},
             instructions::{
-                BurnV1Builder, CreateV1Builder, MintNewEditionFromMasterEditionViaTokenBuilder,
-                MintV1Builder, VerifyCollectionV1Builder,
+                BurnV1Builder, CreateV1Builder, FreezeDelegatedAccountBuilder,
+                MintNewEditionFromMasterEditionViaTokenBuilder, MintV1Builder,
+                SetTokenStandardBuilder, ThawDelegatedAccountBuilder,
+                UpdateAsUpdateAuthorityV2Builder, UpdateV1Builder, VerifyCollectionV1Builder,
+                VerifyCreatorV1Builder,
             },
             types::{
-                Collection, CollectionDetails, MintNewEditionFromMasterEditionViaTokenArgs,
-                PrintSupply, TokenStandard,
+                Collection, CollectionDetails, Creator as MetadataCreator,
+                MintNewEditionFromMasterEditionViaTokenArgs, PrintSupply, TokenStandard,
             },
         },
         token::spl_token,
@@ -203,6 +206,19 @@ pub fn printable_collection_item(test: &mut Test, collection: Pubkey) -> Pubkey 
 /// the NFT's update authority nor its collection's has a say. Returns the
 /// print's mint.
 pub fn print_edition(test: &mut Test, holder: &Keypair, original: Pubkey, number: u64) -> Pubkey {
+    print_edition_under(test, holder, original, number, holder.pubkey())
+}
+
+/// `print_edition`, with `update_authority` named as the update authority of
+/// the print's metadata. Token Metadata takes any address there, and asks
+/// for no signature of it.
+pub fn print_edition_under(
+    test: &mut Test,
+    holder: &Keypair,
+    original: Pubkey,
+    number: u64,
+    update_authority: Pubkey,
+) -> Pubkey {
     let owner = holder.pubkey();
     let mint = Keypair::new();
     let space = spl_token::state::Mint::LEN;
@@ -257,7 +273,7 @@ pub fn print_edition(test: &mut Test, holder: &Keypair, original: Pubkey, number
         .payer(owner)
         .token_account_owner(owner)
         .token_account(get_associated_token_address(&owner, &original))
-        .new_metadata_update_authority(owner)
+        .new_metadata_update_authority(update_authority)
         .metadata(Metadata::find_pda(&original).0)
         .mint_new_edition_from_master_edition_via_token_args(
             MintNewEditionFromMasterEditionViaTokenArgs { edition: number },
@@ -509,6 +525,220 @@ pub fn token(test: &mut Test, decimals: u8) -> Pubkey {
     let mint_to = mint_v1(test, mint.pubkey(), None, TOKEN_SUPPLY);
     test.send(&[create, mint_to], &[&mint]);
     mint.pubkey()
+}
+
+/// How `piggy_with` makes a Token Metadata NFT: a Piggy as mainnet has them
+/// (holder-proof §3), or what a look-alike has instead (holder-proof §7).
+pub struct Piggy<'a> {
+    pub symbol: &'a str,
+    /// The first creator, without a share: the one a membership rule names.
+    pub creator: &'a Keypair,
+    /// Whether that creator signs for the NFT. Token Metadata sets its
+    /// verified flag then, and at no other time.
+    pub verified: bool,
+    /// The metadata's update authority, which signs the create. It is the
+    /// second creator, unverified and with every share, unless it is the
+    /// first one itself.
+    pub update_authority: &'a Keypair,
+    /// Holds the NFT, in its associated token account.
+    pub owner: Pubkey,
+    /// How many editions its holder can print of it. Mainnet's Piggies and
+    /// the fixture set's stand-ins have none.
+    pub print_supply: u64,
+}
+
+/// A Piggy that `owner` holds: a Token Metadata NFT with `symbol` under the
+/// payer as its update authority, which `creator` has verified. It is of no
+/// collection, as SOL Gang's and Girl Gang's are. Returns the mint.
+pub fn piggy(test: &mut Test, creator: &Keypair, symbol: &str, owner: Pubkey) -> Pubkey {
+    let update_authority = test.payer.insecure_clone();
+    piggy_with(
+        test,
+        Piggy {
+            symbol,
+            creator,
+            verified: true,
+            update_authority: &update_authority,
+            owner,
+            print_supply: 0,
+        },
+    )
+}
+
+/// The NFT that `piggy` describes, made the way the fixture set makes its
+/// stand-ins: `CreateV1` and `MintV1`, then a `VerifyCreatorV1` that the
+/// creator signs. Returns the mint.
+pub fn piggy_with(test: &mut Test, piggy: Piggy) -> Pubkey {
+    let payer = test.payer.pubkey();
+    let mint = Keypair::new();
+    let (creator, authority) = (piggy.creator.pubkey(), piggy.update_authority.pubkey());
+    let metadata = Metadata::find_pda(&mint.pubkey()).0;
+    let master_edition = MasterEdition::find_pda(&mint.pubkey()).0;
+    // Every creator starts unverified: only its own signature verifies one.
+    let unverified = |address, share| MetadataCreator {
+        address,
+        verified: false,
+        share,
+    };
+    let creators = if creator == authority {
+        vec![unverified(creator, 100)]
+    } else {
+        vec![unverified(creator, 0), unverified(authority, 100)]
+    };
+    let create = CreateV1Builder::new()
+        .metadata(metadata)
+        .master_edition(Some(master_edition))
+        .mint(mint.pubkey(), true)
+        .authority(authority)
+        .payer(payer)
+        .update_authority(authority, true)
+        .spl_token_program(Some(anchor_spl::token::ID))
+        .name("Test Piggy #1".into())
+        .symbol(piggy.symbol.into())
+        .uri(URI.into())
+        .seller_fee_basis_points(500)
+        .creators(creators)
+        .is_mutable(true)
+        .token_standard(TokenStandard::NonFungible)
+        .print_supply(match piggy.print_supply {
+            0 => PrintSupply::Zero,
+            supply => PrintSupply::Limited(supply),
+        })
+        .instruction();
+    let mint_to = MintV1Builder::new()
+        .token(get_associated_token_address(&piggy.owner, &mint.pubkey()))
+        .token_owner(Some(piggy.owner))
+        .metadata(metadata)
+        .master_edition(Some(master_edition))
+        .mint(mint.pubkey())
+        .authority(authority)
+        .payer(payer)
+        .spl_token_program(anchor_spl::token::ID)
+        .spl_ata_program(associated_token::ID)
+        .amount(1)
+        .instruction();
+    let mut instructions = vec![create, mint_to];
+    let mut signers = vec![&mint, piggy.update_authority];
+    if piggy.verified {
+        instructions.push(
+            VerifyCreatorV1Builder::new()
+                .authority(creator)
+                .metadata(metadata)
+                .instruction(),
+        );
+        if creator != authority {
+            signers.push(piggy.creator);
+        }
+    }
+    test.send(&instructions, &signers);
+    mint.pubkey()
+}
+
+/// A Piggy as mainnet has it, among the fixtures: `sol_gang_metadata` is SOL
+/// Gang #6545, and `girl_gang_metadata` Girl Gang #1310, which has no token
+/// standard, like every Girl Gang pig (holder-proof §3). Nobody here can
+/// sign for the wallet that holds the pig on mainnet, so the clone is the
+/// pig's metadata for a mint of its own: byte for byte but for the mint it
+/// names, at that mint's metadata address. `owner` holds the mint's one
+/// token. Returns the mint.
+pub fn mainnet_piggy(test: &mut Test, fixture: &str, owner: Pubkey) -> Pubkey {
+    let mint = plain_token(test, 0, 1);
+    give(test, mint, owner, 1);
+    let (_, mut account) = fixture_account(fixture);
+    assert_eq!(account.owner, mpl_token_metadata::ID);
+    // A metadata account names its mint after its key and its update
+    // authority.
+    account.data[33..65].copy_from_slice(mint.as_ref());
+    test.svm
+        .set_account(Metadata::find_pda(&mint).0, account)
+        .unwrap();
+    mint
+}
+
+/// Token Metadata's `Update`, by the update authority of the NFT `mint`: it
+/// asks for `token_standard` as the NFT's token standard.
+pub fn update_token_standard(
+    mint: Pubkey,
+    update_authority: Pubkey,
+    token_standard: TokenStandard,
+) -> Instruction {
+    UpdateAsUpdateAuthorityV2Builder::new()
+        .authority(update_authority)
+        .mint(mint)
+        .metadata(Metadata::find_pda(&mint).0)
+        .edition(Some(MasterEdition::find_pda(&mint).0))
+        .payer(update_authority)
+        .token_standard(token_standard)
+        .instruction()
+}
+
+/// Token Metadata's `SetTokenStandard`, by the update authority of the NFT
+/// `mint`: Token Metadata writes the standard it finds the NFT to have.
+pub fn set_token_standard(mint: Pubkey, update_authority: Pubkey) -> Instruction {
+    SetTokenStandardBuilder::new()
+        .metadata(Metadata::find_pda(&mint).0)
+        .update_authority(update_authority)
+        .mint(mint)
+        .edition(Some(MasterEdition::find_pda(&mint).0))
+        .instruction()
+}
+
+/// Token Metadata's `Update`, by the update authority of the NFT `mint`: it
+/// hands the update authority on to `successor`, which signs nothing.
+pub fn hand_update_authority(
+    mint: Pubkey,
+    update_authority: Pubkey,
+    successor: Pubkey,
+) -> Instruction {
+    UpdateV1Builder::new()
+        .authority(update_authority)
+        .mint(mint)
+        .metadata(Metadata::find_pda(&mint).0)
+        .edition(Some(MasterEdition::find_pda(&mint).0))
+        .payer(update_authority)
+        .new_update_authority(successor)
+        .instruction()
+}
+
+/// The Token program's `Approve`: `owner` lets `delegate` move `amount` of
+/// what its token account at `account` holds. A listing that leaves an NFT
+/// in its owner's wallet starts this way.
+pub fn approve(account: Pubkey, owner: Pubkey, delegate: Pubkey, amount: u64) -> Instruction {
+    spl_token::instruction::approve(&spl_token::ID, &account, &delegate, &owner, &[], amount)
+        .unwrap()
+}
+
+/// The Token program's `Revoke`: `owner` takes the delegate of its token
+/// account at `account` away again.
+pub fn revoke(account: Pubkey, owner: Pubkey) -> Instruction {
+    spl_token::instruction::revoke(&spl_token::ID, &account, &owner, &[]).unwrap()
+}
+
+/// Token Metadata's `FreezeDelegatedAccount`: the delegate of the token
+/// account that holds the NFT `mint` freezes it. An NFT's freeze authority
+/// is its master edition, so only Token Metadata freezes one, and only for
+/// the account's delegate: how an NFT is staked or locked in its owner's
+/// wallet.
+pub fn freeze_delegated(mint: Pubkey, account: Pubkey, delegate: Pubkey) -> Instruction {
+    FreezeDelegatedAccountBuilder::new()
+        .delegate(delegate)
+        .token_account(account)
+        .edition(MasterEdition::find_pda(&mint).0)
+        .mint(mint)
+        .token_program(spl_token::ID)
+        .instruction()
+}
+
+/// Token Metadata's `ThawDelegatedAccount`: the delegate thaws the account
+/// again.
+pub fn thaw_delegated(mint: Pubkey, account: Pubkey, delegate: Pubkey) -> Instruction {
+    ThawDelegatedAccountBuilder::new()
+        .delegate(delegate)
+        .token_account(account)
+        .edition(MasterEdition::find_pda(&mint).0)
+        .mint(mint)
+        .token_program(spl_token::ID)
+        .instruction()
 }
 
 /// The one plugin Piggy Gang's collection has: `Royalties`, 5% to one

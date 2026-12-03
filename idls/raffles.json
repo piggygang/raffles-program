@@ -264,6 +264,105 @@
       ]
     },
     {
+      "name": "claim_entries",
+      "docs": [
+        "Claims entries in a raffle with a batch of the signer's NFTs, while",
+        "the raffle is live. `rule_indexes` names, for each NFT, the raffle's",
+        "membership rule that it is claimed under, and the NFTs' accounts",
+        "follow the instruction's own in that order: for a Token Metadata NFT,",
+        "the signer's token account and the NFT's metadata account. Every NFT",
+        "has to be the signer's, and a Piggy by its rule: the rule's creator",
+        "verified, with the rule's update authority and symbol, and no print",
+        "of another NFT. One that isn't fails the whole claim.",
+        "",
+        "The instruction isn't complete: it proves the NFTs, and enters none.",
+        "The entries themselves, each NFT's receipt and the signer's position",
+        "with its cap, and the proof of a Metaplex Core asset are still to",
+        "come."
+      ],
+      "discriminator": [
+        127,
+        144,
+        56,
+        90,
+        29,
+        17,
+        145,
+        104
+      ],
+      "accounts": [
+        {
+          "name": "wallet",
+          "docs": [
+            "Claims the entries: the wallet that holds every NFT of the claim."
+          ],
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "raffle",
+          "docs": [
+            "The raffle to enter. Its seeds are its own creator and nonce, so the",
+            "account is a raffle at the address its create gave it."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  102,
+                  102,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle.creator",
+                "account": "Raffle"
+              },
+              {
+                "kind": "account",
+                "path": "raffle.nonce",
+                "account": "Raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "rule_indexes",
+          "type": "bytes"
+        }
+      ]
+    },
+    {
       "name": "create_core_raffle",
       "docs": [
         "Creates a raffle of a Metaplex Core asset: `create_raffle` for a prize",
@@ -1742,6 +1841,51 @@
       "code": 6034,
       "name": "PrizeExternalPlugin",
       "msg": "the Core prize or its collection has an external plugin"
+    },
+    {
+      "code": 6035,
+      "name": "RaffleNotLive",
+      "msg": "the raffle isn't taking entries: it has ended, or it isn't active"
+    },
+    {
+      "code": 6036,
+      "name": "EmptyClaim",
+      "msg": "the claim names no NFT"
+    },
+    {
+      "code": 6037,
+      "name": "InvalidRuleIndex",
+      "msg": "an NFT's rule index names no membership rule of the raffle"
+    },
+    {
+      "code": 6038,
+      "name": "InvalidTokenAccount",
+      "msg": "an NFT's token account isn't a token account of the classic Token program"
+    },
+    {
+      "code": 6039,
+      "name": "NftNotHeld",
+      "msg": "the signer doesn't hold the NFT: the token account isn't its own, or doesn't hold exactly one token"
+    },
+    {
+      "code": 6040,
+      "name": "NftDelegatedOrFrozen",
+      "msg": "the NFT's token account is frozen, or a delegate can move the NFT"
+    },
+    {
+      "code": 6041,
+      "name": "InvalidNftMetadata",
+      "msg": "an NFT's metadata account isn't Token Metadata's account for its mint"
+    },
+    {
+      "code": 6042,
+      "name": "MembershipRuleNotMet",
+      "msg": "the NFT doesn't meet its membership rule"
+    },
+    {
+      "code": 6043,
+      "name": "ClaimAccountsLeftOver",
+      "msg": "accounts are left over after the claim's last NFT"
     }
   ],
   "types": [
@@ -2273,7 +2417,11 @@
     {
       "name": "EntriesClaimed",
       "docs": [
-        "`claim_entries` entered `nfts` for `wallet`."
+        "`claim_entries` entered `nfts` for `wallet`.",
+        "",
+        "The instruction isn't complete: it proves its NFTs, and enters none yet.",
+        "Until it does, `nfts` are the NFTs a claim proved, `range` holds no",
+        "entry, and the fields named like a position's are zero."
       ],
       "type": {
         "kind": "struct",

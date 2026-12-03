@@ -2,10 +2,10 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, and PIG-142 for a Core prize |
+| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, PIG-142 for a Core prize, and PIG-84 for what a claim reads |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/state`, `constants.rs` and `error.rs` |
-| Status | The accounts, their constants and the state machine's edges. Four accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. Every other instruction named below lands with its own issue. |
+| Status | The accounts, their constants and the state machine's edges. Four accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. `claim_entries` reads a raffle's membership rules, its state and its end, and writes nothing yet: the entry accounts are created by PIG-144. Every other instruction named below lands with its own issue. |
 | Built on | Spec 1.6 §7, holder-proof §5, registries §3, prize escrow §4 and §6, rules §3 to §7, and the PIG-114 and PIG-133 spikes |
 | Rent | 5,080 lamports per byte, plus 128 bytes of overhead per account: devnet and mainnet on 2026-11-15 |
 
@@ -260,7 +260,7 @@ Each is one byte in its account. A value is never renumbered or reused; new ones
 
 | Byte | Name | A Piggy is |
 | ---: | --- | --- |
-| 0 | `TmCreator` | A Token Metadata NFT with the rule's creator verified, and the rule's update authority and symbol |
+| 0 | `TmCreator` | A Token Metadata NFT with the rule's creator verified, and the rule's update authority and symbol, that is no print of another NFT |
 | 1 | `CoreCollection` | A Metaplex Core asset whose update authority is the rule's collection |
 
 2 is kept for a rule on a certified Token Metadata collection (holder-proof §6, option B).
@@ -381,7 +381,7 @@ stateDiagram-v2
 
 | Instruction | Allowed when | Writes |
 | --- | --- | --- |
-| `claim_entries` | Active · `now < end_ts` · not paused | `total_entries` · `open_entry_accounts` · the wallet's position and receipts |
+| `claim_entries` | Active · `now < end_ts` · not paused | `total_entries` · `open_entry_accounts` · the wallet's position and receipts. Nothing yet: PIG-144 lands the writes. |
 | `request_draw`, again | Drawing · the retry timeout has passed since `vrf_requested_slot` · the latest request is unfulfilled · not paused | `vrf_requests` · `vrf_requested_slot` · `vrf_seed` |
 | `reclaim_prize` | Cancelled · `prize_out` unset | `prize_out` |
 | `close_entry_accounts` | Settled or Cancelled, or Drawn from the backstop on | `open_entry_accounts` |
@@ -451,6 +451,8 @@ Choices the designs left to this issue, and places where a later finding replace
   - `create_core_raffle` writes the same raffle through the same `Raffle::new`, with the escrow kind `Core`, the asset's address as `prize_mint` and a `prize_amount` of 1. It creates no escrow account: mpl-core makes the Raffle PDA the asset's owner, and the Raffle is that from the create on.
   - A raffle's address has one raffle at a time, whichever create made it: the two share the seeds, and a creator's nonces.
 - **`claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145).**
+  - PIG-84 landed the claim as far as an NFT's proof: when a raffle takes a claim, and what a `TmCreator` rule admits ([instructions](instructions.md), section 3). It reads the raffle and creates no entry account. What follows is PIG-144's.
+  - A `MembershipRule` is checked as the raffle holds it. `MembershipRule::admits_token` reads a `TmCreator` rule's three fields, and a `CoreCollection` rule admits no token.
   - Receipts are found with `find_program_address` and created with `create_account_allow_prefund` (PIG-133 §6).
   - Each new position and each new receipt adds one to `open_entry_accounts`.
   - A claim that adds entries appends one range, starting at `total_entries`.
@@ -480,7 +482,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - It empties the token escrow before closing it. Tokens can arrive after the payout too, and a token account with a balance doesn't close: one base unit would hold the creator's rent for good.
   - A request that the provider fulfils after the close refunds its rent to the vault's address (PIG-114 §2.1), which nothing empties by then. `creator` and `nonce` still derive that address, so an instruction can return those lamports to the creator later. PIG-153 decides whether to add one.
 - **The IDL (PIG-117).**
-  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), ten instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and four accounts: `Config`, `CreatorEntry`, `PrizeEntry` and `Raffle`.
+  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), eleven instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and four accounts: `Config`, `CreatorEntry`, `PrizeEntry` and `Raffle`. `EntryPosition` joins them when `claim_entries` names it (PIG-144).
   - `EntryReceipt` will never be listed: claims and closes pass receipts as remaining accounts. The claim spike's IDL shows it, with `Config`, `EntryPosition` and `Raffle` only. A decoder takes the receipt from this document or from the crate.
   - The IDL shows the enums as `u8`. Their values are in section 5.
   - The released clients are generated from the IDL, so each gains an account with the instruction that names it. The Rust client already derives every address of section 2 ([releases](releases.md)).

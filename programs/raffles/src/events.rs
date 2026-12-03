@@ -153,6 +153,10 @@ pub struct RaffleCreated {
 }
 
 /// `claim_entries` entered `nfts` for `wallet`.
+///
+/// The instruction isn't complete: it proves its NFTs, and enters none yet.
+/// Until it does, `nfts` are the NFTs a claim proved, `range` holds no
+/// entry, and the fields named like a position's are zero.
 #[event]
 #[derive(Debug, PartialEq, Eq)]
 pub struct EntriesClaimed {
