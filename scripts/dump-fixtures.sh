@@ -24,10 +24,25 @@ programs=(
 squads_program_config=$(solana find-program-derived-address "$squads" string:multisig string:program_config |
   awk '{ print $1 }')
 [[ -n $squads_program_config ]] || { echo "could not derive the program config address of $squads" >&2; exit 1; }
+# Piggy Gang as mainnet has it: the Core collection, and one pig of it. The
+# `create_core` tests raffle a clone of the pig under a clone of the
+# collection (prize escrow §3). #2369 is 166 bytes, the largest of the 745.
+piggy_gang_collection=J3nHgSDJj6CPj2ypuDWNuvuiYii965RcSmFAPQVDWA18
+piggy_gang_asset=12ruPvhouMCmAQRTMXhxmeu4NsTd3BXv6ZjCqgXvXvvA
+# Each account: its file, its address, and what it is.
+accounts=(
+  "squads_program_config $squads_program_config Squads' program config: the multisig creation fee, and the treasury it goes to"
+  "piggy_gang_collection $piggy_gang_collection Piggy Gang's Core collection, as mpl-core holds it"
+  "piggy_gang_asset $piggy_gang_asset Piggy Gang #2369, a Core asset of that collection"
+)
 
 mkdir -p "$dir"
-# A failed dump or parse exits mid-write; don't leave the partial file behind.
-trap 'rm -f "$dir/README.md.tmp"' EXIT
+# Everything is dumped into a directory of its own, and replaces the fixtures
+# only once all of it is there. A dump or a parse that fails halfway leaves
+# the old set whole: the tests would otherwise run one dump's collection next
+# to another's pig.
+staging=$(mktemp -d)
+trap 'rm -rf "$staging"' EXIT
 {
   echo "# Program fixtures"
   echo
@@ -37,7 +52,7 @@ trap 'rm -f "$dir/README.md.tmp"' EXIT
   echo "| --- | --- | --- | --- |"
   for entry in "${programs[@]}"; do
     read -r name id <<<"$entry"
-    solana program dump --url "$rpc_url" "$id" "$dir/$name.so" >/dev/null
+    solana program dump --url "$rpc_url" "$id" "$staging/$name.so" >/dev/null
     show=$(solana program show --url "$rpc_url" "$id")
     slot=$(awk '/^Last Deployed In Slot:/ { print $5 }' <<<"$show")
     authority=$(awk '/^Authority:/ { print $2 }' <<<"$show")
@@ -48,15 +63,18 @@ trap 'rm -f "$dir/README.md.tmp"' EXIT
   done
 
   slot=$(solana slot --url "$rpc_url")
-  solana account --url "$rpc_url" "$squads_program_config" --output json \
-    --output-file "$dir/squads_program_config.json" >/dev/null
   echo
   echo "Accounts of those programs, in the \`solana account --output json\` format, read at slot $slot:"
   echo
   echo "| File | Account | Is |"
   echo "| --- | --- | --- |"
-  echo "| \`squads_program_config.json\` | \`$squads_program_config\` | Squads' program config: the multisig creation fee, and the treasury it goes to |"
-} >"$dir/README.md.tmp"
-mv "$dir/README.md.tmp" "$dir/README.md"
+  for entry in "${accounts[@]}"; do
+    read -r name address is <<<"$entry"
+    solana account --url "$rpc_url" "$address" --output json \
+      --output-file "$staging/$name.json" >/dev/null
+    echo "| \`$name.json\` | \`$address\` | $is |"
+  done
+} >"$staging/README.md"
+mv "$staging"/* "$dir"/
 echo "Wrote $dir:"
 ls -l "$dir"

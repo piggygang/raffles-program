@@ -113,9 +113,10 @@ pub struct PrizeDelisted {
 
 // A raffle, from create to close.
 
-/// `create_raffle` created the raffle and escrowed its prize. The event is
-/// everything about the raffle that never changes, so its history can be
-/// read after `close_raffle` has removed the account.
+/// `create_raffle` or `create_core_raffle` created the raffle and escrowed
+/// its prize: `escrow_kind` says which. The event is everything about the
+/// raffle that never changes, so its history can be read after `close_raffle`
+/// has removed the account.
 #[event]
 #[derive(Debug, PartialEq, Eq)]
 pub struct RaffleCreated {
@@ -133,6 +134,7 @@ pub struct RaffleCreated {
     /// admitted the prize.
     pub allowlist_kind: u8,
     /// That entry's `address`: the collection, or the mint itself.
+    /// A Core prize's is its collection.
     pub allowlist_address: Pubkey,
     pub start_ts: i64,
     pub end_ts: i64,

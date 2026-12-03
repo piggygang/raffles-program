@@ -313,6 +313,55 @@ fn the_accounts_of_create_raffle_are_where_the_idl_derives_them() {
     assert_eq!(at("escrow"), pda::token_escrow(&raffle, &prize_mint));
 }
 
+/// `create_core_raffle` derives the same raffle, vault and entries from its
+/// accounts and its `nonce`. The asset and its collection are the caller's
+/// to pass: the IDL gives neither an address, and mpl-core's own.
+#[test]
+fn the_accounts_of_create_core_raffle_are_where_the_idl_derives_them() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let (creator, collection, nonce) = (
+        Pubkey::new_from_array([7; 32]),
+        Pubkey::new_from_array([9; 32]),
+        0x0807_0605_0403_0201_u64,
+    );
+    // A `PrizeKind`'s byte: a Core collection.
+    let kind = 2_u8;
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    let value = |path: &str| match path {
+        "creator" => creator.to_bytes().to_vec(),
+        "raffle" => raffle.to_bytes().to_vec(),
+        "nonce" => nonce.to_le_bytes().to_vec(),
+        "prize_entry.kind" => vec![kind],
+        "prize_entry.address" => collection.to_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+    let at = |account: &str| derived(&idl, "create_core_raffle", account, &value);
+
+    assert_eq!(at("config"), pda::config());
+    assert_eq!(at("creator_entry"), pda::creator_entry(&creator));
+    assert_eq!(at("prize_entry"), pda::prize_entry(kind, &collection));
+    assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+    assert_eq!(at("vault"), pda::vault(&raffle));
+
+    let accounts = idl["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["name"] == "create_core_raffle")
+        .unwrap()["accounts"]
+        .as_array()
+        .unwrap();
+    let account = |name: &str| accounts.iter().find(|each| each["name"] == name).unwrap();
+    for name in ["prize_asset", "prize_collection"] {
+        assert!(account(name)["address"].is_null(), "{name}");
+        assert!(account(name)["pda"].is_null(), "{name}");
+    }
+    assert_eq!(
+        account("mpl_core_program")["address"],
+        "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
+    );
+}
+
 /// An optional account that isn't there is the program's own address in its
 /// place: Anchor's convention, which the client follows for `create_raffle`'s
 /// two.

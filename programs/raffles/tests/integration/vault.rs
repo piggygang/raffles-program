@@ -11,11 +11,15 @@
 use {
     crate::{
         harness::{
-            accept_authority, allowlist_add, allowlist_remove, create_raffle,
-            create_raffle_accounts, creator_add, creator_remove, decode_event, grouped,
-            init_config, label, longest_terms, set_authority, settings, update_config, Sent, Test,
+            accept_authority, allowlist_add, allowlist_remove, create_core_raffle,
+            create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
+            creator_remove, decode_event, grouped, init_config, label, longest_terms,
+            set_authority, settings, update_config, Sent, Test,
         },
-        metaplex::{collection_item, collection_nft, core_collection, give, nft, token},
+        metaplex::{
+            collection_item, collection_nft, core_collection, core_collection_asset, core_owner,
+            give, mainnet_pig, nft, token,
+        },
         squads::{self, Vault},
     },
     anchor_lang::{error::ErrorCode, prelude::Pubkey, solana_program::program_pack::Pack},
@@ -517,6 +521,169 @@ fn a_partners_vault_creates_a_raffle_with_its_entry() {
     assert_eq!(
         (created.allowlist_kind, created.allowlist_address),
         (PrizeKind::Collection.into(), collection)
+    );
+    assert_emitted_under_the_vault(&sent);
+    assert_fits_one_instructions_compute(&sent);
+}
+
+/// A DAO Drop of a pig (spec D22): Piggy Gang's collection and one of its
+/// pigs as mainnet has them, among the fixtures, with the vault as the pig's
+/// owner. The proposal lists the collection and creates the raffle in one
+/// vault transaction, as for a token prize, and the Raffle comes to own the
+/// pig. The vault pays for the entry, the Raffle and the draw: a Core prize
+/// has no escrow account to pay for.
+#[test]
+fn a_vault_allowlists_piggy_gang_and_raffles_a_pig_in_one_transaction() {
+    let (mut test, vault) = handed_over();
+    // The pig holds the rent that mainnet asks of it, and not LiteSVM's.
+    test.svm
+        .set_sysvar(&solana_rent::Rent::with_lamports_per_byte(5_080));
+    // The vault owns the pig itself: there is no token account to hold it
+    // in.
+    let (collection, asset) = mainnet_pig(&mut test, vault.address);
+    let mut accounts = create_core_raffle_accounts(vault.address, 1, asset, collection);
+    accounts.creator_entry = None;
+    // Every string at its longest: the two instructions fit one vault
+    // transaction, with more room to spare than a token prize leaves.
+    let terms = longest_terms(test.now());
+    let instructions = [
+        allowlist_add(vault.address, PrizeKind::CoreCollection, collection),
+        create_core_raffle(&accounts, 1, &terms),
+    ];
+    let bytes = vault.creation_bytes(&test, &instructions);
+    let before = test.lamports(&vault.address);
+
+    let sent = vault.run_all(&mut test, &instructions);
+
+    // The figure docs/instructions.md gives for a DAO Drop of a Core asset.
+    assert_eq!(bytes, 1_138);
+    let figure = format!("a DAO Drop's two instructions one of {}", grouped(bytes));
+    assert!(INSTRUCTIONS.contains(&figure), "{figure}");
+
+    let (address, bump) = pda::raffle(&vault.address, 1);
+    assert_eq!(address, accounts.raffle);
+    let raffle = test.raffle(&address).unwrap();
+    let draw_fee = test.draw_fee();
+    assert_eq!(
+        raffle,
+        Raffle::new(
+            Creation {
+                bump,
+                vault_bump: pda::vault(&address).1,
+                creator: vault.address,
+                nonce: 1,
+                escrow_kind: EscrowKind::Core,
+                prize_mint: asset,
+                prize_amount: 1,
+                start_ts: 0,
+                draw_fee_lamports: draw_fee,
+            },
+            &settings(0),
+            &terms,
+        )
+    );
+    // The vault signed the asset over inside Squads' instruction: the Raffle
+    // owns it now.
+    assert_eq!(core_owner(&test, &asset), address);
+    // The entry's rent and the Raffle's, and the draw fee.
+    let rents: u64 = [PrizeEntry::SPACE, Raffle::SPACE]
+        .iter()
+        .map(|&space| test.svm.minimum_balance_for_rent_exemption(space))
+        .sum();
+    assert_eq!(test.lamports(&accounts.vault), draw_fee);
+    assert_eq!(test.lamports(&vault.address), before - rents - draw_fee);
+
+    let events = sent.events();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|event| event.stack_height == 3));
+    assert_eq!(
+        decode_event::<PrizeAllowlisted>(&events[0].data),
+        PrizeAllowlisted {
+            kind: PrizeKind::CoreCollection.into(),
+            address: collection,
+        }
+    );
+    let created = decode_event::<RaffleCreated>(&events[1].data);
+    assert_eq!(created.raffle, address);
+    assert_eq!(created.creator, vault.address);
+    assert!(created.created_by_authority);
+    assert_eq!(
+        (
+            created.escrow_kind,
+            created.prize_mint,
+            created.prize_amount,
+            created.allowlist_kind,
+            created.allowlist_address
+        ),
+        (
+            EscrowKind::Core.into(),
+            asset,
+            1,
+            PrizeKind::CoreCollection.into(),
+            collection
+        )
+    );
+    assert_fits_one_instructions_compute(&sent);
+}
+
+/// A partner's own vault raffles a Core asset with its entry, like a wallet
+/// of the registry: the largest Core create there is, in a vault transaction.
+#[test]
+fn a_partners_vault_raffles_a_core_asset_with_its_entry() {
+    let mut test = Test::new();
+    test.init_config(settings(0));
+    let deployer = test.deployer.insecure_clone();
+    let partner = Vault::new(&mut test);
+    let collection = core_collection(&mut test);
+    let asset = core_collection_asset(&mut test, collection, partner.address);
+    test.send(
+        &[allowlist_add(
+            deployer.pubkey(),
+            PrizeKind::CoreCollection,
+            collection,
+        )],
+        &[&deployer],
+    );
+    let accounts = create_core_raffle_accounts(partner.address, 1, asset, collection);
+    let terms = longest_terms(test.now());
+
+    // Before the partner is onboarded, its vault creates nothing.
+    assert_eq!(
+        partner.run_err(&mut test, create_core_raffle(&accounts, 1, &terms)),
+        u32::from(RaffleError::CreatorNotApproved)
+    );
+    assert_eq!(core_owner(&test, &asset), partner.address);
+
+    test.send(
+        &[creator_add(
+            deployer.pubkey(),
+            partner.address,
+            label("Partner X"),
+        )],
+        &[&deployer],
+    );
+    let create = create_core_raffle(&accounts, 1, &terms);
+    let bytes = partner.creation_bytes(&test, std::slice::from_ref(&create));
+    let sent = partner.run(&mut test, create);
+
+    // The figure docs/instructions.md gives for a partner's Core create.
+    assert_eq!(bytes, 1_118);
+    let figure = format!(
+        "a partner's largest create makes a `vault_transaction_create` of {} bytes",
+        grouped(bytes)
+    );
+    assert!(INSTRUCTIONS.contains(&figure), "{figure}");
+
+    let raffle = test.raffle(&accounts.raffle).unwrap();
+    assert_eq!(raffle.creator, partner.address);
+    assert_eq!(raffle.prize_mint, asset);
+    assert_eq!(raffle.escrow_kind().unwrap(), EscrowKind::Core);
+    assert_eq!(core_owner(&test, &asset), accounts.raffle);
+    let created = sent.event::<RaffleCreated>();
+    assert!(!created.created_by_authority);
+    assert_eq!(
+        (created.allowlist_kind, created.allowlist_address),
+        (PrizeKind::CoreCollection.into(), collection)
     );
     assert_emitted_under_the_vault(&sent);
     assert_fits_one_instructions_compute(&sent);

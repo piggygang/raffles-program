@@ -71,6 +71,12 @@ pub enum RaffleError {
     InvalidTitle,
     #[msg("the description is longer than the program allows")]
     InvalidDescription,
+    #[msg("the Core prize or its collection has a plugin the program doesn't know")]
+    PrizeUnknownPlugin,
+    #[msg("the Core prize or its collection has a permanent transfer, burn or freeze delegate")]
+    PrizePermanentDelegate,
+    #[msg("the Core prize or its collection has an external plugin")]
+    PrizeExternalPlugin,
 }
 
 #[cfg(test)]
@@ -114,6 +120,9 @@ mod tests {
         RaffleError::InvalidRulesUri,
         RaffleError::InvalidTitle,
         RaffleError::InvalidDescription,
+        RaffleError::PrizeUnknownPlugin,
+        RaffleError::PrizePermanentDelegate,
+        RaffleError::PrizeExternalPlugin,
     ];
 
     #[test]
@@ -149,5 +158,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::InvalidPrizeAmount), 6024);
         assert_eq!(u32::from(RaffleError::InvalidDuration), 6025);
         assert_eq!(u32::from(RaffleError::InvalidDescription), 6031);
+        assert_eq!(u32::from(RaffleError::PrizeUnknownPlugin), 6032);
+        assert_eq!(u32::from(RaffleError::PrizeExternalPlugin), 6034);
     }
 }

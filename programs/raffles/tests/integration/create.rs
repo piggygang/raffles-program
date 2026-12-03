@@ -3,7 +3,8 @@
 //! and its vault hold afterwards, each way the create fails, and the event it
 //! emits.
 //!
-//! Core prizes land with PIG-142: until then no Core asset is a prize.
+//! The prize is a token here. A Core asset is `create_core_raffle`'s, which
+//! shares what isn't about the prize: `create_core` has that instruction.
 
 use {
     crate::{
@@ -56,13 +57,13 @@ use {
 const INSTRUCTIONS: &str = include_str!("../../../../docs/instructions.md");
 
 /// Cluster time in these tests: what a raffle's `start_ts` has to be.
-const NOW: i64 = 1_794_000_000;
-const DAY: i64 = 86_400;
+pub(crate) const NOW: i64 = 1_794_000_000;
+pub(crate) const DAY: i64 = 86_400;
 /// The nonce of a test's raffle, unless the test is about nonces.
-const NONCE: u64 = 0x0807_0605_0403_0201;
+pub(crate) const NONCE: u64 = 0x0807_0605_0403_0201;
 
 /// A config under the deployer, at a known time.
-fn initialized() -> (Test, Keypair) {
+pub(crate) fn initialized() -> (Test, Keypair) {
     let mut test = Test::new();
     test.init_config(settings(0));
     test.set_time(NOW);
@@ -71,7 +72,7 @@ fn initialized() -> (Test, Keypair) {
 }
 
 /// A wallet that the authority has added to the Creator Registry.
-fn partner(test: &mut Test, authority: &Keypair) -> Keypair {
+pub(crate) fn partner(test: &mut Test, authority: &Keypair) -> Keypair {
     let partner = test.stranger();
     test.send(
         &[creator_add(
@@ -84,7 +85,7 @@ fn partner(test: &mut Test, authority: &Keypair) -> Keypair {
     partner
 }
 
-fn allowlist(test: &mut Test, authority: &Keypair, kind: PrizeKind, address: Pubkey) {
+pub(crate) fn allowlist(test: &mut Test, authority: &Keypair, kind: PrizeKind, address: Pubkey) {
     test.send(
         &[allowlist_add(authority.pubkey(), kind, address)],
         &[authority],
@@ -109,7 +110,7 @@ fn listed_collection(test: &mut Test, authority: &Keypair, owner: Pubkey) -> (Pu
     (collection, item)
 }
 
-fn rent(test: &Test, space: usize) -> u64 {
+pub(crate) fn rent(test: &Test, space: usize) -> u64 {
     test.svm.minimum_balance_for_rent_exemption(space)
 }
 
@@ -124,7 +125,7 @@ fn listed_token(test: &mut Test, authority: &Keypair, owner: Pubkey) -> Pubkey {
 
 /// Terms with everything wrong that terms can have wrong at `NOW`, each of
 /// which has an error of its own (docs/instructions.md, section 4).
-fn no_terms() -> RaffleTerms {
+pub(crate) fn no_terms() -> RaffleTerms {
     RaffleTerms {
         end_ts: NOW,
         entry_cap: 0,
@@ -138,7 +139,7 @@ fn no_terms() -> RaffleTerms {
 
 /// The bytes of a Raffle's account: the raffle, then zero bytes up to the
 /// size every Raffle is allocated at.
-fn stored(raffle: &Raffle) -> Vec<u8> {
+pub(crate) fn stored(raffle: &Raffle) -> Vec<u8> {
     let mut data = Vec::new();
     raffle.try_serialize(&mut data).unwrap();
     assert!(data.len() <= Raffle::SPACE);
@@ -1742,7 +1743,7 @@ fn an_entry_admits_what_its_own_kind_names() {
 }
 
 /// A `CoreCollection` entry admits Core assets, which have no mint: no token
-/// is of a Core collection. The escrow of a Core asset lands with PIG-142.
+/// is of a Core collection. Its assets are `create_core_raffle`'s to escrow.
 #[test]
 fn a_core_collection_entry_admits_no_token() {
     let (mut test, deployer) = initialized();
@@ -3127,14 +3128,14 @@ fn a_prize_is_allowlisted_and_raffled_in_one_transaction() {
 /// The compute budget program's instruction with `data`: a wallet puts two
 /// of them in front of a transaction to set its compute-unit limit and its
 /// priority fee.
-fn compute_budget(data: Vec<u8>) -> Instruction {
+pub(crate) fn compute_budget(data: Vec<u8>) -> Instruction {
     let program = Pubkey::from_str_const("ComputeBudget111111111111111111111111111111");
     Instruction::new_with_bytes(program, &data, vec![])
 }
 
 /// `SetComputeUnitLimit` and `SetComputeUnitPrice`, the price in
 /// micro-lamports per unit.
-fn priority_fee(units: u32, price: u64) -> [Instruction; 2] {
+pub(crate) fn priority_fee(units: u32, price: u64) -> [Instruction; 2] {
     [
         compute_budget([&[2][..], &units.to_le_bytes()].concat()),
         compute_budget([&[3][..], &price.to_le_bytes()].concat()),

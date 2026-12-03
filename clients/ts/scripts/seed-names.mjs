@@ -9,7 +9,8 @@
 
 export const SEED_NAMES = [
   // A `CreatorEntry` is at `[b"creator", wallet]`. The registry instructions
-  // take the wallet as an argument, and `create_raffle` as its `creator`
+  // take the wallet as an argument, and the two creates as their `creator`
   // account.
   { instruction: "create_raffle", account: "creator_entry", seed: "creator", named: "wallet" },
+  { instruction: "create_core_raffle", account: "creator_entry", seed: "creator", named: "wallet" },
 ];

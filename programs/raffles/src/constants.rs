@@ -100,9 +100,9 @@ pub const MAX_RULES_URI_LEN: u8 = 96;
 #[constant]
 pub const MAX_TITLE_LEN: u8 = 64;
 
-/// The longest description `create_raffle` takes, in bytes. No account keeps
-/// it: it is in the instruction's data and in `RaffleCreated`. The largest
-/// create still has to fit a Squads vault transaction with it.
+/// The longest description a create takes, in bytes. No account keeps it: it
+/// is in the instruction's data and in `RaffleCreated`. The largest create
+/// still has to fit a Squads vault transaction with it.
 #[constant]
 pub const MAX_DESCRIPTION_LEN: u8 = 100;
 

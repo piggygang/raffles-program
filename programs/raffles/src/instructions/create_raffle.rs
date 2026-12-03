@@ -179,24 +179,67 @@ pub fn handle_create_raffle(
         mint.decimals,
     )?;
 
-    // The vault is an address of the system program's, with or without
-    // lamports that someone sent there: a transfer is all that makes it the
-    // raffle's vault. The whole fee moves, whatever the vault held before, so
-    // the Raffle records what its creator paid.
-    system_program::transfer(
-        CpiContext::new(
-            ctx.accounts.system_program.key(),
-            Transfer {
-                from: ctx.accounts.creator.to_account_info(),
-                to: ctx.accounts.vault.to_account_info(),
-            },
-        ),
+    fund_vault(
+        &ctx.accounts.system_program,
+        &ctx.accounts.creator,
+        &ctx.accounts.vault,
         draw_fee_lamports,
     )?;
 
     let raffle = &ctx.accounts.raffle;
-    emit_cpi!(RaffleCreated {
-        raffle: raffle.key(),
+    emit_cpi!(raffle_created(
+        raffle.key(),
+        raffle,
+        created_by_authority,
+        entry,
+        terms.description,
+    ));
+    Ok(())
+}
+
+// What `create_raffle` shares with `create_core_raffle`, which creates the
+// same raffle around a prize of another kind: how the draw is paid for, the
+// event, and who may create.
+
+/// Moves the draw fee from the creator into the raffle's vault.
+///
+/// The vault is an address of the system program's, with or without lamports
+/// that someone sent there: a transfer is all that makes it the raffle's
+/// vault. The whole fee moves, whatever the vault held before, so the Raffle
+/// records what its creator paid.
+pub(super) fn fund_vault<'info>(
+    system: &Program<'info, System>,
+    creator: &Signer<'info>,
+    vault: &SystemAccount<'info>,
+    draw_fee_lamports: u64,
+) -> Result<()> {
+    system_program::transfer(
+        CpiContext::new(
+            system.key(),
+            Transfer {
+                from: creator.to_account_info(),
+                to: vault.to_account_info(),
+            },
+        ),
+        draw_fee_lamports,
+    )
+}
+
+/// The event of the create that wrote `raffle`, the Raffle at `address`.
+///
+/// A field named like one of the Raffle's holds what the account holds now.
+/// The others say why the create was let through: whether the creator is the
+/// authority, and which `entry` admitted the prize. `description` is the
+/// create's own argument, which no account keeps.
+pub(super) fn raffle_created(
+    address: Pubkey,
+    raffle: &Raffle,
+    created_by_authority: bool,
+    entry: &PrizeEntry,
+    description: String,
+) -> RaffleCreated {
+    RaffleCreated {
+        raffle: address,
         creator: raffle.creator,
         nonce: raffle.nonce,
         created_by_authority,
@@ -216,9 +259,8 @@ pub fn handle_create_raffle(
         rules_hash: raffle.rules_hash,
         rules_uri: raffle.rules_uri.clone(),
         title: raffle.title.clone(),
-        description: terms.description,
-    });
-    Ok(())
+        description,
+    }
 }
 
 /// Whether the creator is in the Creator Registry: its entry exists.
@@ -234,7 +276,7 @@ pub fn handle_create_raffle(
 /// would fail in Anchor before this runs. A client can then always pass the
 /// address, as one that follows the IDL does: the authority's too, which has
 /// no entry, and every wallet that isn't approved gets the same error.
-fn is_creator_entry(entry: Option<&UncheckedAccount>) -> bool {
+pub(super) fn is_creator_entry(entry: Option<&UncheckedAccount>) -> bool {
     entry.is_some_and(|entry| {
         *entry.owner == crate::ID
             && entry

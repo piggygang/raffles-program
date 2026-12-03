@@ -8,8 +8,8 @@ use {
 /// accounts (registries §3): an entry existing is the membership, so
 /// `creator_add` creates one and `creator_remove` closes it.
 ///
-/// Only `create_raffle` reads an entry, and a raffle keeps no reference to
-/// one, so removing a creator never touches a raffle that already exists.
+/// Only a create reads an entry, and a raffle keeps no reference to one, so
+/// removing a creator never touches a raffle that already exists.
 #[account]
 #[derive(Debug, PartialEq, Eq, InitSpace)]
 pub struct CreatorEntry {

@@ -10,6 +10,7 @@
 mod authority;
 mod config;
 mod create;
+mod create_core;
 mod harness;
 mod interface;
 mod metaplex;
