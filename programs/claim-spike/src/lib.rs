@@ -5,10 +5,11 @@
 //! counts the entries against the cap and awards the Full Gang bonus.
 //!
 //! LiteSVM only, never deployed: no keypair exists for its address. PIG-84
-//! landed the Token Metadata proof in the raffles program's `claim_entries`.
-//! Delete the spike once that claim is whole: with the last of PIG-143 (the
-//! Core proof), PIG-144 (receipts, positions and the cap) and PIG-145 (the
-//! bonus). Findings: docs/spikes/pig-133-claim-entries-budget.md.
+//! and PIG-143 landed the two proofs in the raffles program's
+//! `claim_entries`, each stricter than the one here. Delete the spike once
+//! that claim is whole: with the last of PIG-144 (receipts, positions and
+//! the cap) and PIG-145 (the bonus). Findings:
+//! docs/spikes/pig-133-claim-entries-budget.md.
 
 #[cfg(not(target_os = "solana"))]
 pub mod client;

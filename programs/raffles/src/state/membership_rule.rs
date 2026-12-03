@@ -9,6 +9,10 @@ use {
         },
         token::spl_token,
     },
+    mpl_core::{
+        accounts::PluginHeaderV1,
+        types::{Key as CoreKey, PluginAuthority, PluginType, RegistryRecord, UpdateAuthority},
+    },
 };
 
 byte_enum! {
@@ -175,6 +179,64 @@ impl MembershipRule {
         );
         Ok(token.mint)
     }
+
+    /// Whether the rule admits an asset of Metaplex Core's as a Piggy that
+    /// `holder` holds, which `claim_entries` requires of each NFT claimed
+    /// under a `CoreCollection` rule (holder-proof §4). `asset` is the
+    /// account in the asset's place: the program that owns it and the data
+    /// it holds. Nothing comes back: the asset's address is the NFT.
+    ///
+    /// - The account is an asset: mpl-core's, under the key of one, with its
+    ///   whole base record. A compressed asset isn't one: its account holds
+    ///   a hash, and nothing to read.
+    /// - The holder holds it: the asset's owner is `holder`.
+    /// - And controls it alone: the asset isn't frozen, and no delegate can
+    ///   move it. An asset that is listed or staked that way stays its
+    ///   owner's, and still doesn't count (spec §6, E-E4).
+    /// - The rule holds: the asset's update authority is the rule's
+    ///   collection. mpl-core writes that only with the signature of the
+    ///   collection's own update authority, or of an update delegate that
+    ///   the collection names, as Token Metadata sets a creator's verified
+    ///   flag only with the creator's.
+    ///
+    /// Frozen and delegated are what the asset's own plugins say
+    /// ([`AssetControl`]). A plugin that this build can't read could say
+    /// either, so it refuses the asset, with an error of its own: mpl-core is
+    /// upgradeable, and can come to write a plugin of a kind that the crate
+    /// here doesn't have.
+    ///
+    /// The asset's account is the whole of what is read. Its collection
+    /// isn't among a claim's accounts, so a permanent freeze or transfer
+    /// delegate that a collection holds over every asset of it isn't seen.
+    /// Whoever names a collection in a rule vouches for that too: mpl-core
+    /// takes such a delegate only where it creates a collection.
+    ///
+    /// Only a `CoreCollection` rule admits an asset. A `TmCreator` rule
+    /// names a creator of Token Metadata NFTs, and an asset has no metadata
+    /// account for one to verify.
+    pub fn admits_asset(&self, holder: &Pubkey, asset: (&Pubkey, &[u8])) -> Result<()> {
+        require!(
+            self.kind()? == RuleKind::CoreCollection,
+            RaffleError::MembershipRuleNotMet
+        );
+
+        let (program, data) = asset;
+        let asset = (*program == mpl_core::ID)
+            .then(|| CoreAsset::read(data))
+            .flatten()
+            .ok_or(RaffleError::InvalidCoreAsset)?;
+        require!(asset.owner == holder.as_ref(), RaffleError::NftNotHeld);
+        let control = asset.control().ok_or(RaffleError::NftUnknownPlugin)?;
+        require!(
+            !control.frozen && !control.delegated,
+            RaffleError::NftDelegatedOrFrozen
+        );
+        require!(
+            asset.update_authority == UpdateAuthority::Collection(self.address),
+            RaffleError::MembershipRuleNotMet
+        );
+        Ok(())
+    }
 }
 
 /// What a `TmCreator` rule reads of a Token Metadata account: its fields up
@@ -270,6 +332,159 @@ impl<'a> MetadataPrefix<'a> {
     }
 }
 
+/// What a `CoreCollection` rule reads of a Core asset's account: its base
+/// record, and where its plugins are (holder-proof §4).
+///
+/// The record is read in place, like a metadata account. mpl-core's own type
+/// for it holds the asset's name and its URI as strings, and would allocate
+/// both at the lengths the account gives. The owner and the update authority
+/// are where holder-proof §4 has them: the owner in the 32 bytes after the
+/// key, and the update authority after it.
+struct CoreAsset<'a> {
+    owner: &'a [u8],
+    update_authority: UpdateAuthority,
+    /// The account's data whole: mpl-core counts a plugin's offset, and the
+    /// registry's, from its start.
+    data: &'a [u8],
+    /// What follows the base record: the plugin header, or nothing.
+    plugins: &'a [u8],
+}
+
+impl<'a> CoreAsset<'a> {
+    /// `data` as an asset's. `None` unless it starts with the key of one and
+    /// holds the base record whole.
+    ///
+    /// mpl-core keeps the account of a burned asset as a single byte, the key
+    /// of nothing, and owns accounts of other kinds, each with a key of its
+    /// own: a collection, and a compressed asset, which is a hash. None of
+    /// them reads as an asset.
+    fn read(data: &'a [u8]) -> Option<Self> {
+        let mut rest = data;
+        if take(&mut rest, 1)? != [CoreKey::AssetV1 as u8] {
+            return None;
+        }
+        let owner = take(&mut rest, 32)?;
+        // An update authority is its kind's byte, and an address unless it is
+        // nobody's. It has no length in it, so mpl-core's own type allocates
+        // nothing for it, nor for the sequence number here, nor for the
+        // plugin header and a registry's record below.
+        let update_authority = UpdateAuthority::deserialize(&mut rest).ok()?;
+        let _name = take_prefixed(&mut rest)?;
+        let _uri = take_prefixed(&mut rest)?;
+        let _seq = Option::<u64>::deserialize(&mut rest).ok()?;
+        Some(Self {
+            owner,
+            update_authority,
+            data,
+            plugins: rest,
+        })
+    }
+
+    /// What the asset's own plugins say of who controls it. `None` when they
+    /// don't read: a header or a registry that isn't one, a plugin or an
+    /// authority of a kind that the `mpl-core` crate doesn't have, or a
+    /// freeze delegate whose data isn't one's.
+    ///
+    /// mpl-core lists an asset's plugins in a registry, at the offset its
+    /// plugin header gives: for each its type, who holds it, and where its
+    /// data is. Each record is read with mpl-core's own type, one after the
+    /// other where the account has them. The external plugins that the
+    /// registry lists after those aren't read, and neither is what follows
+    /// the registry: mpl-core leaves bytes there when a registry gets
+    /// shorter.
+    ///
+    /// The header is followed by the plugins' data, and their data by the
+    /// registry. A registry or a freeze delegate's data that the account has
+    /// anywhere else doesn't read either.
+    fn control(&self) -> Option<AssetControl> {
+        let mut control = AssetControl::default();
+        // An asset without plugins ends with its base record.
+        if self.plugins.is_empty() {
+            return Some(control);
+        }
+        let mut after_header = self.plugins;
+        let header = PluginHeaderV1::deserialize(&mut after_header)
+            .ok()
+            .filter(|header| header.key == CoreKey::PluginHeaderV1)?;
+        let plugins_at = self.data.len().checked_sub(after_header.len())?;
+        let registry_at = usize::try_from(header.plugin_registry_offset)
+            .ok()
+            .filter(|&at| at >= plugins_at)?;
+        let mut registry = self.data.get(registry_at..)?;
+        if take(&mut registry, 1)? != [CoreKey::PluginRegistryV1 as u8] {
+            return None;
+        }
+        for _ in 0..take_len(&mut registry)? {
+            let record = RegistryRecord::deserialize(&mut registry).ok()?;
+            match record.plugin_type {
+                PluginType::FreezeDelegate | PluginType::PermanentFreezeDelegate => {
+                    control.frozen |= self.has_frozen(&record, plugins_at..registry_at)?;
+                }
+                // The owner's to hand out, and to take back. In the owner's
+                // own hands, or in nobody's, it moves the asset for nobody
+                // else.
+                PluginType::TransferDelegate => {
+                    control.delegated |= matches!(
+                        record.authority,
+                        PluginAuthority::UpdateAuthority | PluginAuthority::Address { .. }
+                    );
+                }
+                // The update authority's to hand out, and to take back: from
+                // the owner's hands too, which it then moves the asset
+                // without. Only in nobody's hands is it out of everyone's.
+                PluginType::PermanentTransferDelegate => {
+                    control.delegated |= record.authority != PluginAuthority::None;
+                }
+                _ => {}
+            }
+        }
+        Some(control)
+    }
+
+    /// Whether the freeze delegate that `record` lists has frozen the asset.
+    /// `None` unless its data is where the record says, among the plugins'
+    /// data at `plugins`: the type's byte, as mpl-core writes it in front of
+    /// every plugin's data, then the flag, which is all that either freeze
+    /// delegate holds.
+    fn has_frozen(
+        &self,
+        record: &RegistryRecord,
+        plugins: core::ops::Range<usize>,
+    ) -> Option<bool> {
+        let at = usize::try_from(record.offset)
+            .ok()
+            .filter(|at| plugins.contains(at))?;
+        let mut plugin = self.data.get(at..plugins.end)?;
+        if take(&mut plugin, 1)? != [record.plugin_type.clone() as u8] {
+            return None;
+        }
+        bool::deserialize(&mut plugin).ok()
+    }
+}
+
+/// What `MembershipRule::admits_asset` asks of a Core asset's own plugins:
+/// whether its owner controls the asset alone (spec §6, E-E4).
+///
+/// Every other plugin is no obstacle. A burn delegate destroys an asset and
+/// moves none, and a freeze delegate that hasn't frozen the asset locks
+/// nothing yet. What the update authority holds, such as the asset's
+/// attributes, changes what the asset says, and not who has it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AssetControl {
+    /// A `FreezeDelegate` or a `PermanentFreezeDelegate` has frozen the
+    /// asset: its owner doesn't move it, nor does a delegate the owner
+    /// named, until whoever holds the plugin thaws it. A staked asset is
+    /// this, and so is a listed one.
+    frozen: bool,
+    /// Somebody else moves the asset without its owner, or can come to. A
+    /// `TransferDelegate` is in the hands of an address or of the update
+    /// authority: a listed asset has the marketplace there. Or the asset has
+    /// a `PermanentTransferDelegate` in anybody's hands at all: the update
+    /// authority takes that plugin back from whoever holds it, the owner
+    /// included.
+    delegated: bool,
+}
+
 /// The next `len` bytes of `rest`, which then starts after them. `None` when
 /// `rest` is shorter.
 fn take<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
@@ -322,6 +537,16 @@ mod tests {
                 types::{Creator, TokenStandard},
             },
             token::spl_token::state::{Account as TokenAccount, AccountState, Mint},
+        },
+        mpl_core::{
+            accounts::{BaseAssetV1, PluginRegistryV1},
+            types::{
+                BurnDelegate, ExternalCheckResult, ExternalPluginAdapterType,
+                ExternalRegistryRecord, FreezeDelegate, HookableLifecycleEvent,
+                PermanentBurnDelegate, PermanentFreezeDelegate, PermanentTransferDelegate, Plugin,
+                TransferDelegate,
+            },
+            Asset, AuthorityType,
         },
     };
 
@@ -1244,5 +1469,1100 @@ mod tests {
             RaffleError::MembershipRuleNotMet,
         );
         assert_eq!(asked(spl_token::ID, &held(), &piggy("PSG")).unwrap(), MINT);
+    }
+
+    // What `admits_asset` is asked about: one pig, an asset of the collection
+    // that `core_rule` names, which `HOLDER` owns. Each test changes what it
+    // is about.
+
+    /// The collection that `core_rule` names.
+    fn collection() -> Pubkey {
+        core_rule().address
+    }
+
+    /// The base record of an asset as mpl-core writes it: an asset without
+    /// plugins is this and nothing more.
+    fn base_record(owner: Pubkey, update_authority: UpdateAuthority, seq: Option<u64>) -> Vec<u8> {
+        let mut data = Vec::new();
+        BaseAssetV1 {
+            key: CoreKey::AssetV1,
+            owner,
+            update_authority,
+            name: "Piggy Gang #2369".into(),
+            uri: "https://example.com/2369.json".into(),
+            seq,
+        }
+        .serialize(&mut data)
+        .unwrap();
+        data
+    }
+
+    /// An asset of `update_authority` that the holder owns.
+    fn asset(update_authority: UpdateAuthority) -> Vec<u8> {
+        base_record(HOLDER, update_authority, None)
+    }
+
+    /// The holder's pig, as mainnet has every one of them: an asset of the
+    /// collection without a plugin of its own (prize escrow §3).
+    fn pig() -> Vec<u8> {
+        asset(UpdateAuthority::Collection(collection()))
+    }
+
+    /// One plugin of an asset's own: what the registry lists of it, and its
+    /// data.
+    struct Listed {
+        plugin_type: PluginType,
+        authority: PluginAuthority,
+        data: Vec<u8>,
+    }
+
+    /// `plugin` in the hands of `authority`, with its data as mpl-core
+    /// writes it.
+    fn held_by(plugin: Plugin, authority: PluginAuthority) -> Listed {
+        let mut data = Vec::new();
+        plugin.serialize(&mut data).unwrap();
+        Listed {
+            plugin_type: PluginType::from(&plugin),
+            authority,
+            data,
+        }
+    }
+
+    /// A plugin of `plugin_type` in the update authority's hands. Its type's
+    /// byte stands for its data, which a claim reads nothing more of.
+    fn of_type(plugin_type: PluginType) -> Listed {
+        Listed {
+            data: vec![plugin_type.clone() as u8],
+            authority: PluginAuthority::UpdateAuthority,
+            plugin_type,
+        }
+    }
+
+    fn address(address: Pubkey) -> PluginAuthority {
+        PluginAuthority::Address { address }
+    }
+
+    fn freeze(frozen: bool, authority: PluginAuthority) -> Listed {
+        held_by(Plugin::FreezeDelegate(FreezeDelegate { frozen }), authority)
+    }
+
+    fn permanent_freeze(frozen: bool, authority: PluginAuthority) -> Listed {
+        held_by(
+            Plugin::PermanentFreezeDelegate(PermanentFreezeDelegate { frozen }),
+            authority,
+        )
+    }
+
+    fn transfer(authority: PluginAuthority) -> Listed {
+        held_by(Plugin::TransferDelegate(TransferDelegate {}), authority)
+    }
+
+    fn permanent_transfer(authority: PluginAuthority) -> Listed {
+        held_by(
+            Plugin::PermanentTransferDelegate(PermanentTransferDelegate {}),
+            authority,
+        )
+    }
+
+    /// An external plugin as the registry lists one: here an oracle that may
+    /// refuse a transfer.
+    fn external(plugin_type: ExternalPluginAdapterType) -> ExternalRegistryRecord {
+        ExternalRegistryRecord {
+            plugin_type,
+            authority: address(key(7)),
+            lifecycle_checks: Some(vec![(
+                HookableLifecycleEvent::Transfer,
+                ExternalCheckResult { flags: 4 },
+            )]),
+            offset: 0,
+            data_offset: None,
+            data_len: None,
+        }
+    }
+
+    /// `base` with `plugins` and the `external` ones, as mpl-core lays an
+    /// account out: after the base record the header, then each plugin's
+    /// data, and last the registry that lists them, the external ones apart.
+    fn with_all_plugins(
+        mut data: Vec<u8>,
+        plugins: &[Listed],
+        external: Vec<ExternalRegistryRecord>,
+    ) -> Vec<u8> {
+        let offset = |at: usize| u64::try_from(at).unwrap();
+        let mut at = data.len() + PluginHeaderV1::LEN;
+        let registry_at = at
+            + plugins
+                .iter()
+                .map(|plugin| plugin.data.len())
+                .sum::<usize>();
+        PluginHeaderV1 {
+            key: CoreKey::PluginHeaderV1,
+            plugin_registry_offset: offset(registry_at),
+        }
+        .serialize(&mut data)
+        .unwrap();
+        let mut registry = Vec::new();
+        for plugin in plugins {
+            registry.push(RegistryRecord {
+                plugin_type: plugin.plugin_type.clone(),
+                authority: plugin.authority.clone(),
+                offset: offset(at),
+            });
+            data.extend(&plugin.data);
+            at += plugin.data.len();
+        }
+        PluginRegistryV1 {
+            key: CoreKey::PluginRegistryV1,
+            registry,
+            external_registry: external,
+        }
+        .serialize(&mut data)
+        .unwrap();
+        data
+    }
+
+    /// `base` with `plugins` of mpl-core's own, and no external one.
+    fn with_plugins(base: Vec<u8>, plugins: &[Listed]) -> Vec<u8> {
+        with_all_plugins(base, plugins, Vec::new())
+    }
+
+    /// Where the registry of `data` is, which `with_plugins` laid out after
+    /// `base`: the offset its header gives.
+    fn registry_at(base: &[u8], data: &[u8]) -> usize {
+        let header = PluginHeaderV1::from_bytes(&data[base.len()..]).unwrap();
+        usize::try_from(header.plugin_registry_offset).unwrap()
+    }
+
+    /// `rule` asked about an account of mpl-core's that holds `data`.
+    fn admits_asset(rule: &MembershipRule, data: &[u8]) -> Result<()> {
+        rule.admits_asset(&HOLDER, (&mpl_core::ID, data))
+    }
+
+    /// The plugins that say who controls an asset: its two freeze delegates
+    /// and its two transfer delegates (spec E-E4).
+    const CONTROL_PLUGINS: [PluginType; 4] = [
+        PluginType::FreezeDelegate,
+        PluginType::TransferDelegate,
+        PluginType::PermanentFreezeDelegate,
+        PluginType::PermanentTransferDelegate,
+    ];
+
+    /// Every other plugin mpl-core 0.12 has. None of them freezes an asset or
+    /// moves one.
+    const OTHER_PLUGINS: [PluginType; 15] = [
+        PluginType::Royalties,
+        PluginType::BurnDelegate,
+        PluginType::UpdateDelegate,
+        PluginType::Attributes,
+        PluginType::PermanentBurnDelegate,
+        PluginType::Edition,
+        PluginType::MasterEdition,
+        PluginType::AddBlocker,
+        PluginType::ImmutableMetadata,
+        PluginType::VerifiedCreators,
+        PluginType::Autograph,
+        PluginType::BubblegumV2,
+        PluginType::FreezeExecute,
+        PluginType::PermanentFreezeExecute,
+        PluginType::Groups,
+    ];
+
+    #[test]
+    fn a_core_rule_admits_an_asset_of_its_collection_that_the_holder_owns() {
+        let rule = core_rule();
+
+        admits_asset(&rule, &pig()).unwrap();
+        // With a sequence number, which mpl-core keeps for an asset whose
+        // changes it counts.
+        let numbered = base_record(HOLDER, UpdateAuthority::Collection(collection()), Some(7));
+        admits_asset(&rule, &numbered).unwrap();
+        // An asset that had plugins and has none left keeps its header and
+        // an empty registry.
+        admits_asset(&rule, &with_plugins(pig(), &[])).unwrap();
+        admits_asset(&rule, &with_plugins(numbered, &[])).unwrap();
+    }
+
+    /// Holder-proof §4: an asset's key, its owner and its update authority
+    /// start its account, each at one place. An indexer filters on the same
+    /// bytes.
+    #[test]
+    fn the_owner_and_the_collection_are_where_holder_proof_has_them() {
+        let rule = core_rule();
+        let pig = pig();
+        assert_eq!(pig[0], CoreKey::AssetV1 as u8);
+        assert_eq!(pig[1..33], HOLDER.to_bytes());
+        // 2 is a collection's, where 1 is a plain address's and 0 nobody's.
+        assert_eq!(pig[33], 2);
+        assert_eq!(pig[34..66], collection().to_bytes());
+
+        let mut of_another = pig.clone();
+        of_another[1..33].copy_from_slice(key(7).as_ref());
+        assert_error(admits_asset(&rule, &of_another), RaffleError::NftNotHeld);
+        let mut under_an_address = pig.clone();
+        under_an_address[33] = 1;
+        assert_error(
+            admits_asset(&rule, &under_an_address),
+            RaffleError::MembershipRuleNotMet,
+        );
+        let mut of_another_collection = pig;
+        of_another_collection[34..66].copy_from_slice(key(7).as_ref());
+        assert_error(
+            admits_asset(&rule, &of_another_collection),
+            RaffleError::MembershipRuleNotMet,
+        );
+    }
+
+    /// Spec §6: the wallet that claims owns the asset. Somebody else's is
+    /// theirs to claim with: an asset that was sold, or that a marketplace
+    /// holds in escrow, names its new owner.
+    #[test]
+    fn the_holder_is_the_assets_owner() {
+        let rule = core_rule();
+        let of_the_collection = UpdateAuthority::Collection(collection());
+        // Another wallet, the collection itself, and nobody.
+        for owner in [key(7), collection(), Pubkey::default()] {
+            assert_error(
+                admits_asset(&rule, &base_record(owner, of_the_collection.clone(), None)),
+                RaffleError::NftNotHeld,
+            );
+        }
+        rule.admits_asset(
+            &key(7),
+            (&mpl_core::ID, &base_record(key(7), of_the_collection, None)),
+        )
+        .unwrap();
+        // The same asset, asked about for another wallet.
+        assert_error(
+            rule.admits_asset(&key(7), (&mpl_core::ID, &pig())),
+            RaffleError::NftNotHeld,
+        );
+    }
+
+    /// Spec E-E5: an asset is of the collection that its update authority
+    /// names, and mpl-core writes that only with the collection's own
+    /// authority. One under another collection, under an address or under
+    /// nobody is no Piggy, whatever else it says.
+    #[test]
+    fn a_piggy_is_an_asset_of_the_rules_collection() {
+        let rule = core_rule();
+        for update_authority in [
+            UpdateAuthority::Collection(key(7)),
+            // The collection's own address as a plain update authority,
+            // which anyone can give an asset of their own.
+            UpdateAuthority::Address(collection()),
+            UpdateAuthority::Address(HOLDER),
+            UpdateAuthority::None,
+        ] {
+            assert_error(
+                admits_asset(&rule, &asset(update_authority)),
+                RaffleError::MembershipRuleNotMet,
+            );
+        }
+        // A rule for another collection doesn't admit the pig either.
+        let other = MembershipRule {
+            address: key(7),
+            ..core_rule()
+        };
+        assert_error(
+            admits_asset(&other, &pig()),
+            RaffleError::MembershipRuleNotMet,
+        );
+    }
+
+    /// Holder-proof §4: the asset is an account of mpl-core's under the key
+    /// of an asset. Nothing else in its place is one, whatever its bytes
+    /// say.
+    #[test]
+    fn an_asset_is_an_account_of_mpl_core_under_an_assets_key() {
+        let rule = core_rule();
+        let pig = pig();
+
+        // An asset's bytes under another program: anyone can write them.
+        for program in [
+            system_program::ID,
+            spl_token::ID,
+            mpl_token_metadata::ID,
+            crate::ID,
+        ] {
+            assert_error(
+                rule.admits_asset(&HOLDER, (&program, &pig)),
+                RaffleError::InvalidCoreAsset,
+            );
+        }
+        // Every other account mpl-core keeps, each under a key of its own: a
+        // compressed asset, which is a hash, and a collection among them. 1
+        // is an asset's.
+        for other in (0..=u8::MAX).filter(|&byte| byte != CoreKey::AssetV1 as u8) {
+            let mut data = pig.clone();
+            data[0] = other;
+            assert_error(admits_asset(&rule, &data), RaffleError::InvalidCoreAsset);
+        }
+        assert_eq!(CoreKey::AssetV1 as u8, 1);
+        assert_eq!(CoreKey::HashedAssetV1 as u8, 2);
+        assert_eq!(CoreKey::CollectionV1 as u8, 5);
+        // What mpl-core leaves of a burned asset: one byte, the key of
+        // nothing. And an address with nothing at it.
+        for data in [&[CoreKey::Uninitialized as u8][..], &[]] {
+            assert_error(admits_asset(&rule, data), RaffleError::InvalidCoreAsset);
+        }
+        // An update authority of a kind mpl-core 0.12 doesn't have, and a
+        // sequence number that is neither there nor not.
+        for kind in [3, u8::MAX] {
+            let mut data = pig.clone();
+            data[33] = kind;
+            assert_error(admits_asset(&rule, &data), RaffleError::InvalidCoreAsset);
+        }
+        let mut data = pig.clone();
+        *data.last_mut().unwrap() = 2;
+        assert_error(admits_asset(&rule, &data), RaffleError::InvalidCoreAsset);
+    }
+
+    /// An account that stops before its base record ends doesn't read as an
+    /// asset, wherever it stops, and a length that the account doesn't back
+    /// is a failed read: nothing is taken from bytes that aren't there, and
+    /// no memory is asked for.
+    #[test]
+    fn a_base_record_that_stops_short_is_no_asset() {
+        let rule = core_rule();
+        for whole in [
+            pig(),
+            base_record(HOLDER, UpdateAuthority::Collection(collection()), Some(7)),
+        ] {
+            for len in 0..whole.len() {
+                assert_error(
+                    admits_asset(&rule, &whole[..len]),
+                    RaffleError::InvalidCoreAsset,
+                );
+            }
+        }
+        // The lengths of the name and of the URI: the first follows the
+        // update authority, the second the name.
+        let pig = pig();
+        let name = 1 + 32 + 33;
+        let uri = name + 4 + "Piggy Gang #2369".len();
+        for at in [name, uri] {
+            for len in [u32::MAX, u32::try_from(pig.len()).unwrap()] {
+                let mut data = pig.clone();
+                data[at..at + 4].copy_from_slice(&len.to_le_bytes());
+                assert_error(admits_asset(&rule, &data), RaffleError::InvalidCoreAsset);
+            }
+        }
+        // An asset under an address has the same record, and one under
+        // nobody is 32 bytes shorter: each is read to its own end.
+        for update_authority in [UpdateAuthority::Address(key(7)), UpdateAuthority::None] {
+            let whole = asset(update_authority);
+            assert_error(
+                admits_asset(&rule, &whole),
+                RaffleError::MembershipRuleNotMet,
+            );
+            assert_error(
+                admits_asset(&rule, &whole[..whole.len() - 1]),
+                RaffleError::InvalidCoreAsset,
+            );
+        }
+    }
+
+    /// Spec §6 and E-E4: a frozen asset doesn't count. Staking an asset
+    /// without moving it is this, and so is listing one: its owner hands the
+    /// freeze delegate to a program, which freezes the asset where it is.
+    #[test]
+    fn a_frozen_asset_does_not_count() {
+        let rule = core_rule();
+        // Whoever holds the plugin: a staking program, the owner itself, the
+        // update authority, or nobody any more.
+        for authority in [
+            address(key(7)),
+            PluginAuthority::Owner,
+            PluginAuthority::UpdateAuthority,
+            PluginAuthority::None,
+        ] {
+            for frozen in [
+                freeze(true, authority.clone()),
+                permanent_freeze(true, authority.clone()),
+            ] {
+                assert_error(
+                    admits_asset(&rule, &with_plugins(pig(), &[frozen])),
+                    RaffleError::NftDelegatedOrFrozen,
+                );
+            }
+            // A freeze delegate that hasn't frozen the asset locks nothing
+            // yet, in whoever's hands.
+            for thawed in [
+                freeze(false, authority.clone()),
+                permanent_freeze(false, authority.clone()),
+            ] {
+                admits_asset(&rule, &with_plugins(pig(), &[thawed])).unwrap();
+            }
+        }
+        // Either of the two is enough, wherever the registry lists it.
+        let either = [
+            [
+                freeze(true, PluginAuthority::Owner),
+                permanent_freeze(false, PluginAuthority::None),
+            ],
+            [
+                freeze(false, PluginAuthority::Owner),
+                permanent_freeze(true, PluginAuthority::None),
+            ],
+            [
+                permanent_freeze(true, PluginAuthority::None),
+                freeze(false, PluginAuthority::Owner),
+            ],
+        ];
+        for mut plugins in either.map(Vec::from) {
+            plugins.insert(1, of_type(PluginType::Attributes));
+            assert_error(
+                admits_asset(&rule, &with_plugins(pig(), &plugins)),
+                RaffleError::NftDelegatedOrFrozen,
+            );
+        }
+    }
+
+    /// Spec §6 and E-E4: an asset that a delegate can move doesn't count,
+    /// although its owner still owns it. A listing that takes no escrow
+    /// leaves the asset there, with the marketplace as its transfer
+    /// delegate.
+    #[test]
+    fn an_asset_that_a_delegate_can_move_does_not_count() {
+        let rule = core_rule();
+        // An address, the owner's own among them: the registry then names a
+        // delegate where it would say the owner. And the update authority,
+        // which mpl-core takes as the delegate when the plugin says so.
+        for authority in [
+            address(key(7)),
+            address(HOLDER),
+            PluginAuthority::UpdateAuthority,
+        ] {
+            for delegated in [
+                transfer(authority.clone()),
+                permanent_transfer(authority.clone()),
+            ] {
+                assert_error(
+                    admits_asset(&rule, &with_plugins(pig(), &[delegated])),
+                    RaffleError::NftDelegatedOrFrozen,
+                );
+            }
+        }
+        // In its owner's hands a transfer delegate moves the asset for
+        // nobody else: mpl-core leaves it there when the owner takes a
+        // delegate away, and hands it to the new owner with the asset. In
+        // nobody's hands it moves nothing at all.
+        for authority in [PluginAuthority::Owner, PluginAuthority::None] {
+            admits_asset(&rule, &with_plugins(pig(), &[transfer(authority)])).unwrap();
+        }
+        // A listed asset is both: delegated, and frozen by the delegate.
+        let listed = [transfer(address(key(7))), freeze(true, address(key(7)))];
+        assert_error(
+            admits_asset(&rule, &with_plugins(pig(), &listed)),
+            RaffleError::NftDelegatedOrFrozen,
+        );
+        // Once its owner has taken both back, it counts.
+        let delisted = [
+            transfer(PluginAuthority::Owner),
+            freeze(false, PluginAuthority::Owner),
+        ];
+        admits_asset(&rule, &with_plugins(pig(), &delisted)).unwrap();
+    }
+
+    /// A permanent transfer delegate is the update authority's to hand out,
+    /// and to take back from whoever holds it. In the owner's own hands it
+    /// is one revoke away from the update authority's, which then moves the
+    /// asset without its owner. So it counts in anybody's hands, and only in
+    /// nobody's is it no obstacle: nobody takes it back from there.
+    #[test]
+    fn a_permanent_transfer_delegate_counts_in_anybodys_hands() {
+        let rule = core_rule();
+        for authority in [
+            PluginAuthority::Owner,
+            PluginAuthority::UpdateAuthority,
+            address(key(7)),
+            address(HOLDER),
+        ] {
+            assert_error(
+                admits_asset(
+                    &rule,
+                    &with_plugins(pig(), &[permanent_transfer(authority.clone())]),
+                ),
+                RaffleError::NftDelegatedOrFrozen,
+            );
+            // Next to a transfer delegate that its owner holds, too,
+            // whichever of the two the registry lists first.
+            let after = [
+                transfer(PluginAuthority::Owner),
+                permanent_transfer(authority.clone()),
+            ];
+            let before = [
+                permanent_transfer(authority),
+                transfer(PluginAuthority::Owner),
+            ];
+            for both in [after, before] {
+                assert_error(
+                    admits_asset(&rule, &with_plugins(pig(), &both)),
+                    RaffleError::NftDelegatedOrFrozen,
+                );
+            }
+        }
+        let inert = [permanent_transfer(PluginAuthority::None)];
+        admits_asset(&rule, &with_plugins(pig(), &inert)).unwrap();
+
+        // One delegate that can move the asset is enough, wherever the
+        // registry lists it: before a plugin that moves nothing, and after.
+        let first = [
+            transfer(address(key(7))),
+            permanent_transfer(PluginAuthority::None),
+        ];
+        let last = [
+            permanent_transfer(PluginAuthority::None),
+            transfer(address(key(7))),
+        ];
+        for plugins in [first, last] {
+            assert_error(
+                admits_asset(&rule, &with_plugins(pig(), &plugins)),
+                RaffleError::NftDelegatedOrFrozen,
+            );
+        }
+    }
+
+    /// Every other plugin leaves a pig a pig, in whoever's hands, one at a
+    /// time and all at once. A burn delegate destroys an asset and moves
+    /// none: nobody else comes to hold it.
+    #[test]
+    fn every_other_plugin_is_no_obstacle() {
+        let rule = core_rule();
+        for plugin_type in OTHER_PLUGINS {
+            for authority in [
+                address(key(7)),
+                PluginAuthority::UpdateAuthority,
+                PluginAuthority::Owner,
+                PluginAuthority::None,
+            ] {
+                let plugin = Listed {
+                    authority,
+                    ..of_type(plugin_type.clone())
+                };
+                admits_asset(&rule, &with_plugins(pig(), &[plugin])).unwrap();
+            }
+        }
+        let all: Vec<Listed> = OTHER_PLUGINS.into_iter().map(of_type).collect();
+        admits_asset(&rule, &with_plugins(pig(), &all)).unwrap();
+
+        // The two burn delegates as mpl-core writes them, in a delegate's
+        // hands.
+        let burnable = [
+            held_by(Plugin::BurnDelegate(BurnDelegate {}), address(key(7))),
+            held_by(
+                Plugin::PermanentBurnDelegate(PermanentBurnDelegate {}),
+                PluginAuthority::UpdateAuthority,
+            ),
+        ];
+        admits_asset(&rule, &with_plugins(pig(), &burnable)).unwrap();
+
+        // Next to them, a freeze or a delegate still decides.
+        let mut frozen = all;
+        frozen.push(freeze(true, address(key(7))));
+        assert_error(
+            admits_asset(&rule, &with_plugins(pig(), &frozen)),
+            RaffleError::NftDelegatedOrFrozen,
+        );
+    }
+
+    /// The external plugins that an asset's registry lists aren't read: an
+    /// oracle's say is in an account of its own, which no claim brings. Nor
+    /// is what follows the registry, where mpl-core leaves bytes when a
+    /// registry gets shorter.
+    #[test]
+    fn external_plugins_and_what_follows_the_registry_are_not_read() {
+        let rule = core_rule();
+        let oracles = vec![
+            external(ExternalPluginAdapterType::Oracle),
+            external(ExternalPluginAdapterType::AppData),
+        ];
+        let with_external = with_all_plugins(pig(), &[of_type(PluginType::Attributes)], oracles);
+        admits_asset(&rule, &with_external).unwrap();
+
+        // The asset's own plugins end four bytes before a registry without
+        // external ones does: with their count.
+        let whole = with_plugins(pig(), &[transfer(PluginAuthority::Owner)]);
+        let own = &whole[..whole.len() - 4];
+        admits_asset(&rule, own).unwrap();
+        // Whatever follows them: a count that nothing backs, and bytes that
+        // would read as a frozen freeze delegate's record.
+        for rest in [&[0xff; 4][..], &[PluginType::FreezeDelegate as u8; 64]] {
+            admits_asset(&rule, &[own, rest].concat()).unwrap();
+        }
+    }
+
+    /// mpl-core is upgradeable. A plugin of a type this build doesn't know
+    /// could freeze an asset or hand it to a delegate, so it refuses the
+    /// asset, with an error of its own: the asset is one, and the program
+    /// is what has to catch up.
+    #[test]
+    fn a_plugin_the_program_does_not_know_refuses_the_asset() {
+        let rule = core_rule();
+        let plugins = || {
+            [
+                of_type(PluginType::Royalties),
+                of_type(PluginType::Attributes),
+                of_type(PluginType::Autograph),
+            ]
+        };
+        let base = pig();
+        let whole = with_plugins(base.clone(), &plugins());
+        admits_asset(&rule, &whole).unwrap();
+        // Each record is a type, an authority and an offset: ten bytes here,
+        // after the registry's key and its count.
+        let record = |place: usize| registry_at(&base, &whole) + 5 + 10 * place;
+
+        // The byte after the last type mpl-core 0.12 has, and the highest.
+        for unknown in [PluginType::Groups as u8 + 1, u8::MAX] {
+            for place in 0..plugins().len() {
+                let mut data = whole.clone();
+                assert_eq!(
+                    data[record(place)],
+                    plugins()[place].plugin_type.clone() as u8
+                );
+                data[record(place)] = unknown;
+                assert_error(admits_asset(&rule, &data), RaffleError::NftUnknownPlugin);
+            }
+        }
+        // An authority of a kind mpl-core 0.12 doesn't have: 3 is an
+        // address's, and the last.
+        for unknown in [4, u8::MAX] {
+            let mut data = whole.clone();
+            assert_eq!(data[record(1) + 1], 2);
+            data[record(1) + 1] = unknown;
+            assert_error(admits_asset(&rule, &data), RaffleError::NftUnknownPlugin);
+        }
+    }
+
+    /// Whatever follows the base record has to read as mpl-core's plugins:
+    /// its header, a registry where the header says, and each record of the
+    /// asset's own plugins whole. Only mpl-core writes these accounts, so
+    /// nothing leaves the ones here: the check is what would catch a layout
+    /// this build doesn't know.
+    #[test]
+    fn plugins_the_program_cannot_read_refuse_the_asset() {
+        let rule = core_rule();
+        let base = pig();
+        let whole = with_plugins(
+            base.clone(),
+            &[
+                of_type(PluginType::Royalties),
+                freeze(false, PluginAuthority::Owner),
+            ],
+        );
+        admits_asset(&rule, &whole).unwrap();
+        let registry = registry_at(&base, &whole);
+        let patched = |at: usize, bytes: &[u8]| {
+            let mut data = whole.clone();
+            data[at..at + bytes.len()].copy_from_slice(bytes);
+            data
+        };
+        // The header is its key, then the registry's offset.
+        let offset_at = base.len() + 1;
+        let past_the_end = u64::try_from(whole.len() + 1).unwrap();
+        // The freeze delegate's record is the second: its offset follows its
+        // type and its authority.
+        let freeze_offset_at = registry + 5 + 10 + 2;
+        let freeze_at = usize::try_from(u64::from_le_bytes(
+            whole[freeze_offset_at..freeze_offset_at + 8]
+                .try_into()
+                .unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(
+            whole[freeze_at..freeze_at + 2],
+            [PluginType::FreezeDelegate as u8, 0]
+        );
+        let unreadable = [
+            // Another key where the header is, and where the registry is.
+            patched(base.len(), &[CoreKey::PluginRegistryV1 as u8]),
+            patched(registry, &[CoreKey::PluginHeaderV1 as u8]),
+            // A registry past the account's end, at its very end, and at the
+            // highest offset.
+            patched(offset_at, &past_the_end.to_le_bytes()),
+            patched(
+                offset_at,
+                &u64::try_from(whole.len()).unwrap().to_le_bytes(),
+            ),
+            patched(offset_at, &u64::MAX.to_le_bytes()),
+            // More records than the registry holds.
+            patched(registry + 1, &3_u32.to_le_bytes()),
+            patched(registry + 1, &u32::MAX.to_le_bytes()),
+            // A freeze delegate whose data is past the account's end, or is
+            // another plugin's: the royalties' here, and the other freeze
+            // delegate's.
+            patched(freeze_offset_at, &past_the_end.to_le_bytes()),
+            patched(freeze_offset_at, &u64::MAX.to_le_bytes()),
+            patched(freeze_at, &[PluginType::Royalties as u8]),
+            patched(freeze_at, &[PluginType::PermanentFreezeDelegate as u8]),
+            // A flag that is neither set nor not.
+            patched(freeze_at + 1, &[2]),
+        ];
+        for data in unreadable {
+            assert_error(admits_asset(&rule, &data), RaffleError::NftUnknownPlugin);
+        }
+        // The other way round: a permanent freeze delegate whose data is a
+        // freeze delegate's.
+        let mut swapped = with_plugins(
+            base.clone(),
+            &[permanent_freeze(false, PluginAuthority::None)],
+        );
+        let at = base.len() + PluginHeaderV1::LEN;
+        assert_eq!(swapped[at], PluginType::PermanentFreezeDelegate as u8);
+        swapped[at] = PluginType::FreezeDelegate as u8;
+        assert_error(admits_asset(&rule, &swapped), RaffleError::NftUnknownPlugin);
+
+        // Cut short anywhere after its base record and before the end of
+        // its own plugins' records, which is four bytes before its own.
+        for len in base.len() + 1..whole.len() - 4 {
+            assert_error(
+                admits_asset(&rule, &whole[..len]),
+                RaffleError::NftUnknownPlugin,
+            );
+        }
+        // An account that ends with its base record has no plugins.
+        admits_asset(&rule, &whole[..base.len()]).unwrap();
+    }
+
+    /// mpl-core lays an asset's plugins out in one order: the header, each
+    /// plugin's data, then the registry. A registry in front of that data,
+    /// and a freeze delegate's data anywhere but there, don't read, whatever
+    /// bytes the account has at the place: an asset's name and its URI are
+    /// what its update authority writes.
+    #[test]
+    fn a_registry_and_a_plugins_data_are_where_mpl_core_puts_them() {
+        let rule = core_rule();
+        let record_with = |name: &str, uri: &str| {
+            let mut data = Vec::new();
+            BaseAssetV1 {
+                key: CoreKey::AssetV1,
+                owner: HOLDER,
+                update_authority: UpdateAuthority::Collection(collection()),
+                name: name.into(),
+                uri: uri.into(),
+                seq: None,
+            }
+            .serialize(&mut data)
+            .unwrap();
+            data
+        };
+        let offset = |at: usize| u64::try_from(at).unwrap().to_le_bytes();
+        // Where an asset's name starts: after its key, its owner, its update
+        // authority and the name's length.
+        let name_at = 1 + 32 + 33 + 4;
+
+        // A URI that reads as a registry without a plugin, and a header that
+        // points back at it.
+        let base = record_with("P", "\u{4}\0\0\0\0");
+        let uri_at = name_at + 1 + 4;
+        assert_eq!(
+            base[uri_at..uri_at + 5],
+            [CoreKey::PluginRegistryV1 as u8, 0, 0, 0, 0]
+        );
+        let whole = with_plugins(base.clone(), &[freeze(true, PluginAuthority::Owner)]);
+        assert_error(
+            admits_asset(&rule, &whole),
+            RaffleError::NftDelegatedOrFrozen,
+        );
+        let mut data = whole.clone();
+        data[base.len() + 1..base.len() + 9].copy_from_slice(&offset(uri_at));
+        assert_error(admits_asset(&rule, &data), RaffleError::NftUnknownPlugin);
+        // A registry inside the header itself, and right where the header
+        // ends, with nothing in between: the second is an asset whose
+        // plugins were all removed.
+        let mut data = whole.clone();
+        data[base.len() + 1..base.len() + 9].copy_from_slice(&offset(base.len() + 4));
+        assert_error(admits_asset(&rule, &data), RaffleError::NftUnknownPlugin);
+        admits_asset(&rule, &with_plugins(base, &[])).unwrap();
+
+        // A name that reads as a freeze delegate that hasn't frozen the
+        // asset, and a registry whose record points back at it. The asset's
+        // own freeze delegate has frozen it.
+        let base = record_with("\u{1}\0", "u");
+        assert_eq!(
+            base[name_at..name_at + 2],
+            [PluginType::FreezeDelegate as u8, 0]
+        );
+        let whole = with_plugins(base.clone(), &[freeze(true, PluginAuthority::Owner)]);
+        assert_error(
+            admits_asset(&rule, &whole),
+            RaffleError::NftDelegatedOrFrozen,
+        );
+        // Its one record's offset follows the registry's key, its count, the
+        // record's type and its authority.
+        let registry = registry_at(&base, &whole);
+        let offset_at = registry + 5 + 2;
+        let plugins_at = base.len() + PluginHeaderV1::LEN;
+        assert_eq!(whole[offset_at..offset_at + 8], offset(plugins_at));
+        let pointing_at = |at: usize| {
+            let mut data = whole.clone();
+            data[offset_at..offset_at + 8].copy_from_slice(&offset(at));
+            data
+        };
+        assert_error(
+            admits_asset(&rule, &pointing_at(name_at)),
+            RaffleError::NftUnknownPlugin,
+        );
+        // Behind the registry, where mpl-core leaves bytes: here ones that
+        // read as the same thawed delegate.
+        let mut behind = pointing_at(whole.len());
+        behind.extend([PluginType::FreezeDelegate as u8, 0]);
+        assert_error(admits_asset(&rule, &behind), RaffleError::NftUnknownPlugin);
+        // At the registry itself, and one byte in front of it: the flag
+        // there is the type's own byte, and the registry's key would be its
+        // flag.
+        assert_eq!(whole[registry - 1], PluginType::FreezeDelegate as u8);
+        for at in [registry, registry - 1] {
+            assert_error(
+                admits_asset(&rule, &pointing_at(at)),
+                RaffleError::NftUnknownPlugin,
+            );
+        }
+    }
+
+    /// A registry is read whole before it is judged. A record that doesn't
+    /// read refuses the asset as that, also behind a freeze or a delegate
+    /// that would refuse it as theirs.
+    #[test]
+    fn an_assets_plugins_are_all_read_before_any_is_judged() {
+        let rule = core_rule();
+        let base = pig();
+        let listed = [
+            transfer(address(key(7))),
+            freeze(true, address(key(7))),
+            of_type(PluginType::Attributes),
+        ];
+        let whole = with_plugins(base.clone(), &listed);
+        assert_error(
+            admits_asset(&rule, &whole),
+            RaffleError::NftDelegatedOrFrozen,
+        );
+        // The third record follows two that name an address: a type, the
+        // authority's kind, the address and an offset each.
+        let third = registry_at(&base, &whole) + 5 + 2 * (1 + 1 + 32 + 8);
+        assert_eq!(whole[third], PluginType::Attributes as u8);
+
+        // A type the program doesn't know, and a record cut short.
+        let mut unknown = whole.clone();
+        unknown[third] = PluginType::Groups as u8 + 1;
+        assert_error(admits_asset(&rule, &unknown), RaffleError::NftUnknownPlugin);
+        assert_error(
+            admits_asset(&rule, &whole[..=third]),
+            RaffleError::NftUnknownPlugin,
+        );
+
+        // A freeze delegate whose flag doesn't read, behind a delegate that
+        // can move the asset. Its data follows the transfer delegate's one
+        // byte.
+        let delegated = [
+            transfer(address(key(7))),
+            freeze(false, PluginAuthority::Owner),
+        ];
+        let mut data = with_plugins(base.clone(), &delegated);
+        assert_error(
+            admits_asset(&rule, &data),
+            RaffleError::NftDelegatedOrFrozen,
+        );
+        let flag = base.len() + PluginHeaderV1::LEN + 2;
+        assert_eq!(data[flag - 1..=flag], [PluginType::FreezeDelegate as u8, 0]);
+        data[flag] = 2;
+        assert_error(admits_asset(&rule, &data), RaffleError::NftUnknownPlugin);
+    }
+
+    /// An asset's name and its URI are passed over by their lengths, and
+    /// never made into strings: the rule reads neither. mpl-core's own type
+    /// for the record makes both, and refuses bytes that are no text, which
+    /// no asset of mpl-core's has. The frozen flag behind them is found all
+    /// the same.
+    #[test]
+    fn an_assets_name_and_its_uri_are_passed_over_unread() {
+        let rule = core_rule();
+        let name_at = 1 + 32 + 33 + 4;
+        let mut base = pig();
+        assert_eq!(base[name_at..name_at + 5], *b"Piggy");
+        base[name_at] = 0xff;
+        assert!(BaseAssetV1::from_bytes(&base).is_err());
+
+        admits_asset(&rule, &base).unwrap();
+        let frozen = with_plugins(base, &[freeze(true, PluginAuthority::Owner)]);
+        assert_error(
+            admits_asset(&rule, &frozen),
+            RaffleError::NftDelegatedOrFrozen,
+        );
+    }
+
+    /// A Token Metadata rule names a creator of Token Metadata NFTs. It
+    /// admits no asset, not even one that names the rule's creator as its
+    /// collection, nor one under the rule's update authority.
+    #[test]
+    fn a_token_metadata_rule_admits_no_asset() {
+        let rule = tm_rule(b"PSG");
+        for update_authority in [
+            UpdateAuthority::Collection(collection()),
+            UpdateAuthority::Collection(rule.address),
+            UpdateAuthority::Address(rule.update_authority),
+        ] {
+            assert_error(
+                admits_asset(&rule, &asset(update_authority)),
+                RaffleError::MembershipRuleNotMet,
+            );
+        }
+        // A rule of a kind the program doesn't know admits nothing either.
+        let unknown = MembershipRule {
+            kind: 2,
+            ..core_rule()
+        };
+        assert_error(admits_asset(&unknown, &pig()), RaffleError::InvalidRuleKind);
+    }
+
+    /// With everything wrong, the first check that fails says so: the
+    /// asset's account, who owns it, plugins that don't read, who controls
+    /// it, then the rule. The errors that a token shares come in a token's
+    /// order.
+    #[test]
+    fn the_checks_of_an_asset_come_in_their_order() {
+        let rule = core_rule();
+        let stranger = UpdateAuthority::Collection(key(7));
+        let listed = || [transfer(address(key(7))), freeze(true, address(key(7)))];
+        // An asset of another collection, in another wallet, listed, and
+        // with a plugin of a type the program doesn't know.
+        let unreadable = |base: Vec<u8>| {
+            let mut data = with_plugins(base.clone(), &listed());
+            let at = registry_at(&base, &data) + 5;
+            data[at] = u8::MAX;
+            data
+        };
+        let theirs = base_record(key(7), stranger.clone(), None);
+
+        assert_error(
+            rule.admits_asset(&HOLDER, (&crate::ID, &unreadable(theirs.clone()))),
+            RaffleError::InvalidCoreAsset,
+        );
+        assert_error(
+            admits_asset(&rule, &unreadable(theirs)),
+            RaffleError::NftNotHeld,
+        );
+        assert_error(
+            admits_asset(&rule, &unreadable(asset(stranger.clone()))),
+            RaffleError::NftUnknownPlugin,
+        );
+        assert_error(
+            admits_asset(&rule, &with_plugins(asset(stranger.clone()), &listed())),
+            RaffleError::NftDelegatedOrFrozen,
+        );
+        assert_error(
+            admits_asset(&rule, &asset(stranger)),
+            RaffleError::MembershipRuleNotMet,
+        );
+        admits_asset(&rule, &pig()).unwrap();
+    }
+
+    /// The rule reads an asset's account itself. What it reads is what
+    /// mpl-core's own types read there: the base record, and of each plugin
+    /// who holds it and whether it has frozen the asset.
+    #[test]
+    fn the_rule_reads_what_mpl_cores_own_types_read() {
+        let records = [
+            pig(),
+            base_record(key(7), UpdateAuthority::Address(key(8)), Some(u64::MAX)),
+            base_record(HOLDER, UpdateAuthority::None, Some(0)),
+        ];
+        let mut longest = Vec::new();
+        BaseAssetV1 {
+            key: CoreKey::AssetV1,
+            owner: HOLDER,
+            update_authority: UpdateAuthority::Collection(collection()),
+            name: String::new(),
+            uri: "u".repeat(500),
+            seq: None,
+        }
+        .serialize(&mut longest)
+        .unwrap();
+        let authorities = [
+            PluginAuthority::None,
+            PluginAuthority::Owner,
+            PluginAuthority::UpdateAuthority,
+            address(key(7)),
+        ];
+
+        for base in records.into_iter().chain([longest]) {
+            let theirs = BaseAssetV1::from_bytes(&base).unwrap();
+            let ours = CoreAsset::read(&base).unwrap();
+            assert_eq!(ours.owner, theirs.owner.as_ref());
+            assert_eq!(ours.update_authority, theirs.update_authority);
+            assert!(ours.plugins.is_empty());
+            assert_eq!(ours.control(), Some(AssetControl::default()));
+
+            for authority in &authorities {
+                for (frozen, frozen_for_good) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let data = with_plugins(
+                        base.clone(),
+                        &[
+                            held_by(Plugin::BurnDelegate(BurnDelegate {}), address(key(9))),
+                            transfer(authority.clone()),
+                            freeze(frozen, authority.clone()),
+                            permanent_freeze(frozen_for_good, PluginAuthority::UpdateAuthority),
+                        ],
+                    );
+                    let theirs = Asset::deserialize(&data).unwrap().plugin_list;
+                    let (transfer, freeze, permanent) = (
+                        theirs.transfer_delegate.unwrap(),
+                        theirs.freeze_delegate.unwrap(),
+                        theirs.permanent_freeze_delegate.unwrap(),
+                    );
+                    let ours = CoreAsset::read(&data).unwrap();
+                    assert_eq!(ours.plugins.len(), data.len() - base.len());
+                    let control = ours.control().unwrap();
+
+                    assert_eq!(
+                        control.delegated,
+                        matches!(
+                            transfer.base.authority.authority_type,
+                            AuthorityType::UpdateAuthority | AuthorityType::Address
+                        ),
+                        "{authority:?}"
+                    );
+                    assert_eq!(
+                        (
+                            freeze.freeze_delegate.frozen,
+                            permanent.permanent_freeze_delegate.frozen
+                        ),
+                        (frozen, frozen_for_good)
+                    );
+                    assert_eq!(control.frozen, frozen || frozen_for_good);
+                }
+            }
+        }
+    }
+
+    /// mpl-core writes a plugin's type into the registry as Borsh's index of
+    /// the variant, and the same byte in front of the plugin's data: the
+    /// four a claim reads, and the last type this build knows.
+    #[test]
+    fn mpl_core_numbers_the_plugins_a_claim_reads() {
+        assert_eq!(PluginType::FreezeDelegate as u8, 1);
+        assert_eq!(PluginType::TransferDelegate as u8, 3);
+        assert_eq!(PluginType::PermanentFreezeDelegate as u8, 5);
+        assert_eq!(PluginType::PermanentTransferDelegate as u8, 7);
+        assert_eq!(PluginType::Groups as u8, 18);
+        // Every type has its place in one of the two lists above.
+        assert_eq!(CONTROL_PLUGINS.len() + OTHER_PLUGINS.len(), 19);
+        for plugin_type in &CONTROL_PLUGINS {
+            assert!(!OTHER_PLUGINS.contains(plugin_type), "{plugin_type:?}");
+        }
+
+        for (plugin, data) in [
+            (freeze(true, PluginAuthority::Owner), vec![1, 1]),
+            (freeze(false, PluginAuthority::Owner), vec![1, 0]),
+            (permanent_freeze(true, PluginAuthority::Owner), vec![5, 1]),
+            (transfer(PluginAuthority::Owner), vec![3]),
+            (permanent_transfer(PluginAuthority::Owner), vec![7]),
+        ] {
+            assert_eq!(plugin.data, data);
+            assert_eq!(plugin.data[0], plugin.plugin_type as u8);
+        }
     }
 }

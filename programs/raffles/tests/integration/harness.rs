@@ -46,8 +46,14 @@ pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"
 /// `scripts/dump-fixtures.sh` wrote it with `solana account --output json`:
 /// its address there, and the account.
 pub fn fixture_account(name: &str) -> (Pubkey, Account) {
-    let path = format!("{FIXTURES}/{name}.json");
-    let json = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("reading {path}: {err}"));
+    dumped_account(&format!("{FIXTURES}/{name}.json"))
+}
+
+/// The account in the file at `path`, in the form `solana account --output
+/// json` writes one: its address on the cluster it was read from, and the
+/// account.
+pub fn dumped_account(path: &str) -> (Pubkey, Account) {
+    let json = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("reading {path}: {err}"));
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     let account = &json["account"];
     let data = BASE64.decode(account["data"][0].as_str().unwrap()).unwrap();
@@ -812,8 +818,8 @@ pub fn create_core_raffle(
 pub struct Nft {
     /// The place of its membership rule among the raffle's three.
     pub rule_index: u8,
-    /// The NFT itself: a Token Metadata NFT's mint, which its receipt
-    /// derives from.
+    /// The NFT itself, which its receipt derives from: a Token Metadata
+    /// NFT's mint, or a Core asset's own address.
     pub mint: Pubkey,
     /// Its accounts, which follow the instruction's own in the order of the
     /// claim's NFTs.
@@ -832,6 +838,16 @@ impl Nft {
                 get_associated_token_address(holder, mint),
                 pda::token_metadata(mint).0,
             ],
+        }
+    }
+
+    /// A Core asset as its owner claims with it: the asset, and nothing
+    /// else. The claim isn't passed its collection.
+    pub fn asset(rule_index: u8, asset: &Pubkey) -> Self {
+        Self {
+            rule_index,
+            mint: *asset,
+            accounts: vec![*asset],
         }
     }
 }
