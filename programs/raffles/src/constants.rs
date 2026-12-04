@@ -72,6 +72,14 @@ pub const CLOSE_GRACE_SECS: i64 = 30 * DAY_SECS;
 #[constant]
 pub const BREAK_GLASS_DELAY_SECS: i64 = 7 * DAY_SECS;
 
+/// How many slots a raffle's latest randomness request waits for its answer
+/// before `request_draw` may ask again, counted from
+/// `Raffle::vrf_requested_slot` (spec E-D4). In slots, as the provider's
+/// answer comes: five minutes at 400 ms a slot, and more than five times the
+/// slowest answer that PIG-114 saw on devnet, 131 slots.
+#[constant]
+pub const VRF_RETRY_TIMEOUT_SLOTS: u64 = 750;
+
 // Limits.
 
 /// Membership rules in `Config` and on every raffle: one per Piggy collection.
@@ -235,6 +243,7 @@ mod tests {
                 "BREAK_GLASS_DELAY_SECS",
                 u64::try_from(BREAK_GLASS_DELAY_SECS).unwrap(),
             ),
+            ("VRF_RETRY_TIMEOUT_SLOTS", VRF_RETRY_TIMEOUT_SLOTS),
             (
                 "MEMBERSHIP_RULE_COUNT",
                 u64::try_from(MEMBERSHIP_RULE_COUNT).unwrap(),
@@ -283,6 +292,21 @@ mod tests {
         assert_eq!(CLAIM_WINDOW_SECS, 2_592_000);
         assert_eq!(CLOSE_GRACE_SECS, 2_592_000);
         assert_eq!(BREAK_GLASS_DELAY_SECS, 604_800);
+    }
+
+    /// The spec leaves the retry timeout's length open (E-D4): "a few
+    /// minutes", PIG-114 §3 says, for an answer that came within 131 slots
+    /// at the slowest. Five minutes at the cluster's 400 ms a slot.
+    #[test]
+    fn the_retry_timeout_is_five_minutes_of_slots() {
+        use anchor_lang::solana_program::clock::DEFAULT_MS_PER_SLOT;
+        assert_eq!(DEFAULT_MS_PER_SLOT, 400);
+        assert_eq!(
+            VRF_RETRY_TIMEOUT_SLOTS * DEFAULT_MS_PER_SLOT,
+            5 * 60 * 1_000
+        );
+        // Five times the slowest answer that PIG-114 saw, and more.
+        assert_eq!(VRF_RETRY_TIMEOUT_SLOTS / 131, 5);
     }
 
     #[test]

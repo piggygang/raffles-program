@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request, and `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner (section 7). Every other one lands with its instruction's issue. |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request and for each later one, `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner, and `RaffleCancelled` by `cancel_raffle` (section 7). Every other one lands with its instruction's issue. |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -333,7 +333,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 - **A raffle, for good.** `RaffleCreated` has what the Raffle account holds from create and never changes, plus the description, which the account doesn't hold. The rules page reads `rules_uri`, `rules_hash`, `title` and `prize_amount` from it once the account is closed (rules §3).
 - **The same values in instruction data.** A create's arguments carry the title, the description, `rules_uri` and `rules_hash` too, so they can be read from either place. A reader that takes the events needs to decode no instruction.
 - **Entries.** Each `EntriesClaimed` gives the receipts (`raffle`, each of `nfts`, `wallet`), the range the position gained, and the position's and the raffle's totals after it. The wallet's ranges are every claim's `range` with a `count` above zero, and its entries what they count: its `entries_claimed`, and the raffle's bonus once `bonus_awarded` is set.
-- **The draw.** `DrawRequested` has every attempt, and `WinnerDrawn` the result. Anyone can check it: `winner_index` is the first 8 bytes of `vrf_randomness` as a little-endian `u64`, modulo `total_entries`, and one of the winner's ranges holds it. The randomness is what ORAO's authorities answered for `vrf_seed`, in the account that `vrf_request` names: the program created that account with the request, so no answer existed before the raffle was bound to it ([instructions](instructions.md), section 3).
+- **The draw.** `DrawRequested` has every attempt, numbered by its `vrf_requests`, and `WinnerDrawn` the result. A later attempt's `vrf_seed` and `vrf_request` replace the earlier ones: the result is the latest request's. Anyone can check it: `winner_index` is the first 8 bytes of `vrf_randomness` as a little-endian `u64`, modulo `total_entries`, and one of the winner's ranges holds it. The randomness is what ORAO's authorities answered for `vrf_seed`, in the account that `vrf_request` names: the program created that account with the request, so no answer existed before the raffle was bound to it ([instructions](instructions.md), section 3).
 - **Who took the prize.** `PrizeClaimed` is the winner's claim. `PrizeReclaimed` is one of three returns to the creator:
 
   | `state` | A `WinnerDrawn` came before | Why the prize went back |
@@ -342,6 +342,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   | Settled | Yes | The winner didn't claim within the claim window |
   | Cancelled | Either | The authority cancelled the raffle |
 
+- **A cancel.** `RaffleCancelled` says that the raffle is Cancelled, which authority cancelled it and why. Its `cancel_reason` is `DrawStuck` exactly for the break-glass cancel, whose raffle had a `DrawRequested`. Its entries are void from then on, and it has no `WinnerDrawn`.
 - **Rent.** `EntryAccountsClosed` names every position and receipt that closed. Each one's rent went to its wallet: a position's to its own, a receipt's to the wallet of the `EntriesClaimed` that entered the NFT.
 - **Config and registries.** Their events say that something changed and what the change log should show. The live values are read from the accounts: an add and a remove in one slot can't be ordered (architecture §3b).
 - **An event is applied once.** Its identity is its transaction's signature and its `event_index` (section 1). A reader that gets an event again, from a replay or a second source, drops it: adding a claim's range and receipts a second time would count them twice.
@@ -397,12 +398,12 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - With the receipts and the event, a claim of 8 Token Metadata NFTs used about 67,700 compute units in the tests, and one of 10 Core assets about 73,200: before the 1,500 units that each further try for a bump adds, which vary from one claim to the next (PIG-133 §4.4).
 - **The draw (PIG-83, PIG-146, PIG-152).**
   - Landed: `request_draw` emits `DrawRequested` for a raffle's first request, once ORAO has the request. Its `vrf_requests` is 1, and every field named like one of the Raffle's is read from the Raffle as the request left it ([instructions](instructions.md), section 3).
-  - Every request emits `DrawRequested`, with the same `draw_requested_at`: a later one is PIG-152's.
+  - Landed: every request emits `DrawRequested` (PIG-152). A later one has its own `vrf_requests`, `vrf_requested_slot`, `vrf_seed` and `vrf_request`, and the first request's `draw_requested_at`, which it leaves on the Raffle.
   - `vrf_request` is the provider's request account in both events: ORAO's, derived from `vrf_seed`. The program derives the address itself, and takes no other account for it.
-  - A request that fails emits nothing: the raffle stays Active.
+  - A request that fails emits nothing: the raffle stays as it was.
   - Landed: `fulfill_draw` emits `WinnerDrawn` once it has written the winner (PIG-146). Every field named like one of the Raffle's is read from the Raffle as it left it, and `vrf_request` is the account it read the randomness from ([instructions](instructions.md), section 3).
   - A `fulfill_draw` that fails emits nothing: the raffle stays Drawing. A raffle has one `WinnerDrawn` at the most, since a second `fulfill_draw` fails.
-- **`cancel_raffle` (PIG-152).** One event for both edges. The break-glass cancel is the one whose raffle had a `DrawRequested`.
+- **`cancel_raffle` (PIG-152).** Landed. One event for both edges, emitted once the raffle is written: `authority` is the signer, and `cancel_reason` the raffle's, never `NotCancelled`. The break-glass cancel is the one whose raffle had a `DrawRequested`, and its reason is `DrawStuck`. A cancel that fails emits nothing.
 - **`claim_prize` and `reclaim_prize` (PIG-82).** `amount` is what left the escrow, not `prize_amount`. For a Core prize it is 1.
 - **`close_entry_accounts` (PIG-147).** `wallets` and `nfts` list what this instruction closed, each once.
 - **`close_raffle` (PIG-153).** If it gets a way to return lamports that reach the vault after the close, that instruction needs an event of its own.

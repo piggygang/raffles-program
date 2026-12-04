@@ -35,7 +35,7 @@ use {
     raffles::{
         constants::{
             CLAIM_WINDOW_SECS, DRAW_FEE_REQUESTS, VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE,
-            VRF_SEED_SLOT_WINDOW,
+            VRF_RETRY_TIMEOUT_SLOTS, VRF_SEED_SLOT_WINDOW,
         },
         error::RaffleError,
         events::{DrawRequested, WinnerDrawn},
@@ -52,7 +52,7 @@ use {
 const INSTRUCTIONS: &str = include_str!("../../../../docs/instructions.md");
 
 /// When the raffles here end: a week after their create at `NOW`.
-const END: i64 = NOW + 7 * DAY;
+pub(crate) const END: i64 = NOW + 7 * DAY;
 
 /// How many of the newest slots with a hash a request can name.
 const WINDOW: usize = VRF_SEED_SLOT_WINDOW as usize;
@@ -63,25 +63,25 @@ const FULFILLED_SPACE: usize = 8 + orao_solana_vrf::state::RandomnessV2::FULFILL
 
 /// A raffle that takes entries until `END`, in a VM that runs ORAO, on a
 /// chain with a block for each of the slots behind it.
-struct Draw {
-    test: Test,
-    orao: Orao,
+pub(crate) struct Draw {
+    pub(crate) test: Test,
+    pub(crate) orao: Orao,
     /// The config's authority, which created the raffle.
-    deployer: Keypair,
+    pub(crate) deployer: Keypair,
     /// The Core collection of the raffle's third membership rule: a pig of
     /// it enters with one account.
-    collection: Pubkey,
+    pub(crate) collection: Pubkey,
     /// Created at `NOW`, with `NONCE`.
-    raffle: Pubkey,
+    pub(crate) raffle: Pubkey,
 }
 
 impl Draw {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::on(Test::new())
     }
 
     /// `new`, in the VM `test`: one whose rent a test has set, for one.
-    fn on(mut test: Test) -> Self {
+    pub(crate) fn on(mut test: Test) -> Self {
         let collection = core_collection(&mut test);
         test.init_config(ConfigSettings {
             membership_rules: piggy_rules(Keypair::new().pubkey(), test.payer.pubkey(), collection),
@@ -104,7 +104,7 @@ impl Draw {
     }
 
     /// A raffle that `pigs` pigs of one wallet have entered, at its end.
-    fn ended_with(pigs: usize) -> Self {
+    pub(crate) fn ended_with(pigs: usize) -> Self {
         let mut draw = Self::new();
         draw.enter(pigs);
         draw.test.set_time(END);
@@ -113,13 +113,13 @@ impl Draw {
 
     /// A wallet enters `pigs` pigs of its own in the raffle: an entry each.
     /// The wallet.
-    fn enter(&mut self, pigs: usize) -> Keypair {
+    pub(crate) fn enter(&mut self, pigs: usize) -> Keypair {
         let raffle = self.raffle;
         self.enter_in(raffle, pigs)
     }
 
     /// `enter`, in `raffle`.
-    fn enter_in(&mut self, raffle: Pubkey, pigs: usize) -> Keypair {
+    pub(crate) fn enter_in(&mut self, raffle: Pubkey, pigs: usize) -> Keypair {
         let holder = self.test.stranger();
         self.claim_in(raffle, &holder, pigs);
         holder
@@ -127,13 +127,18 @@ impl Draw {
 
     /// `holder` claims again in the raffle, with `pigs` more pigs of its
     /// own: a range more in its position.
-    fn claim_more(&mut self, holder: &Keypair, pigs: usize) {
+    pub(crate) fn claim_more(&mut self, holder: &Keypair, pigs: usize) {
         let raffle = self.raffle;
         self.claim_in(raffle, holder, pigs);
     }
 
     /// `holder` claims in `raffle` with `pigs` pigs, made for it. The pigs.
-    fn claim_in(&mut self, raffle: Pubkey, holder: &Keypair, pigs: usize) -> Vec<Pubkey> {
+    pub(crate) fn claim_in(
+        &mut self,
+        raffle: Pubkey,
+        holder: &Keypair,
+        pigs: usize,
+    ) -> Vec<Pubkey> {
         let assets: Vec<Pubkey> = (0..pigs)
             .map(|_| core_collection_asset(&mut self.test, self.collection, holder.pubkey()))
             .collect();
@@ -148,25 +153,25 @@ impl Draw {
 
     /// Another raffle of the deployer's, with `nonce`, that ends when the
     /// first does if it is created at `NOW`.
-    fn another_raffle(&mut self, nonce: u64) -> Pubkey {
+    pub(crate) fn another_raffle(&mut self, nonce: u64) -> Pubkey {
         let deployer = self.deployer.insecure_clone();
         raffle(&mut self.test, &deployer, nonce)
     }
 
     /// The newest slot that has a hash: the one before the slot that a
     /// transaction sent now runs in. It is what a client reads and names.
-    fn newest_slot(&self) -> u64 {
+    pub(crate) fn newest_slot(&self) -> u64 {
         self.test.hashed_slots()[0]
     }
 
     /// The seed of the raffle's first request, when it names `slot`.
-    fn seed(&self, slot: u64) -> [u8; 32] {
+    pub(crate) fn seed(&self, slot: u64) -> [u8; 32] {
         self.seed_of(self.raffle, 1, slot)
     }
 
     /// The seed of the `request`-th request of `raffle`, counted from 1,
     /// when it names `slot`.
-    fn seed_of(&self, raffle: Pubkey, request: u32, slot: u64) -> [u8; 32] {
+    pub(crate) fn seed_of(&self, raffle: Pubkey, request: u32, slot: u64) -> [u8; 32] {
         let slot_hash = self
             .test
             .slot_hash(slot)
@@ -177,24 +182,24 @@ impl Draw {
     /// The accounts of a request for the raffle that names `slot`, as a
     /// client places them: ORAO's treasury, and the request account at
     /// ORAO's address for the seed.
-    fn accounts(&self, slot: u64) -> raffles::accounts::RequestDraw {
+    pub(crate) fn accounts(&self, slot: u64) -> raffles::accounts::RequestDraw {
         self.accounts_of(self.raffle, slot)
     }
 
     /// `accounts`, for the first request of `raffle`.
-    fn accounts_of(&self, raffle: Pubkey, slot: u64) -> raffles::accounts::RequestDraw {
+    pub(crate) fn accounts_of(&self, raffle: Pubkey, slot: u64) -> raffles::accounts::RequestDraw {
         let (request, _) = vrf::find_request_address(&self.seed_of(raffle, 1, slot));
         request_draw_accounts(raffle, self.orao.treasury, request)
     }
 
     /// The request for the raffle that names `slot`.
-    fn instruction(&self, slot: u64) -> Instruction {
+    pub(crate) fn instruction(&self, slot: u64) -> Instruction {
         request_draw(&self.accounts(slot), slot)
     }
 
     /// `instruction`, as a caller builds it that takes the raffle's next
     /// request for its `request`-th: with the request account of that seed.
-    fn instruction_for_request(&self, slot: u64, request: u32) -> Instruction {
+    pub(crate) fn instruction_for_request(&self, slot: u64, request: u32) -> Instruction {
         let seed = self.seed_of(self.raffle, request, slot);
         let (address, _) = vrf::find_request_address(&seed);
         let accounts = request_draw_accounts(self.raffle, self.orao.treasury, address);
@@ -203,22 +208,56 @@ impl Draw {
 
     /// Sends the request that names `slot`. Nobody signs but the payer of
     /// the transaction's fee.
-    fn request(&mut self, slot: u64) -> Sent {
+    pub(crate) fn request(&mut self, slot: u64) -> Sent {
         let instruction = self.instruction(slot);
         self.test.send(&[instruction], &[])
+    }
+
+    /// The raffle's next request, which asks again, as a client builds it
+    /// once the raffle is Drawing: numbered after the raffle's
+    /// `vrf_requests`, with the request account of that seed for `slot`, and
+    /// ORAO's account for the raffle's `vrf_seed` as the request it
+    /// replaces.
+    pub(crate) fn again(&self, slot: u64) -> Instruction {
+        let raffle = self.stored();
+        let seed = self.seed_of(self.raffle, raffle.vrf_requests + 1, slot);
+        let mut accounts = request_draw_accounts(
+            self.raffle,
+            self.orao.treasury,
+            vrf::find_request_address(&seed).0,
+        );
+        accounts.vrf_previous_request = Some(vrf::find_request_address(&raffle.vrf_seed).0);
+        request_draw(&accounts, slot)
+    }
+
+    /// Sends the next request, which asks again, naming the newest slot.
+    /// Its event.
+    pub(crate) fn ask_again(&mut self) -> DrawRequested {
+        let slot = self.newest_slot();
+        let instruction = self.again(slot);
+        self.test.send(&[instruction], &[]).event()
+    }
+
+    /// Runs the chain on to the first slot in which the raffle may ask
+    /// again: the retry timeout after its latest request.
+    pub(crate) fn wait_for_the_retry(&mut self) {
+        let retry = self.stored().retry_slot().expect("the raffle is Drawing");
+        let running = self.test.slot();
+        self.test.make_blocks(retry.saturating_sub(running));
+        assert_eq!(self.test.slot(), retry.max(running));
     }
 
     /// The request that names `slot`, with `request` as its request
     /// account: for a slot that has no hash to make a seed of, or a test of
     /// the account itself.
-    fn instruction_with(&self, slot: u64, request: Pubkey) -> Instruction {
+    pub(crate) fn instruction_with(&self, slot: u64, request: Pubkey) -> Instruction {
         let accounts = request_draw_accounts(self.raffle, self.orao.treasury, request);
         request_draw(&accounts, slot)
     }
 
     /// Sets what the raffle's vault holds, as lamports sent to it or a rent
     /// that moved under it would.
-    fn set_vault(&mut self, lamports: u64) {
+    pub(crate) fn set_vault(&mut self, lamports: u64) {
         let (vault, _) = pda::vault(&self.raffle);
         let mut account = self.test.svm.get_account(&vault).unwrap();
         account.lamports = lamports;
@@ -226,22 +265,22 @@ impl Draw {
     }
 
     /// The raffle as the program stores it.
-    fn stored(&self) -> Raffle {
+    pub(crate) fn stored(&self) -> Raffle {
         self.test.raffle(&self.raffle).unwrap()
     }
 
     /// The raffle's account, byte for byte, with its lamports.
-    fn raffle_account(&self) -> (Vec<u8>, u64) {
+    pub(crate) fn raffle_account(&self) -> (Vec<u8>, u64) {
         let account = self.test.svm.get_account(&self.raffle).unwrap();
         (account.data, account.lamports)
     }
 
     /// What the raffle's vault holds.
-    fn vault(&self) -> u64 {
+    pub(crate) fn vault(&self) -> u64 {
         self.test.lamports(&pda::vault(&self.raffle).0)
     }
 
-    fn pause(&mut self, paused: bool) {
+    pub(crate) fn pause(&mut self, paused: bool) {
         let deployer = self.deployer.insecure_clone();
         let update = ConfigUpdate {
             paused: Some(paused),
@@ -252,7 +291,7 @@ impl Draw {
     }
 
     /// Rewrites the raffle as the program stores it.
-    fn edit_raffle(&mut self, edit: impl FnOnce(&mut Raffle)) {
+    pub(crate) fn edit_raffle(&mut self, edit: impl FnOnce(&mut Raffle)) {
         let mut raffle = self.stored();
         edit(&mut raffle);
         let mut account = self.test.svm.get_account(&self.raffle).unwrap();
@@ -261,7 +300,7 @@ impl Draw {
     }
 
     /// The failure of a request that mustn't go through.
-    fn fail(&mut self, instruction: Instruction) -> Box<FailedTransactionMetadata> {
+    pub(crate) fn fail(&mut self, instruction: Instruction) -> Box<FailedTransactionMetadata> {
         match self.test.try_send(&[instruction], &[]) {
             Ok(sent) => panic!("the request went through:\n{}", sent.meta.pretty_logs()),
             Err(failed) => failed,
@@ -270,7 +309,7 @@ impl Draw {
 
     /// The error with which the program's handler refuses `instruction`: one
     /// of the program's own, which names no account.
-    fn refused(&mut self, instruction: Instruction) -> u32 {
+    pub(crate) fn refused(&mut self, instruction: Instruction) -> u32 {
         let failed = self.fail(instruction);
         let logs = failed.meta.pretty_logs();
         assert_eq!(failed_program(&failed), raffles::ID, "{logs}");
@@ -281,7 +320,7 @@ impl Draw {
     /// The error of Anchor's with which the program refuses `instruction`
     /// for the account in `account`'s place. The number alone could be about
     /// another account.
-    fn refused_at(&mut self, instruction: Instruction, account: &str) -> u32 {
+    pub(crate) fn refused_at(&mut self, instruction: Instruction, account: &str) -> u32 {
         let failed = self.fail(instruction);
         let logs = failed.meta.pretty_logs();
         assert_eq!(failed_program(&failed), raffles::ID, "{logs}");
@@ -292,7 +331,7 @@ impl Draw {
     /// The error with which `program` refuses what `instruction` asks of it:
     /// ORAO, or the system program under it. Programs number their errors
     /// from the same numbers, so the number alone doesn't say whose it is.
-    fn refused_by(&mut self, instruction: Instruction, program: Pubkey) -> u32 {
+    pub(crate) fn refused_by(&mut self, instruction: Instruction, program: Pubkey) -> u32 {
         let failed = self.fail(instruction);
         let logs = failed.meta.pretty_logs();
         assert_eq!(failed_program(&failed), program, "{logs}");
@@ -303,7 +342,7 @@ impl Draw {
 
     /// Requests the raffle's draw, naming the newest slot. The request's
     /// seed.
-    fn requested(&mut self) -> [u8; 32] {
+    pub(crate) fn requested(&mut self) -> [u8; 32] {
         let slot = self.newest_slot();
         let event: DrawRequested = self.request(slot).event();
         event.vrf_seed
@@ -312,7 +351,7 @@ impl Draw {
     /// A quorum of ORAO's authorities answers the raffle's latest request
     /// with randomness that draws entry `index`, the keys of its first
     /// authority picked for that (`Orao::steer`). The randomness.
-    fn answer_drawing(&mut self, index: u32) -> [u8; 64] {
+    pub(crate) fn answer_drawing(&mut self, index: u32) -> [u8; 64] {
         let raffle = self.stored();
         let total_entries = raffle.total_entries;
         self.orao
@@ -325,20 +364,20 @@ impl Draw {
 
     /// The request account of the raffle's latest seed: where ORAO's answer
     /// is.
-    fn request_account(&self) -> Pubkey {
+    pub(crate) fn request_account(&self) -> Pubkey {
         vrf::find_request_address(&self.stored().vrf_seed).0
     }
 
     /// `fulfill_draw` for the raffle, with `wallet`'s position in it as the
     /// winner's, and the request account of its latest seed.
-    fn fulfill(&self, wallet: &Keypair) -> Instruction {
+    pub(crate) fn fulfill(&self, wallet: &Keypair) -> Instruction {
         let position = pda::entry_position(&self.raffle, &wallet.pubkey()).0;
         self.fulfill_with(self.request_account(), position)
     }
 
     /// `fulfill_draw` for the raffle, with `vrf_request` and
     /// `entry_position`.
-    fn fulfill_with(&self, vrf_request: Pubkey, entry_position: Pubkey) -> Instruction {
+    pub(crate) fn fulfill_with(&self, vrf_request: Pubkey, entry_position: Pubkey) -> Instruction {
         fulfill_draw(&fulfill_draw_accounts(
             self.raffle,
             vrf_request,
@@ -584,12 +623,14 @@ fn a_raffle_without_an_entry_has_no_draw() {
     assert_eq!(draw.stored().state().unwrap(), RaffleState::Active);
 }
 
-/// Spec E-D3: a raffle's draw is requested once. A second request finds the
-/// raffle Drawing and is refused, whatever slot it names, and costs the
-/// vault nothing. So is one for a raffle in any state after that, and for a
-/// cancelled one. The entries are final from the first request on.
+/// Spec E-D3: a raffle's draw is requested once, until the retry timeout. A
+/// second request finds the raffle Drawing, and is refused while its latest
+/// request is younger than that, whatever slot it names, and costs the vault
+/// nothing: one that names the latest request as the one it replaces, and
+/// one built as a first request. The entries are final from the first
+/// request on.
 #[test]
-fn a_draw_is_requested_once() {
+fn a_draw_is_requested_once_until_the_retry_timeout() {
     let mut draw = Draw::ended_with(2);
     let first = draw.newest_slot();
     draw.request(first);
@@ -604,13 +645,23 @@ fn a_draw_is_requested_once() {
     let newer = draw.newest_slot();
     assert_ne!(newer, first);
     for slot in [first, newer] {
-        let again = draw.instruction_for_request(slot, 2);
-        assert_eq!(
-            draw.refused(again),
-            u32::from(RaffleError::InvalidTransition),
-            "{slot}"
-        );
+        for again in [draw.again(slot), draw.instruction_for_request(slot, 2)] {
+            assert_eq!(
+                draw.refused(again),
+                u32::from(RaffleError::VrfRequestTooRecent),
+                "{slot}"
+            );
+        }
     }
+    // And in the last slot before the timeout.
+    let retry = draw.stored().retry_slot().unwrap();
+    draw.test.make_blocks(retry - 1 - draw.test.slot());
+    let slot = draw.newest_slot();
+    let again = draw.again(slot);
+    assert_eq!(
+        draw.refused(again),
+        u32::from(RaffleError::VrfRequestTooRecent)
+    );
     assert_eq!((draw.raffle_account(), draw.vault()), (drawing, vault));
     assert_eq!(draw.stored().vrf_seed, seed);
 
@@ -626,12 +677,16 @@ fn a_draw_is_requested_once() {
     assert_eq!(draw.stored().total_entries, 2);
 }
 
-/// Only an Active raffle takes a request. A raffle past its draw, a settled
-/// one and a cancelled one are refused like one that is Drawing: none of
-/// them has a state to move to Drawing from.
+/// Only an Active raffle takes a first request, and only one that is
+/// Drawing a later one (below). A raffle past its draw, a settled one and a
+/// cancelled one take none: none of them has a state to move to Drawing
+/// from, nor a draw to ask again for.
 #[test]
-fn only_an_active_raffle_takes_a_request() {
+fn a_raffle_past_its_draw_takes_no_request() {
     for &state in RaffleState::ALL {
+        if state == RaffleState::Drawing {
+            continue;
+        }
         let mut draw = Draw::ended_with(1);
         draw.edit_raffle(|raffle| raffle.state = state.into());
         let before = draw.raffle_account();
@@ -978,11 +1033,12 @@ const VAULT: usize = 2;
 const SLOT_HASHES: usize = 3;
 const VRF_NETWORK_STATE: usize = 4;
 const VRF_TREASURY: usize = 5;
-const VRF_REQUEST: usize = 6;
-const VRF_PROGRAM: usize = 7;
-const SYSTEM_PROGRAM: usize = 8;
-const EVENT_AUTHORITY: usize = 9;
-const PROGRAM: usize = 10;
+const VRF_PREVIOUS_REQUEST: usize = 6;
+const VRF_REQUEST: usize = 7;
+const VRF_PROGRAM: usize = 8;
+const SYSTEM_PROGRAM: usize = 9;
+const EVENT_AUTHORITY: usize = 10;
+const PROGRAM: usize = 11;
 
 /// The request account is at ORAO's address for the raffle's seed, and
 /// nowhere else: the program derives the address itself, and takes no bump
@@ -1160,10 +1216,14 @@ fn another_account_in_the_place_of_one_of_the_requests_own_is_refused() {
     }
 
     // Without the program among its accounts the instruction can't emit,
-    // and fails in the runtime.
+    // and fails in the runtime. A first request has the program's address
+    // in the previous request's place as well, which Anchor reads as none:
+    // that is enough for the runtime.
     let mut wrong = request.clone();
-    assert_eq!(wrong.accounts[PROGRAM].pubkey, raffles::ID);
-    wrong.accounts[PROGRAM].pubkey = mpl_core::ID;
+    for place in [VRF_PREVIOUS_REQUEST, PROGRAM] {
+        assert_eq!(wrong.accounts[place].pubkey, raffles::ID);
+        wrong.accounts[place].pubkey = mpl_core::ID;
+    }
     assert_eq!(
         draw.fail(wrong).err,
         TransactionError::InstructionError(0, InstructionError::MissingAccount)
@@ -1198,8 +1258,11 @@ fn a_request_writes_the_raffle_the_vault_and_oraos_three_accounts() {
         .collect();
     assert_eq!(
         written,
-        [false, true, true, false, true, true, true, false, false, false, false]
+        [false, true, true, false, true, true, false, true, false, false, false, false]
     );
+    // A first request passes no previous one: the program's own address in
+    // its place, which Anchor reads as none.
+    assert_eq!(request.accounts[VRF_PREVIOUS_REQUEST].pubkey, raffles::ID);
     let created = draw.raffle_account();
 
     for (place, name) in [
@@ -1702,7 +1765,7 @@ fn a_request_fits_a_transaction_and_the_default_compute_budget() {
     let sent = draw.test.send(&[limit, price, request], &[]);
 
     // The figures docs/instructions.md gives.
-    assert_eq!((data, bytes, with_a_priority_fee), (16, 516, 568));
+    assert_eq!((data, bytes, with_a_priority_fee), (16, 517, 569));
     for figure in [
         format!("`request_draw`'s data is {data} bytes"),
         format!("{bytes} bytes of the {}", grouped(MAX_TRANSACTION_BYTES)),
@@ -1763,6 +1826,504 @@ fn a_request_whose_data_is_not_its_slot_is_refused() {
     draw.test.send(&[request], &[]);
 }
 
+// Asking again: a later request.
+
+/// Spec E-D4: ORAO doesn't answer, and once the retry timeout has passed
+/// since the request, anyone asks again. The raffle stays Drawing, and
+/// records the new request: its number, the slot it ran in and its seed,
+/// which the draw takes from then on. `draw_requested_at` stays the first
+/// request's. ORAO has the new request, pending, with the vault as its
+/// client, and still has the first, unanswered: answers short of the quorum
+/// are no answer. The vault pays for the new one as for the first, and the
+/// sender pays the transaction's fee and nothing else.
+///
+/// Every attempt is on the chain: an event, and an account of ORAO's, for
+/// each of three requests.
+#[test]
+fn an_unanswered_request_is_asked_for_again_after_the_retry_timeout() {
+    let mut draw = Draw::ended_with(3);
+    let slot = draw.newest_slot();
+    let first: DrawRequested = draw.request(slot).event();
+    // One of ORAO's authorities answers, and no more: no quorum.
+    draw.orao.fulfill(&mut draw.test, &first.vrf_seed, 0);
+    assert!(Orao::request(&draw.test, &first.vrf_seed)
+        .unwrap()
+        .pending()
+        .is_some());
+    draw.test.set_time(END + 5 * 60);
+    draw.wait_for_the_retry();
+    let landed_in = draw.test.slot();
+    assert_eq!(
+        landed_in,
+        first.vrf_requested_slot + VRF_RETRY_TIMEOUT_SLOTS
+    );
+    let slot = draw.newest_slot();
+    let seed = draw.seed_of(draw.raffle, 2, slot);
+    let (request_address, _) = vrf::find_request_address(&seed);
+    let requested = draw.stored();
+    let instruction = draw.again(slot);
+    assert!(instruction.accounts.iter().all(|meta| !meta.is_signer));
+    // A wallet that has nothing to do with the raffle sends it.
+    let stranger = draw.test.stranger();
+    draw.test.payer = stranger.insecure_clone();
+    let vault = draw.vault();
+    let sender = draw.test.lamports(&stranger.pubkey());
+
+    let sent = draw.test.send(&[instruction], &[]);
+
+    assert_eq!(sent.events().len(), 1);
+    assert_eq!(
+        sent.event::<DrawRequested>(),
+        DrawRequested {
+            raffle: draw.raffle,
+            total_entries: 3,
+            draw_requested_at: END,
+            vrf_requests: 2,
+            vrf_requested_slot: landed_in,
+            vrf_seed: seed,
+            vrf_request: request_address,
+        }
+    );
+    // The raffle records the new request, and nothing else of it moved,
+    // byte for byte.
+    let asked_again = Raffle {
+        vrf_requests: 2,
+        vrf_requested_slot: landed_in,
+        vrf_seed: seed,
+        ..requested
+    };
+    assert_eq!(draw.stored(), asked_again);
+    assert_eq!(
+        draw.raffle_account(),
+        (stored(&asked_again), rent(&draw.test, Raffle::SPACE))
+    );
+    assert_eq!(asked_again.state().unwrap(), RaffleState::Drawing);
+    // ORAO has both requests, each pending, each the vault's.
+    for (seed, answers) in [(first.vrf_seed, 1), (seed, 0)] {
+        let request = Orao::request(&draw.test, &seed).unwrap();
+        let pending = request.pending().expect("the request is pending");
+        assert_eq!(pending.client, pda::vault(&draw.raffle).0);
+        assert_eq!(pending.responses.len(), answers);
+    }
+    // The vault paid ORAO's fee and the new account's rent, and the sender
+    // its one signature's fee.
+    assert_eq!(
+        vault - draw.vault(),
+        Orao::fee(&draw.test) + rent(&draw.test, usize::from(VRF_REQUEST_SPACE))
+    );
+    assert_eq!(sender - draw.test.lamports(&stranger.pubkey()), 5_000);
+
+    // A third, once the timeout has passed again since the second.
+    draw.wait_for_the_retry();
+    let third = draw.ask_again();
+    assert_eq!((third.vrf_requests, third.draw_requested_at), (3, END));
+    let events = [first.vrf_request, request_address, third.vrf_request];
+    for (place, address) in events.iter().enumerate() {
+        assert!(!events[..place].contains(address));
+        let account = draw.test.svm.get_account(address).unwrap();
+        assert_eq!(account.owner, orao_solana_vrf::ID);
+    }
+    assert_eq!(draw.stored().vrf_seed, third.vrf_seed);
+}
+
+/// A request that was asked for again stays with ORAO, and ORAO may still
+/// answer it. That answer is never read: the draw takes the latest seed's
+/// and no other, and the raffle's winner is the one that the latest answer
+/// draws. The replaced request's spare rent comes back to the vault all the
+/// same.
+#[test]
+fn the_answer_to_a_replaced_request_is_never_read() {
+    let mut draw = Draw::new();
+    let wallets = three_wallets(&mut draw);
+    draw.test.set_time(END);
+    let replaced = draw.requested();
+    draw.wait_for_the_retry();
+    let latest = draw.ask_again();
+    let vault = draw.vault();
+
+    // ORAO answers the replaced request, late.
+    draw.orao.fulfill_by_quorum(&mut draw.test, &replaced);
+    assert_eq!(
+        draw.vault() - vault,
+        rent(&draw.test, usize::from(VRF_REQUEST_SPACE)) - rent(&draw.test, FULFILLED_SPACE)
+    );
+    let drawing = draw.raffle_account();
+    // Its account isn't the one of the raffle's seed, whichever position
+    // comes with it, and the latest is still pending.
+    for wallet in &wallets {
+        let position = pda::entry_position(&draw.raffle, &wallet.pubkey()).0;
+        let instruction = draw.fulfill_with(vrf::find_request_address(&replaced).0, position);
+        assert_eq!(
+            draw.refused_at(instruction, "vrf_request"),
+            u32::from(ErrorCode::ConstraintSeeds)
+        );
+        let instruction = draw.fulfill(wallet);
+        assert_eq!(
+            draw.refused(instruction),
+            u32::from(RaffleError::VrfRequestNotFulfilled)
+        );
+    }
+    assert_eq!(draw.raffle_account(), drawing);
+
+    // ORAO answers the latest: entry 6, the third wallet's.
+    let randomness = draw.answer_drawing(6);
+    let instruction = draw.fulfill(&wallets[2]);
+    let event: WinnerDrawn = draw.test.send(&[instruction], &[]).event();
+
+    assert_eq!((event.winner, event.winner_index), (wallets[2].pubkey(), 6));
+    assert_eq!(
+        (event.vrf_request, event.vrf_randomness),
+        (latest.vrf_request, randomness)
+    );
+}
+
+/// An answer that is out stands (PIG-114 §3). Once ORAO has answered the
+/// latest request, nobody asks again, however long after the timeout: the
+/// request is refused, the raffle and its vault stay as they were, and
+/// anyone records the winner from that answer. Otherwise whoever didn't like
+/// the winner could ask again, and drop it.
+#[test]
+fn a_request_that_orao_answered_is_not_asked_for_again() {
+    let mut draw = Draw::new();
+    let wallet = draw.enter(2);
+    draw.test.set_time(END);
+    draw.requested();
+    draw.answer_drawing(1);
+    draw.wait_for_the_retry();
+    draw.test.make_blocks(1_000);
+    draw.test.set_time(END + 30 * DAY);
+    let drawing = draw.raffle_account();
+    let vault = draw.vault();
+
+    let slot = draw.newest_slot();
+    let again = draw.again(slot);
+    assert_eq!(
+        draw.refused(again),
+        u32::from(RaffleError::VrfRequestFulfilled)
+    );
+
+    assert_eq!((draw.raffle_account(), draw.vault()), (drawing, vault));
+    let instruction = draw.fulfill(&wallet);
+    let event: WinnerDrawn = draw.test.send(&[instruction], &[]).event();
+    assert_eq!((event.winner, event.winner_index), (wallet.pubkey(), 1));
+}
+
+/// A later request reads ORAO's account for the raffle's latest seed, and
+/// no other: the program derives the address itself. Without it the request
+/// is malformed, as without any account it needs, and another account in
+/// its place, an answered request among them, is refused as an account that
+/// isn't where its seeds put it. Each error names `vrf_previous_request`. A
+/// first request replaces nothing, and reads nothing in that place.
+#[test]
+fn a_later_request_reads_the_latest_requests_account_and_no_other() {
+    let mut draw = Draw::new();
+    let other = draw.another_raffle(NONCE + 1);
+    draw.enter(1);
+    draw.enter_in(other, 1);
+    draw.test.set_time(END);
+    // The other raffle's first request, answered: a request of ORAO's, for
+    // a seed of its own.
+    let slot = draw.newest_slot();
+    let other_seed = draw.seed_of(other, 1, slot);
+    let other_request = request_draw(&draw.accounts_of(other, slot), slot);
+    draw.test.send(&[other_request], &[]);
+    draw.orao.fulfill_by_quorum(&mut draw.test, &other_seed);
+    let answered = vrf::find_request_address(&other_seed).0;
+
+    // A first request passes an answered request in the place, and it is
+    // read as nothing.
+    let mut first = draw.instruction(slot);
+    first.accounts[VRF_PREVIOUS_REQUEST].pubkey = answered;
+    let event: DrawRequested = draw.test.send(&[first], &[]).event();
+    assert_eq!(event.vrf_requests, 1);
+    draw.wait_for_the_retry();
+    let slot = draw.newest_slot();
+    let again = draw.again(slot);
+    let latest = again.accounts[VRF_PREVIOUS_REQUEST].pubkey;
+    assert_eq!(latest, event.vrf_request);
+    let drawing = draw.raffle_account();
+    let (_, bump) = vrf::find_request_address(&event.vrf_seed);
+    let next_bump = (0..bump).rev().find_map(|bump| {
+        Pubkey::create_program_address(
+            &[b"orao-vrf-randomness-request", &event.vrf_seed, &[bump]],
+            &orao_solana_vrf::ID,
+        )
+        .ok()
+    });
+
+    let mut without = again.clone();
+    without.accounts[VRF_PREVIOUS_REQUEST].pubkey = raffles::ID;
+    assert_eq!(
+        draw.refused_at(without, "vrf_previous_request"),
+        u32::from(ErrorCode::ConstraintAccountIsNone)
+    );
+    for in_its_place in [
+        answered,
+        // The request it would make, and the address of the next bump.
+        again.accounts[VRF_REQUEST].pubkey,
+        next_bump.expect("no bump below the canonical one gives an address"),
+        vrf::NETWORK_STATE,
+        draw.raffle,
+        Keypair::new().pubkey(),
+    ] {
+        let mut wrong = again.clone();
+        wrong.accounts[VRF_PREVIOUS_REQUEST].pubkey = in_its_place;
+        assert_eq!(
+            draw.refused_at(wrong, "vrf_previous_request"),
+            u32::from(ErrorCode::ConstraintSeeds),
+            "{in_its_place}"
+        );
+    }
+    assert_eq!(draw.raffle_account(), drawing);
+
+    let event: DrawRequested = draw.test.send(&[again], &[]).event();
+    assert_eq!(event.vrf_requests, 2);
+}
+
+/// Spec E-D10: a pause blocks a later request as it blocks the first, and
+/// moves no clock. The retry timeout counts from the latest request's slot
+/// through the pause, the raffle's end and the first request's time stay
+/// where they were, and once the pause is lifted the raffle asks again at
+/// once.
+#[test]
+fn a_pause_blocks_a_later_request_and_moves_no_clock() {
+    let mut draw = Draw::ended_with(2);
+    draw.requested();
+    let retry = draw.stored().retry_slot().unwrap();
+    draw.pause(true);
+    draw.wait_for_the_retry();
+    draw.test.make_blocks(500);
+    draw.test.set_time(END + DAY);
+    let slot = draw.newest_slot();
+    let again = draw.again(slot);
+    let drawing = draw.raffle_account();
+
+    assert_eq!(draw.refused(again.clone()), u32::from(RaffleError::Paused));
+    assert_eq!(draw.raffle_account(), drawing);
+    draw.pause(false);
+    let event: DrawRequested = draw.test.send(&[again], &[]).event();
+
+    assert_eq!((event.vrf_requests, event.draw_requested_at), (2, END));
+    assert_eq!(event.vrf_requested_slot, retry + 500);
+    assert_eq!(draw.stored().end_ts, END);
+}
+
+/// At today's rent and ORAO's fee on mainnet, the draw fee pays for the
+/// first request and for two more while none is answered, and leaves the
+/// vault its own minimum. A fourth request finds the vault short of the
+/// request account's rent, and fails whole. The shortfall is the creator's
+/// to cover (docs/instructions.md, section 9): it sends the vault what a
+/// request costs, with a plain transfer, and the same request goes through.
+#[test]
+fn the_draw_fee_pays_for_three_pending_requests_and_the_creator_for_more() {
+    let mut test = Test::new();
+    test.svm
+        .set_sysvar(&solana_rent::Rent::with_lamports_per_byte(5_080));
+    let mut draw = Draw::on(test);
+    Orao::set_fee(&mut draw.test, VRF_REQUEST_FEE_LAMPORTS);
+    draw.enter(1);
+    draw.test.set_time(END);
+    let request = VRF_REQUEST_FEE_LAMPORTS + rent(&draw.test, usize::from(VRF_REQUEST_SPACE));
+    let minimum = rent(&draw.test, 0);
+    assert_eq!(draw.vault(), 15_515_720);
+
+    draw.requested();
+    for number in 2..=u32::from(DRAW_FEE_REQUESTS) {
+        draw.wait_for_the_retry();
+        assert_eq!(draw.ask_again().vrf_requests, number);
+    }
+    assert_eq!(draw.vault(), minimum);
+
+    draw.wait_for_the_retry();
+    let slot = draw.newest_slot();
+    let fourth = draw.again(slot);
+    let drawing = draw.raffle_account();
+    let failed = draw.fail(fourth.clone());
+    assert_eq!(failed_program(&failed), system_program::ID);
+    assert_eq!(custom_error(&failed), 1);
+    assert_eq!((draw.raffle_account(), draw.vault()), (drawing, minimum));
+
+    let creator = draw.deployer.insecure_clone();
+    assert_eq!(draw.stored().creator, creator.pubkey());
+    let (vault, _) = pda::vault(&draw.raffle);
+    draw.test.send(
+        &[system_instruction::transfer(
+            &creator.pubkey(),
+            &vault,
+            request,
+        )],
+        &[&creator],
+    );
+    let event: DrawRequested = draw.test.send(&[fourth], &[]).event();
+    assert_eq!(event.vrf_requests, 4);
+    assert_eq!(draw.vault(), minimum);
+}
+
+/// A later request with several things wrong fails at the first of them, in
+/// the order of section 3 of the document: the pause, the raffle's state,
+/// the retry timeout, the latest request's account and its answer, the
+/// slot, the new request account's address and that it is new, and then
+/// whatever ORAO refuses.
+#[test]
+fn a_later_requests_checks_come_in_the_documented_order() {
+    let mut draw = Draw::ended_with(2);
+    let replaced = draw.requested();
+    let (latest, _) = vrf::find_request_address(&replaced);
+    let stranger = draw.test.stranger();
+    let elsewhere = Keypair::new().pubkey();
+    // Paused, Drawn, before the timeout, without the latest request's
+    // account, with a slot past the window, another account for the
+    // request, and another treasury.
+    draw.pause(true);
+    draw.edit_raffle(|raffle| raffle.state = RaffleState::Drawn.into());
+    let request = |draw: &Draw, slot: u64, previous: Pubkey, request: Pubkey, treasury: Pubkey| {
+        let mut accounts = request_draw_accounts(draw.raffle, treasury, request);
+        accounts.vrf_previous_request = Some(previous);
+        request_draw(&accounts, slot)
+    };
+    let stale = draw.test.hashed_slots()[WINDOW];
+    let everything_wrong = request(&draw, stale, raffles::ID, elsewhere, stranger.pubkey());
+
+    assert_eq!(
+        draw.refused(everything_wrong.clone()),
+        u32::from(RaffleError::Paused)
+    );
+    draw.pause(false);
+    assert_eq!(
+        draw.refused(everything_wrong.clone()),
+        u32::from(RaffleError::InvalidTransition)
+    );
+    draw.edit_raffle(|raffle| raffle.state = RaffleState::Drawing.into());
+    assert_eq!(
+        draw.refused(everything_wrong.clone()),
+        u32::from(RaffleError::VrfRequestTooRecent)
+    );
+    draw.wait_for_the_retry();
+    let stale = draw.test.hashed_slots()[WINDOW];
+    let without = request(&draw, stale, raffles::ID, elsewhere, stranger.pubkey());
+    assert_eq!(
+        draw.refused_at(without, "vrf_previous_request"),
+        u32::from(ErrorCode::ConstraintAccountIsNone)
+    );
+    let elsewhere_previous = request(&draw, stale, elsewhere, elsewhere, stranger.pubkey());
+    assert_eq!(
+        draw.refused_at(elsewhere_previous, "vrf_previous_request"),
+        u32::from(ErrorCode::ConstraintSeeds)
+    );
+    // ORAO answers the latest request, and the answer is taken away again:
+    // the account as it was before.
+    let pending = draw.test.svm.get_account(&latest).unwrap();
+    draw.orao.fulfill_by_quorum(&mut draw.test, &replaced);
+    let answered = request(&draw, stale, latest, elsewhere, stranger.pubkey());
+    assert_eq!(
+        draw.refused(answered.clone()),
+        u32::from(RaffleError::VrfRequestFulfilled)
+    );
+    draw.test.svm.set_account(latest, pending).unwrap();
+    assert_eq!(
+        draw.refused(answered),
+        u32::from(RaffleError::SeedSlotNotRecent)
+    );
+    let slot = draw.newest_slot();
+    let elsewhere_request = request(&draw, slot, latest, elsewhere, stranger.pubkey());
+    assert_eq!(
+        draw.refused_at(elsewhere_request, "vrf_request"),
+        u32::from(ErrorCode::ConstraintSeeds)
+    );
+    // The second request's own account, which a stranger has asked ORAO
+    // for.
+    let seed = draw.seed_of(draw.raffle, 2, slot);
+    let (own, _) = vrf::find_request_address(&seed);
+    let squat = draw.orao.request_instruction(stranger.pubkey(), seed);
+    draw.test.send(&[squat], &[&stranger]);
+    let squatted = request(&draw, slot, latest, own, stranger.pubkey());
+    assert_eq!(
+        draw.refused(squatted),
+        u32::from(RaffleError::VrfRequestExists)
+    );
+    // The next slot's seed is nobody's yet. What is left is ORAO's to
+    // refuse.
+    draw.test.make_blocks(1);
+    let slot = draw.newest_slot();
+    let (own, _) = vrf::find_request_address(&draw.seed_of(draw.raffle, 2, slot));
+    let with_another_treasury = request(&draw, slot, latest, own, stranger.pubkey());
+    assert_eq!(
+        draw.refused_by(with_another_treasury, orao_solana_vrf::ID),
+        UNKNOWN_TREASURY_GIVEN
+    );
+    assert_eq!(draw.stored().vrf_requests, 1);
+
+    let right = request(&draw, slot, latest, own, draw.orao.treasury);
+    draw.test.send(&[right], &[]);
+    assert_eq!(draw.stored().vrf_requests, 2);
+}
+
+/// What the compute budget has to cover of a later request with both
+/// request accounts found at the first try: well above what the tests see.
+const AGAIN_FOUND_AT_ONCE_BAR: u64 = 50_000;
+
+/// A later request fits a transaction too: it brings the latest request's
+/// account, 32 bytes more than a first request. Its compute is a first
+/// request's with one search more, for that account's address: 1,500 units
+/// for each further try of it, and 3,000 for each of the new request's.
+#[test]
+fn a_later_request_fits_a_transaction_and_the_default_compute_budget() {
+    let mut draw = Draw::ended_with(1);
+    let replaced = draw.requested();
+    draw.wait_for_the_retry();
+    let slot = draw.newest_slot();
+    let again = draw.again(slot);
+    let (_, previous_bump) = vrf::find_request_address(&replaced);
+    let (_, bump) = vrf::find_request_address(&draw.seed_of(draw.raffle, 2, slot));
+    let [limit, price] = priority_fee(200_000, 1_000);
+
+    let payer = draw.test.payer.pubkey();
+    let size = |instructions: &[Instruction]| {
+        let message = Message::new_with_blockhash(
+            instructions,
+            Some(&payer),
+            &draw.test.svm.latest_blockhash(),
+        );
+        wire_size(&message)
+    };
+    let bytes = size(std::slice::from_ref(&again));
+    let with_a_priority_fee = size(&[limit.clone(), price.clone(), again.clone()]);
+    let sent = draw.test.send(&[limit, price, again], &[]);
+
+    // The figures docs/instructions.md gives.
+    assert_eq!((bytes, with_a_priority_fee), (549, 601));
+    for figure in [
+        format!("A later request is {bytes} bytes"),
+        format!("and {with_a_priority_fee} with a priority fee"),
+    ] {
+        assert!(INSTRUCTIONS.contains(&figure), "{figure}");
+    }
+
+    let further_tries = 2 * u64::from(u8::MAX - bump) + u64::from(u8::MAX - previous_bump);
+    let units = sent.meta.compute_units_consumed;
+    let found_at_once = units - UNITS_PER_TRY * further_tries;
+    println!(
+        "a later request used {units} units, {found_at_once} without {further_tries} further tries"
+    );
+    assert!(
+        found_at_once < AGAIN_FOUND_AT_ONCE_BAR,
+        "{found_at_once} of {units}"
+    );
+    let about = (found_at_once + 50) / 100 * 100;
+    let spare_tries = (FALLBACK_COMPUTE_LIMIT - AGAIN_FOUND_AT_ONCE_BAR) / (2 * UNITS_PER_TRY);
+    assert_eq!(spare_tries, 16);
+    for figure in [
+        format!(
+            "a later request used about {} compute units",
+            grouped_lamports(about)
+        ),
+        format!("A later request has room for {spare_tries} further tries"),
+    ] {
+        assert!(INSTRUCTIONS.contains(&figure), "{figure}");
+    }
+    assert_eq!(draw.stored().vrf_requests, 2);
+}
+
 // The draw's answer: `fulfill_draw`.
 
 /// The places of `fulfill_draw`'s accounts, as section 3 of the document
@@ -1775,7 +2336,7 @@ const FULFILL_PROGRAM: usize = 4;
 
 /// Three wallets enter the raffle, with 2, 3 and 4 pigs: the entries 0 and
 /// 1, 2 to 4, and 5 to 8. The wallets, in that order.
-fn three_wallets(draw: &mut Draw) -> [Keypair; 3] {
+pub(crate) fn three_wallets(draw: &mut Draw) -> [Keypair; 3] {
     [draw.enter(2), draw.enter(3), draw.enter(4)]
 }
 

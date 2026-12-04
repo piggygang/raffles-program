@@ -2,10 +2,10 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, PIG-142 for a Core prize, PIG-84 and PIG-143 for what a claim reads, PIG-144 for what it writes, PIG-145 for the Full Gang bonus, PIG-83 for what a draw's request writes, and PIG-146 for what its answer writes |
+| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, PIG-142 for a Core prize, PIG-84 and PIG-143 for what a claim reads, PIG-144 for what it writes, PIG-145 for the Full Gang bonus, PIG-83 for what a draw's request writes, PIG-146 for what its answer writes, and PIG-152 for asking again and the cancels |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/state`, `constants.rs` and `error.rs` |
-| Status | The accounts, their constants and the state machine's edges. All six accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. `claim_entries` reads a raffle's membership rules, its state, its end and its cap. It creates an `EntryReceipt` for each NFT it enters and the wallet's `EntryPosition`, and counts both in the Raffle. The claim that completes a wallet's Full Gang set adds the raffle's bonus to the position's entries. `request_draw` moves an ended raffle with entries to Drawing, and writes its randomness request: when it came, in which slot, its number and its seed. `fulfill_draw` reads ORAO's answer and the winner's position, and moves the raffle to Drawn with the randomness, the winning entry, the winner and the time. Nothing closes an entry account yet. Every other instruction named below lands with its own issue. |
+| Status | The accounts, their constants and the state machine's edges. All six accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. `claim_entries` reads a raffle's membership rules, its state, its end and its cap. It creates an `EntryReceipt` for each NFT it enters and the wallet's `EntryPosition`, and counts both in the Raffle. The claim that completes a wallet's Full Gang set adds the raffle's bonus to the position's entries. `request_draw` moves an ended raffle with entries to Drawing, and writes its randomness request: when it came, in which slot, its number and its seed. Once the retry timeout has passed, it asks again for a raffle that is Drawing, with the next number and seed. `fulfill_draw` reads ORAO's answer and the winner's position, and moves the raffle to Drawn with the randomness, the winning entry, the winner and the time. `cancel_raffle` moves a raffle to Cancelled with its reason: before the draw is requested, or seven days after it as the break-glass cancel. Nothing closes an entry account yet. Every other instruction named below lands with its own issue. |
 | Built on | Spec 1.6 §7, holder-proof §5, registries §3, prize escrow §4 and §6, rules §3 to §7, and the PIG-114 and PIG-133 spikes |
 | Rent | 5,080 lamports per byte, plus 128 bytes of overhead per account: devnet and mainnet on 2026-11-15 |
 
@@ -327,6 +327,7 @@ The seven seed prefixes of section 2 are constants too, `CONFIG_SEED` to `RECEIP
 | `CLAIM_WINDOW_SECS` | 2,592,000 | 30 days: the winner's claim window, from `drawn_at` (spec D5) |
 | `CLOSE_GRACE_SECS` | 2,592,000 | 30 days: from claim expiry to the backstop (spec E-S8) |
 | `BREAK_GLASS_DELAY_SECS` | 604,800 | 7 days: from `draw_requested_at` to the break-glass cancel (spec D15) |
+| `VRF_RETRY_TIMEOUT_SLOTS` | 750 | Slots from `vrf_requested_slot` to the next request of a raffle whose latest one is unanswered (spec E-D4): five minutes at 400 ms a slot |
 | `MEMBERSHIP_RULE_COUNT` | 3 | Rules in `Config` and on each raffle. Not in the IDL. |
 | `FULL_GANG` | 7 | `0b111`: `collections_seen` with every rule entered |
 | `MAX_ENTRY_CAP` | 10 | The highest cap `Config` may hold |
@@ -339,7 +340,7 @@ The seven seed prefixes of section 2 are constants too, `CONFIG_SEED` to `RECEIP
 | `VRF_REQUEST_SPACE` | 749 | Bytes of the provider's request account while it is pending: the rent the vault pays per request |
 | `VRF_SEED_SLOT_WINDOW` | 152 | How recent the slot is whose hash a request's seed mixes in: one of this many newest entries of the SlotHashes sysvar. As long as the blockhash of the read that named the slot is good for. |
 
-The three timers are constants, not `Config` values, so none can change under a raffle that is already running (spec §15, "claim expiry").
+The four timers are constants, not `Config` values, so none can change under a raffle that is already running (spec §15, "claim expiry"). The retry timeout counts slots and the others seconds: ORAO answers in blocks, and a slot is a block's.
 
 The last three make the draw fee, with the Rent sysvar: `DRAW_FEE_REQUESTS × (VRF_REQUEST_FEE_LAMPORTS + rent of VRF_REQUEST_SPACE bytes) + rent of an account without data`. That is `Raffle::draw_fee`, which a create moves into the vault (section 3). They are constants for the reason the timers are: what a creator pays doesn't change with a setting. The fee is counted once, at the rent of the create. The provider's own fee is its to set, and a later request pays the rent of its own moment, so the draw fee is a budget, and not a quote ([instructions](instructions.md), section 3).
 
@@ -381,11 +382,13 @@ stateDiagram-v2
 | Active → Settled | `reclaim_prize` | Anyone | `now ≥ end_ts` · `total_entries = 0` | `prize_out` |
 | Active → Cancelled | `cancel_raffle` | The authority | Before the draw is requested | `cancel_reason` |
 | Drawing → Drawn | `fulfill_draw` | Anyone, also while paused | The latest request is fulfilled · the position passed is the raffle's and holds `winner_index` | `vrf_randomness` · `winner_index` · `winner` · `drawn_at` |
-| Drawing → Cancelled | `cancel_raffle` | The authority | `now ≥ draw_requested_at + 7 d` | `cancel_reason` |
+| Drawing → Cancelled | `cancel_raffle` | The authority | `now ≥ draw_requested_at + 7 d` · the latest request is unanswered | `cancel_reason` |
 | Drawn → Settled | `claim_prize` by the winner, or `reclaim_prize` by anyone | See left | Claim: `now` before claim expiry. Reclaim: from claim expiry on. | `prize_out` |
 
-- **The first edge has landed (PIG-83).** `Raffle::request_draw` checks its guard and writes its four fields. `request_draw` again, for a raffle that is Drawing, is PIG-152's: until it lands, a raffle's draw is requested once.
+- **The first edge has landed (PIG-83).** `Raffle::request_draw` checks its guard and writes its four fields.
+- **So has `request_draw` again (PIG-152),** which leaves the state alone (below). `Raffle::request_draw` writes it too: it is the one place a request is written.
 - **Drawing → Drawn has landed too (PIG-146).** `Raffle::draw_winner` checks its guard and writes its four fields. One instruction, `fulfill_draw`, reads ORAO's answer and takes the winner's position, so `winner`, `drawn_at` and Drawn land together (spec §8).
+- **Both cancel edges have landed (PIG-152).** `Raffle::cancel` checks the guard of each and writes `cancel_reason`: any reason but `NotCancelled` and `DrawStuck` from Active, and `DrawStuck` from Drawing, while the latest request is unanswered.
 - **A raffle that settles without a draw keeps `winner` at zero.**
 
 ### Instructions that leave the state alone
@@ -405,13 +408,14 @@ stateDiagram-v2
 | Ended | Active and `now ≥ end_ts` | `Raffle::has_ended`; before it, `Raffle::is_live` |
 | Claim expiry | `drawn_at + CLAIM_WINDOW_SECS`, while Drawn | `Raffle::claim_expires_at` |
 | Backstop | Claim expiry `+ CLOSE_GRACE_SECS`, while Drawn | `Raffle::backstop_at` |
-| Break-glass | `draw_requested_at + BREAK_GLASS_DELAY_SECS` | PIG-152 |
+| Retry | `vrf_requested_slot + VRF_RETRY_TIMEOUT_SLOTS`, a slot, while Drawing | `Raffle::retry_slot` |
+| Break-glass | `draw_requested_at + BREAK_GLASS_DELAY_SECS`, while Drawing | `Raffle::break_glass_at` |
 
-- **Claim expiry and the backstop exist only while a raffle is Drawn.** Both helpers return `None` in every other state. With `drawn_at` still zero, a deadline computed anyway would lie in 1970, and a guard written as `now ≥ deadline` would open on raffles that were never drawn.
+- **Claim expiry and the backstop exist only while a raffle is Drawn,** and the retry slot and the break-glass time only while it is Drawing. Each helper returns `None` in every other state. With `drawn_at` still zero, a deadline computed anyway would lie in 1970, and a guard written as `now ≥ deadline` would open on raffles that were never drawn.
 - **Entry accounts can close in both terminal states, and at the backstop** (spec R2). Settled and Cancelled allow it at once. A raffle stuck in Drawn, because its prize can't move, allows it from the backstop on and stays Drawn.
 - **No clock moves a raffle out of Drawing.** It leaves by the draw, or by the authority's break-glass cancel (spec E-D5). An ended raffle whose draw can't be requested, under a pause for example, waits for the authority in the same way. Until then the entrants' rent waits too (section 9).
 - **The break-glass delay counts from the first request,** not the latest. A re-request is permissionless, so a clock that restarted with each one could be held back for ever.
-- **Pause never moves a time.** It blocks the two creates, `claim_entries` and `request_draw`, and `end_ts` keeps running (spec E-D10).
+- **Pause never moves a time.** It blocks the two creates, `claim_entries` and `request_draw`, a later request included, and `end_ts`, the retry timeout and the break-glass delay keep running (spec E-D10).
 
 ## 8. Where this differs from the design documents
 
@@ -431,8 +435,10 @@ Choices the designs left to this issue, and places where a later finding replace
 | VRF state | Switchboard On-Demand (spec D3) | A seed, a request count, the latest request's slot and 64 bytes of randomness | Switchboard shut down; ORAO is the provider (PIG-114). The fields are what its request and result are. |
 | The VRF seed | `sha256` of a tag, the draw and the attempt, with the newest slot's hash mixed in (PIG-114 §3) | `sha256(b"raffle-draw", raffle, vrf_requests, slot hash)`, with a recent slot that the caller names | No client knows the newest slot's hash when it builds its transaction ([instructions](instructions.md), section 8) |
 | Break-glass clock | "7 d stuck in Drawing" (spec E-D5) | `draw_requested_at`, written by the first request only | Section 7 |
+| Break-glass and an answer that is out | Unspecified: "≥ 7 d stuck in Drawing" (spec E-D5) | Also the latest request unanswered | Anyone can record the winner of an answer that is out, so a raffle with one isn't stuck, and the authority doesn't drop a winner it has seen ([instructions](instructions.md), section 8) |
+| Retry timeout | "The retry timeout" (spec E-D3, E-D4), "a few minutes" (PIG-114 §3) | `VRF_RETRY_TIMEOUT_SLOTS`: 750 slots from `vrf_requested_slot` | Section 6. The slowest answer that PIG-114 saw took 131 slots. |
 | Winning index | Recomputable (spec §8) | `winner_index` on the Raffle too | The draw's result can be read without redoing the modulo |
-| Cancel reason | "Reason recorded" (spec E-A1) | A `CancelReason` byte | Section 5 |
+| Cancel reason | "Reason recorded" (spec E-A1) | A `CancelReason` byte. `DrawStuck` is the break-glass cancel's and no other's. | Section 5. The reason says which cancel it was, and nothing free-form goes on the chain. |
 | Rent payer | "Each account records its payer" (spec §9, R4) | `wallet`, which is also the claimer | In v1 the wallet that claims is the one that pays (spec D12 defers delegates). A second key would cost each entrant 32 more bytes of rent per account. |
 | Entry cap | A `Config` value (spec D1) | A `Config` value, 10 at most | Positions are sized for 11 ranges (PIG-133 §6). A higher cap needs a program upgrade. |
 | A raffle's cap | An optional override of the config's (spec D6) | `entry_cap`, which every create sets: 1 to `Config`'s | The rules document states the cap, so the create states it too, and fails when `Config` no longer allows it ([instructions](instructions.md), section 8) |
@@ -481,13 +487,14 @@ Choices the designs left to this issue, and places where a later finding replace
   - `vrf_requests` counts from 1, and a request's number is in its seed. `vrf_requested_slot` is the slot the request ran in, and not the one whose hash its seed mixes in: that one is the instruction's argument.
   - A pause blocks `request_draw` whole, the re-request included (spec §10).
   - The position passed as the winner's belongs to this raffle and holds `winner_index`: the ranges of a raffle's positions hold each index below `total_entries` once, so one position does.
-  - `fulfill_draw` reads only the request of `vrf_seed`. A later request that replaces the seed (PIG-152) leaves an earlier request's answer unread for good.
-  - PIG-152 sets the retry timeout, in slots from `vrf_requested_slot`.
+  - `fulfill_draw` reads only the request of `vrf_seed`. A later request replaces the seed, and leaves an earlier request's answer unread for good.
+  - Landed: the later request (PIG-152). `Raffle::request_draw` takes a raffle that is Drawing from its `retry_slot` on, `VRF_RETRY_TIMEOUT_SLOTS` after `vrf_requested_slot`, and only while the provider hasn't answered the latest request: an answer that is out stands (PIG-114 §3). It writes `vrf_requests`, `vrf_requested_slot` and `vrf_seed`, and leaves the state and `draw_requested_at` as they are. `Raffle::replaced_seed` is the seed whose answer the instruction reads first.
   - The VRF seed never repeats for a later raffle at the same address (PIG-114 §3). A reused nonce numbers its requests from 1 again, and the hash of a slot of its own time gives each a seed of its own. A seed that the provider has a request for is refused in any case.
-- **`cancel_raffle` (PIG-152).**
-  - It writes a `cancel_reason` other than `NotCancelled`.
-  - The break-glass edge counts from `draw_requested_at`.
-  - PIG-152 decides whether the break-glass cancel also requires the latest request to be unfulfilled. PIG-114 §3 requires that of a re-request, for a reason that applies here as well: a result that is already public should stand. `fulfill_draw` is open to anyone, the pause or not, so a raffle with an answer is Drawing only until somebody sends it.
+- **`cancel_raffle` (PIG-152).** Landed ([instructions](instructions.md), section 3).
+  - `Raffle::cancel` is the one place a raffle is cancelled. It moves the raffle to Cancelled through `Raffle::transition`, writes a `cancel_reason` other than `NotCancelled`, and nothing else: `CancelReason::cancels` says which reason fits which edge.
+  - The break-glass edge counts from `draw_requested_at` (`Raffle::break_glass_at`), which only the first request writes.
+  - The break-glass cancel also requires the latest request to be unanswered: PIG-152 decided it, for the reason PIG-114 §3 gives a re-request. A result that is already public should stand, and `fulfill_draw` is open to anyone, the pause or not, so a raffle with an answer is Drawing only until somebody sends it. `Raffle::stuck_seed` is the seed whose answer the instruction reads first.
+  - A cancel leaves the prize in escrow, the vault as it is and the entry accounts open: `reclaim_prize` takes a Cancelled raffle's prize back to its creator once (PIG-82), and `close_entry_accounts` closes its entry accounts at once (PIG-147).
 - **`claim_prize` and `reclaim_prize` (PIG-82).**
   - Both set `prize_out`.
   - Both pay out the escrow's whole balance, not `prize_amount`. Anyone can send tokens to the escrow.
@@ -502,7 +509,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - It empties the token escrow before closing it. Tokens can arrive after the payout too, and a token account with a balance doesn't close: one base unit would hold the creator's rent for good.
   - A request that the provider fulfils after the close refunds its rent to the vault's address (PIG-114 §2.1), which nothing empties by then. `creator` and `nonce` still derive that address, so an instruction can return those lamports to the creator later. PIG-153 decides whether to add one.
 - **The IDL (PIG-117).**
-  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), thirteen instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and five accounts: `Config`, `CreatorEntry`, `PrizeEntry`, `Raffle` and `EntryPosition`, which `claim_entries` names. `request_draw` names no account of the program's but `Config` and the `Raffle`: the VRF provider's it takes untyped. `fulfill_draw` names the `Raffle` and an `EntryPosition`, and takes ORAO's request account untyped too.
+  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), fourteen instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and five accounts: `Config`, `CreatorEntry`, `PrizeEntry`, `Raffle` and `EntryPosition`, which `claim_entries` names. `request_draw` names no account of the program's but `Config` and the `Raffle`: the VRF provider's it takes untyped. `fulfill_draw` names the `Raffle` and an `EntryPosition`, and takes ORAO's request account untyped too, as `request_draw` takes the previous request's and `cancel_raffle` the latest's.
   - `EntryReceipt` will never be listed: claims and closes pass receipts as remaining accounts. A decoder takes the receipt from this document or from the program's crate, and its address from either client ([releases](releases.md), section 2).
   - The IDL shows the enums as `u8`. Their values are in section 5.
   - The released clients are generated from the IDL, so each gains an account with the instruction that names it. The Rust client already derives every address of section 2 ([releases](releases.md)).
@@ -516,7 +523,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - Today's rent in holder-proof §5, registries §3 and rules §3.
   - Section 8's rows.
   - Prize escrow §4, §5 and §7, and registries §5, for a Core prize: an instruction of its own next to `create_raffle`, its three errors, and what §5's "can't be taken" rests on in mpl-core ([instructions](instructions.md), sections 3 and 8).
-  - Spec §9 says no path leaves entrant rent locked. Two wait for the authority (section 7): a raffle in Drawing whose randomness never arrives, and an ended raffle whose draw can't be requested. Whether a permissionless cancel after a longer delay should cover them is the spec's call. The model already has what one would need: `end_ts`, `draw_requested_at`, both cancel edges and `DrawStuck`.
+  - Spec §9 says no path leaves entrant rent locked. Two wait for the authority (section 7): a raffle in Drawing whose randomness never arrives, and an ended raffle whose draw can't be requested. Whether a permissionless cancel after a longer delay should cover them is the spec's call. The model already has what one would need: `end_ts`, `draw_requested_at`, both cancel edges, which the authority's cancel uses, and `DrawStuck`.
 
 ## 10. Tests
 
@@ -532,6 +539,8 @@ cargo test -p raffles
 - **Entries.** The tests in `state/entry_position.rs` enter claims into a position, from every allowance under every cap, and hold its ranges to the indexes it then holds. They hold the bonus to the one claim that completes the set, at the cap and under it, on every position that claims can reach. The ones in `state/raffle.rs` take a raffle's two counts to the last value each can hold.
 - **The draw's request.** The tests in `state/raffle.rs` take a raffle through `Raffle::request_draw`: the four fields it writes, each part of its guard, and a refused request, which leaves the raffle as it was. They hold the seed to section 6's recipe, with fixed values.
 - **The draw's answer.** The tests in `state/raffle.rs` take a raffle through `Raffle::draw_winner`: the four fields it writes, each part of its guard, and a refused answer, which leaves the raffle as it was. They hold `winner_index` to fixed values, and its bias to the figures that [instructions](instructions.md), section 3, gives.
+- **Asking again.** The tests in `state/raffle.rs` take a raffle that is Drawing through a later request: the retry timeout to the slot, counted from the latest request, the three fields it writes, an answered request, and the order of its checks. They hold the retry slot and the break-glass time to a raffle that is Drawing.
+- **The cancels.** The tests in `state/raffle.rs` take a raffle through `Raffle::cancel`: each reason against each state, a cancel before the request at any time, the break-glass delay to the second, counted from the first request after a later one, an answered request, a raffle past its draw, and the order of the checks.
 
 Each table is compared whole, up to its last column: a row the code doesn't back fails as surely as a missing one. The last column and the text around the tables are prose, which no test reads.
 

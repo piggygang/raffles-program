@@ -957,12 +957,13 @@ pub fn claim_entries(wallet: Pubkey, raffle: Pubkey, nfts: &[Nft]) -> Instructio
     )
 }
 
-/// The accounts of a `request_draw` for `raffle`, as a client that follows
+/// The accounts of a raffle's first `request_draw`, as a client that follows
 /// the IDL places them: the raffle's own vault, the SlotHashes sysvar, and
 /// ORAO's network state and program at their fixed addresses. The caller
 /// gives the two that the IDL doesn't place: ORAO's treasury, which its
 /// network state names, and the request account, at ORAO's address for the
-/// request's seed. A test changes what it is about.
+/// request's seed. A first request replaces none, and passes no previous
+/// one. A test changes what it is about.
 pub fn request_draw_accounts(
     raffle: Pubkey,
     vrf_treasury: Pubkey,
@@ -975,6 +976,7 @@ pub fn request_draw_accounts(
         slot_hashes: SlotHashes::id(),
         vrf_network_state: raffles::vrf::NETWORK_STATE,
         vrf_treasury,
+        vrf_previous_request: None,
         vrf_request,
         vrf_program: orao_solana_vrf::ID,
         system_program: system_program::ID,
@@ -1018,6 +1020,43 @@ pub fn fulfill_draw(accounts: &raffles::accounts::FulfillDraw) -> Instruction {
     Instruction::new_with_bytes(
         raffles::ID,
         &raffles::instruction::FulfillDraw {}.data(),
+        accounts.to_account_metas(None),
+    )
+}
+
+/// The accounts of a `cancel_raffle` of `raffle` by `authority`, as a client
+/// places them: `Config` at its one address, and the event authority and the
+/// program. `vrf_request` is ORAO's request account for the raffle's
+/// `vrf_seed`, which the break-glass cancel of a raffle that is Drawing reads,
+/// and `None` for a raffle whose draw isn't requested yet. A test changes
+/// what it is about.
+pub fn cancel_raffle_accounts(
+    authority: Pubkey,
+    raffle: Pubkey,
+    vrf_request: Option<Pubkey>,
+) -> raffles::accounts::CancelRaffle {
+    raffles::accounts::CancelRaffle {
+        authority,
+        config: pda::config().0,
+        raffle,
+        vrf_request,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `cancel_raffle` with `accounts`, for `reason`: a `CancelReason`, or a
+/// byte that is none.
+pub fn cancel_raffle(
+    accounts: &raffles::accounts::CancelRaffle,
+    reason: impl Into<u8>,
+) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::CancelRaffle {
+            reason: reason.into(),
+        }
+        .data(),
         accounts.to_account_metas(None),
     )
 }

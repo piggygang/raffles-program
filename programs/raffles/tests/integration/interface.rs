@@ -13,11 +13,12 @@
 use {
     crate::{
         harness::{
-            accept_authority, allowlist_add, allowlist_remove, claim_entries, create_core_raffle,
-            create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
-            creator_remove, decode_event, fulfill_draw, fulfill_draw_accounts, label, piggy_rules,
-            request_draw, request_draw_accounts, set_authority, settings, terms, update_config,
-            Emitted, Nft, Sent, Test, PIGGY_GANG, SOL_GANG,
+            accept_authority, allowlist_add, allowlist_remove, cancel_raffle,
+            cancel_raffle_accounts, claim_entries, create_core_raffle, create_core_raffle_accounts,
+            create_raffle, create_raffle_accounts, creator_add, creator_remove, decode_event,
+            fulfill_draw, fulfill_draw_accounts, label, piggy_rules, request_draw,
+            request_draw_accounts, set_authority, settings, terms, update_config, Emitted, Nft,
+            Sent, Test, PIGGY_GANG, SOL_GANG,
         },
         metaplex::{core_collection, core_collection_asset, give, piggy, token},
         orao::Orao,
@@ -33,11 +34,12 @@ use {
         events::{
             AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
             CreatorRemoved, DrawRequested, EntriesClaimed, EntryAccountsClosed, PrizeAllowlisted,
-            PrizeDelisted, RaffleClosed, RaffleCreated, WinnerDrawn,
+            PrizeDelisted, RaffleCancelled, RaffleClosed, RaffleCreated, WinnerDrawn,
         },
         state::{
-            Config, ConfigSettings, ConfigUpdate, CreatorEntry, EntryPosition, EntryRange,
-            EntryReceipt, EscrowKind, MembershipRule, PrizeEntry, PrizeKind, Raffle, RaffleState,
+            CancelReason, Config, ConfigSettings, ConfigUpdate, CreatorEntry, EntryPosition,
+            EntryRange, EntryReceipt, EscrowKind, MembershipRule, PrizeEntry, PrizeKind, Raffle,
+            RaffleState,
         },
         vrf,
     },
@@ -282,11 +284,11 @@ struct Ran {
     /// pause, with a wallet added and two prizes listed; the token's create;
     /// the asset's create; a claim in the token's raffle; the request for
     /// that raffle's draw; its winner, recorded once ORAO had answered; the
-    /// removes, with the authority handed on.
+    /// asset's raffle cancelled; the removes, with the authority handed on.
     sent: Vec<Sent>,
     /// The config, the wallet's entry, the token's, the two raffles and the
     /// claiming wallet's position as the program stored them: the token's
-    /// raffle once its winner is recorded.
+    /// raffle once its winner is recorded, and the asset's once cancelled.
     accounts: Vec<Vec<u8>>,
     /// The receipt of an NFT that the claim entered, as the program stored
     /// it: the one account of the program's that no IDL lists.
@@ -303,13 +305,13 @@ struct Ran {
     entered: [Pubkey; 2],
 }
 
-/// Each of the thirteen instructions the program has so far: a config made
+/// Each of the fourteen instructions the program has so far: a config made
 /// and changed, a wallet added to the Creator Registry and a prize of each
 /// path to the Prize Allowlist, a raffle created for a token and one for a
 /// Core asset, a claim that enters two NFTs in the first of them, the
 /// request for that raffle's draw once it has ended, its winner once ORAO has
-/// answered, the registry's entries removed again, and the authority handed
-/// on.
+/// answered, the second raffle cancelled before its draw, the registry's
+/// entries removed again, and the authority handed on.
 fn every_instruction() -> Ran {
     let mut test = Test::new();
     // The draw's randomness is ORAO's to give, on a chain with blocks
@@ -396,6 +398,12 @@ fn every_instruction() -> Ran {
         pda::entry_position(&create.raffle, &holder.pubkey()).0,
     );
     sent.push(test.send(&[fulfill_draw(&answer)], &[]));
+    // The authority cancels the asset's raffle, which nobody entered.
+    let cancel = cancel_raffle_accounts(deployer.pubkey(), create_core.raffle, None);
+    sent.push(test.send(
+        &[cancel_raffle(&cancel, CancelReason::PrizeDefect)],
+        &[&deployer],
+    ));
     let stored = |address: Pubkey| test.svm.get_account(&address).unwrap().data;
     let accounts = [
         pda::config().0,
@@ -451,7 +459,7 @@ fn the_client_reads_each_event_from_its_transaction() {
             sent.events().iter().map(kind).collect()
         })
         .collect();
-    let expected: [&[&[u8]]; 8] = [
+    let expected: [&[&[u8]]; 9] = [
         &[ConfigInitialized::DISCRIMINATOR],
         &[
             ConfigUpdated::DISCRIMINATOR,
@@ -464,6 +472,7 @@ fn the_client_reads_each_event_from_its_transaction() {
         &[EntriesClaimed::DISCRIMINATOR],
         &[DrawRequested::DISCRIMINATOR],
         &[WinnerDrawn::DISCRIMINATOR],
+        &[RaffleCancelled::DISCRIMINATOR],
         &[
             CreatorRemoved::DISCRIMINATOR,
             PrizeDelisted::DISCRIMINATOR,
@@ -480,7 +489,7 @@ fn the_client_reads_each_event_from_its_transaction() {
     // Two events of one kind are told apart by what they name: each prize
     // has its own add and its own remove, and each raffle its own create.
     let events = |transaction: usize| ran.sent[transaction].events();
-    let (listed, delisted) = (events(1), events(7));
+    let (listed, delisted) = (events(1), events(8));
     for (place, (kind, address)) in ran.prizes.into_iter().enumerate() {
         assert_eq!(
             decode_event::<PrizeAllowlisted>(&listed[2 + place].data),
@@ -549,7 +558,14 @@ fn the_client_reads_each_event_from_its_transaction() {
         Some(drawn.winner_index)
     );
 
-    // And the client reads each of them: the thirteen instructions' twelve
+    // The cancel names the asset's raffle, the authority and the reason.
+    let cancelled = decode_event::<RaffleCancelled>(&events(7)[0].data);
+    assert_eq!(
+        (cancelled.raffle, cancelled.cancel_reason),
+        (ran.raffles[1], CancelReason::PrizeDefect.into())
+    );
+
+    // And the client reads each of them: the fourteen instructions' thirteen
     // kinds.
     for event in ran.sent.iter().flat_map(Sent::events) {
         let data = [EVENT_TAG, &event.data].concat();
@@ -579,12 +595,21 @@ fn the_client_reads_the_accounts_the_program_stores() {
         (position.wallet, position.entries_claimed),
         (ran.claimed_by, 2)
     );
-    // The token's raffle is Drawn, with its request and its winner: the
-    // client reads a raffle in whatever state.
+    // The token's raffle is Drawn, with its request and its winner, and the
+    // asset's Cancelled, with its reason: the client reads a raffle in
+    // whatever state.
     let drawn = Raffle::try_deserialize(&mut accounts[3].as_slice()).unwrap();
     assert_eq!(
         (drawn.state().unwrap(), drawn.vrf_requests, drawn.winner),
         (RaffleState::Drawn, 1, ran.claimed_by)
+    );
+    let cancelled = Raffle::try_deserialize(&mut accounts[4].as_slice()).unwrap();
+    assert_eq!(
+        (
+            cancelled.state().unwrap(),
+            cancelled.cancel_reason().unwrap()
+        ),
+        (RaffleState::Cancelled, CancelReason::PrizeDefect)
     );
     let receipt = EntryReceipt::try_deserialize(&mut ran.receipt.as_slice()).unwrap();
     assert_eq!(

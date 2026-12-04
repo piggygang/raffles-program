@@ -6,6 +6,7 @@
 pub mod accept_authority;
 pub mod allowlist_add;
 pub mod allowlist_remove;
+pub mod cancel_raffle;
 pub mod claim_entries;
 pub mod create_core_raffle;
 pub mod create_raffle;
@@ -18,7 +19,7 @@ pub mod set_authority;
 pub mod update_config;
 
 pub use {
-    accept_authority::*, allowlist_add::*, allowlist_remove::*, claim_entries::*,
+    accept_authority::*, allowlist_add::*, allowlist_remove::*, cancel_raffle::*, claim_entries::*,
     create_core_raffle::*, create_raffle::*, creator_add::*, creator_remove::*, fulfill_draw::*,
     init_config::*, request_draw::*, set_authority::*, update_config::*,
 };
@@ -61,6 +62,7 @@ mod tests {
             "claim_entries" => ClaimEntries,
             "request_draw" => RequestDraw,
             "fulfill_draw" => FulfillDraw,
+            "cancel_raffle" => CancelRaffle,
         ];
 
         INSTRUCTIONS.assert_table("## 2. The instructions", "", &rows);

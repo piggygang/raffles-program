@@ -2,6 +2,7 @@ use {
     crate::{
         constants::{POSITION_SEED, RAFFLE_SEED},
         events::WinnerDrawn,
+        instructions::request_draw::check_request_address,
         state::{EntryPosition, Raffle},
         vrf,
     },
@@ -60,19 +61,11 @@ pub fn handle_fulfill_draw(ctx: Context<FulfillDraw>) -> Result<()> {
     let raffle_key = accounts.raffle.key();
     let raffle = &mut accounts.raffle;
 
-    // The request account is the latest seed's, and nothing else: an account
-    // at another address is a malformed instruction, like one of the
-    // instruction's own accounts that isn't where its seeds put it, and gets
-    // Anchor's error for that, which names the account. A raffle that isn't
-    // Drawing waits for no answer, and fails first.
+    // The request account is the latest seed's, and nothing else. A raffle
+    // that isn't Drawing waits for no answer, and fails first.
     let seed = raffle.awaited_seed()?;
     let request = &accounts.vrf_request;
-    let (address, _) = vrf::find_request_address(&seed);
-    if request.key() != address {
-        return Err(Error::from(ErrorCode::ConstraintSeeds)
-            .with_account_name("vrf_request")
-            .with_pubkeys((request.key(), address)));
-    }
+    let address = check_request_address(request, &seed, "vrf_request")?;
     let randomness = vrf::fulfilled_randomness(request.owner, &request.try_borrow_data()?);
     raffle.draw_winner(
         &raffle_key,
