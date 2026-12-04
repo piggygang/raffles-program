@@ -5,7 +5,7 @@
  * `idls/raffles.json`: instruction builders and parsers, account, event and
  * type codecs, the errors and the constants. `./events` and `./draw` are
  * written by hand: what an event instruction is, and the seed of a draw's
- * request, neither of which an IDL can say.
+ * request and its winning entry, none of which an IDL can say.
  */
 
 export * from "./draw.js";

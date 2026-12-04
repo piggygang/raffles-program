@@ -186,4 +186,20 @@ pub mod raffles {
     pub fn request_draw(ctx: Context<RequestDraw>, slot: u64) -> Result<()> {
         instructions::request_draw::handle_request_draw(ctx, slot)
     }
+
+    /// Records the winner of a raffle that is Drawing, from the VRF
+    /// provider's answer to its latest request, and moves the raffle to
+    /// Drawn: the winner's claim window opens. Anyone can send it once the
+    /// answer is there, also while the program is paused. Nothing signs but
+    /// the transaction's fee payer, which pays that fee and nothing else.
+    ///
+    /// The answer is in ORAO's request account for the raffle's `vrf_seed`.
+    /// The winning entry is the first 8 bytes of its randomness as a
+    /// little-endian `u64`, modulo the raffle's `total_entries`. The caller
+    /// passes the entry position whose ranges hold that index, and its
+    /// wallet is the winner. Any other position fails, so the winner is the
+    /// randomness's to pick, and nobody else's.
+    pub fn fulfill_draw(ctx: Context<FulfillDraw>) -> Result<()> {
+        instructions::fulfill_draw::handle_fulfill_draw(ctx)
+    }
 }

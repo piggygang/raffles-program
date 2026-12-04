@@ -39,7 +39,7 @@ jobs:
           grep -qxF "solana_version = \"$SOLANA_VERSION\"" Anchor.toml
           grep -qxF "solana = \"$SOLANA_VERSION\"" Cargo.toml
           # The pin alone, or as the `version` of a table with features.
-          for manifest in programs/*/Cargo.toml spikes/vrf-driver/Cargo.toml clients/rust/Cargo.toml; do
+          for manifest in programs/*/Cargo.toml clients/rust/Cargo.toml; do
             grep -qF \
               -e "anchor-lang = \"=$ANCHOR_VERSION\"" \
               -e "anchor-lang = { version = \"=$ANCHOR_VERSION\"," \
@@ -130,27 +130,6 @@ jobs:
       # hold the IDL of record, the event document and the Rust client to the
       # program.
       - run: cargo test --workspace
-
-  # The PIG-114 spike's devnet driver. It is its own workspace (see its
-  # Cargo.toml), so the steps above don't reach it.
-  vrf-driver:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: spikes/vrf-driver
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: spikes/vrf-driver
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
 
   # The PIG-115 fixtures tool, its own workspace too.
   fixtures:

@@ -64,7 +64,7 @@ Devnet state the LiteSVM tests load, written by \`scripts/dump-orao-fixtures.sh\
 - \`network_state.json\`: its configuration PDA \`$network_state\`, in the \`solana account --output json\` format. The tests replace its fulfillment authorities with their own keys.
 - \`treasury.json\`: the treasury \`$treasury\` the request fee goes to.
 
-The \`draw\` tests of the raffles program run \`request_draw\` against them, and so do the tests of the PIG-114 spike, \`programs/vrf-spike\`.
+The \`draw\` tests of the raffles program run \`request_draw\` and \`fulfill_draw\` against them.
 EOF
 echo "Wrote $dir:"
 ls -l "$dir"

@@ -115,6 +115,10 @@ pub enum RaffleError {
     SeedSlotNotRecent,
     #[msg("the VRF request account for the draw's seed exists already")]
     VrfRequestExists,
+    #[msg("the VRF request for the draw's latest seed isn't answered yet")]
+    VrfRequestNotFulfilled,
+    #[msg("the entry position doesn't hold the winning entry")]
+    NotWinningPosition,
 }
 
 #[cfg(test)]
@@ -180,6 +184,8 @@ mod tests {
         RaffleError::RaffleHasNoEntries,
         RaffleError::SeedSlotNotRecent,
         RaffleError::VrfRequestExists,
+        RaffleError::VrfRequestNotFulfilled,
+        RaffleError::NotWinningPosition,
     ];
 
     #[test]
@@ -225,5 +231,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::RaffleFull), 6049);
         assert_eq!(u32::from(RaffleError::RaffleNotEnded), 6050);
         assert_eq!(u32::from(RaffleError::VrfRequestExists), 6053);
+        assert_eq!(u32::from(RaffleError::VrfRequestNotFulfilled), 6054);
+        assert_eq!(u32::from(RaffleError::NotWinningPosition), 6055);
     }
 }

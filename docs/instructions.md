@@ -2,15 +2,15 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle`, PIG-142 for `create_core_raffle`, PIG-84, PIG-143, PIG-144 and PIG-145 for `claim_entries`, PIG-83 for `request_draw` |
-| Date | 2026-11-17, 2026-11-28 for the registries, 2026-11-30 for `create_raffle`, 2026-12-02 for `create_core_raffle`, 2026-12-03 for `claim_entries`, and 2026-12-04 for what a claim enters, for the Full Gang bonus and for `request_draw` |
+| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle`, PIG-142 for `create_core_raffle`, PIG-84, PIG-143, PIG-144 and PIG-145 for `claim_entries`, PIG-83 for `request_draw`, PIG-146 for `fulfill_draw` |
+| Date | 2026-11-17, 2026-11-28 for the registries, 2026-11-30 for `create_raffle`, 2026-12-02 for `create_core_raffle`, 2026-12-03 for `claim_entries`, and 2026-12-04 for what a claim enters, for the Full Gang bonus, for `request_draw` and for `fulfill_draw` |
 | Code | `programs/raffles/src/instructions`, `state/config.rs`, `state/membership_rule.rs`, `state/creator_entry.rs`, `state/prize_entry.rs`, `state/raffle.rs`, `state/entry_position.rs`, `state/entry_receipt.rs`, `vrf.rs` and `error.rs` |
-| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. `create_core_raffle`, the same for a Metaplex Core asset, which the Raffle comes to own. `claim_entries`: when a raffle takes a claim and from whom, how a claim's batch of NFTs is read, what makes a Token Metadata NFT or a Core asset a Piggy that its wallet holds, and what entering one writes: its receipt, the wallet's position under the raffle's cap, the Full Gang bonus for the full set, and the raffle's counts. `request_draw`: when a raffle's draw opens and to whom, what it asks ORAO for and with which seed, who pays for it, and what it writes. Every other instruction lands with its own issue, and gets its section here. |
+| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. `create_core_raffle`, the same for a Metaplex Core asset, which the Raffle comes to own. `claim_entries`: when a raffle takes a claim and from whom, how a claim's batch of NFTs is read, what makes a Token Metadata NFT or a Core asset a Piggy that its wallet holds, and what entering one writes: its receipt, the wallet's position under the raffle's cap, the Full Gang bonus for the full set, and the raffle's counts. `request_draw`: when a raffle's draw opens and to whom, what it asks ORAO for and with which seed, who pays for it, and what it writes. `fulfill_draw`: when a raffle's winner is recorded and by whom, how ORAO's answer picks the winning entry, which position wins, and what the bias of the pick is. Every other instruction lands with its own issue, and gets its section here. |
 | Built on | Spec 1.6 §5 to §8, §10 and §11, registries §3 to §7, holder-proof §3 to §5, prize escrow §3 to §5, rules §2 to §7, the PIG-114 and PIG-133 spikes, the [account model](account-model.md) and the [events](events.md) |
 
 ## Summary
 
-- **Twelve instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on. `creator_add` and `creator_remove` keep the Creator Registry, and `allowlist_add` and `allowlist_remove` the Prize Allowlist. `create_raffle` creates a raffle and escrows its prize, a token, and `create_core_raffle` does the same for a Metaplex Core asset. `claim_entries` enters a batch of a wallet's NFTs in a raffle, each for an entry while the raffle's cap lasts. `request_draw` requests the randomness that an ended raffle's winner is drawn from (section 2).
+- **Thirteen instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on. `creator_add` and `creator_remove` keep the Creator Registry, and `allowlist_add` and `allowlist_remove` the Prize Allowlist. `create_raffle` creates a raffle and escrows its prize, a token, and `create_core_raffle` does the same for a Metaplex Core asset. `claim_entries` enters a batch of a wallet's NFTs in a raffle, each for an entry while the raffle's cap lasts. `request_draw` requests the randomness that an ended raffle's winner is drawn from, and `fulfill_draw` records the winner once the randomness is there (section 2).
 - **Only the program's upgrade authority can run `init_config`.** It is the one key known to be ours when the program is deployed, so nobody can create the config ahead of us (section 3).
 - **`update_config` changes the settings it names and no other.** A pause is 7 bytes of arguments, and can't undo a change that landed while it waited for its signatures (section 4).
 - **The authority moves in two steps.** The successor has to sign before it is the authority, so an address that can't sign never becomes one (section 7).
@@ -32,10 +32,12 @@
 - **A request binds a raffle to randomness that doesn't exist yet.** Its seed mixes in the hash of a recent slot, so nobody could ask ORAO for it ahead, and a request that somebody did ask ORAO for first is refused (section 3).
 - **The randomness is ORAO's, and a slot's hash is none.** Nothing is drawn from the hash: it only keeps a seed from being known before its time (section 3).
 - **A vault that can't pay for a request fails it whole.** The raffle stays as it was, anyone can send the vault what is missing, and the request then goes through (section 3).
-- **Nothing follows a request yet.** A raffle takes entries and has its draw requested, and no instruction reads ORAO's answer, returns a prize or closes an entry account. Until they land, this build isn't one to deploy (section 3).
+- **Anyone records the winner once ORAO has answered, in one instruction.** `fulfill_draw` reads the answer to the raffle's latest request, and moves the raffle to Drawn with its winner: the claim window opens. No account signs (section 3).
+- **The winning entry is the randomness's, and the winner the position that holds it.** The entry is the first 8 bytes of the randomness, modulo the raffle's entries. The caller passes the position whose ranges hold it, and any other position fails. The modulo's bias is below 2⁻⁴⁹ for 25,000 entries, which the spec accepts (section 3).
+- **Nothing follows the draw yet.** A raffle takes entries, has its draw requested and its winner recorded, and no instruction returns a prize or closes an entry account. Until they land, this build isn't one to deploy (section 3).
 - **A config edit reaches later raffles only,** and so does a registry change. A raffle copies the rules, the bonus and the bounds when it is created, with the cap its creator set, and keeps no reference to an entry. The pause flag and the authority are read live (section 5).
 - **Each instruction emits one event,** as an inner instruction ([events](events.md)).
-- **The authority's eight stay open while the program is paused,** and the two creates, `claim_entries` and `request_draw` are blocked (section 5).
+- **The authority's eight stay open while the program is paused,** and so does `fulfill_draw`: an answer that is out stands. The two creates, `claim_entries` and `request_draw` are blocked (section 5).
 - **The tests hold the tables here to the code.** An instruction, an account, an argument or an error can't differ between the two (section 10).
 - **Where the design documents left a choice, section 8 records it,** and section 9 lists what each later issue has to keep true.
 
@@ -45,21 +47,21 @@
 - **The accounts** come in the order of the instruction's table in section 3. The IDL has the same order, and both released clients build from it ([releases](releases.md)).
 - **`claim_entries` takes more accounts than its table has:** those of each NFT it claims with, after its own, the NFT's receipt among them. The IDL doesn't list them, so a caller appends them to what a client builds (section 3).
 - **An instruction that emits ends with two accounts:** the event authority and the program itself ([events](events.md), section 1). The TypeScript client fills both in, and the Rust client has `pda::event_authority`.
-- **"Signer" means a signature the runtime vouches for.** A wallet signs the transaction. A program's address, such as a Squads vault, signs when its program calls the instruction for it (section 7). `request_draw` has no signer: whoever pays the transaction's fee sends it.
-- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. A registry entry's address derives from the instruction's arguments ([account model](account-model.md), section 2), and `allowlist_add`'s `prize` is the account at its `address` argument. `create_raffle` derives the raffle from its creator and its `nonce`, the vault from the raffle, and the creator's entry, the prize's metadata and the escrow from its other accounts. `create_core_raffle` derives the raffle, the vault and the creator's entry the same way, and takes `prize_collection` at the address its `prize_entry` names. `claim_entries` takes the raffle at the address of the raffle's own creator and nonce, the wallet's position at the address of the raffle and the wallet, and each NFT's receipt at the address of the raffle and the NFT. `request_draw` takes the raffle the same way, the raffle's vault at the address of the raffle, the SlotHashes sysvar and ORAO's network state at their own addresses, and ORAO's request account at ORAO's address for the request's seed. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
+- **"Signer" means a signature the runtime vouches for.** A wallet signs the transaction. A program's address, such as a Squads vault, signs when its program calls the instruction for it (section 7). `request_draw` and `fulfill_draw` have no signer: whoever pays the transaction's fee sends them.
+- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. A registry entry's address derives from the instruction's arguments ([account model](account-model.md), section 2), and `allowlist_add`'s `prize` is the account at its `address` argument. `create_raffle` derives the raffle from its creator and its `nonce`, the vault from the raffle, and the creator's entry, the prize's metadata and the escrow from its other accounts. `create_core_raffle` derives the raffle, the vault and the creator's entry the same way, and takes `prize_collection` at the address its `prize_entry` names. `claim_entries` takes the raffle at the address of the raffle's own creator and nonce, the wallet's position at the address of the raffle and the wallet, and each NFT's receipt at the address of the raffle and the NFT. `request_draw` takes the raffle the same way, the raffle's vault at the address of the raffle, the SlotHashes sysvar and ORAO's network state at their own addresses, and ORAO's request account at ORAO's address for the request's seed. `fulfill_draw` takes the raffle the same way, ORAO's request account at ORAO's address for the raffle's `vrf_seed`, and the winner's position at the address of the raffle and the position's own wallet. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
 - **An optional account that isn't passed** is the program's own address in its place: Anchor's convention, which both clients follow. `create_raffle` has two, and `create_core_raffle` one.
 - **Errors.** The program's own start at 6000 (section 6). Anchor's account checks keep Anchor's numbers:
 
   - 102 `InstructionDidNotDeserialize`: the data doesn't read as the instruction's arguments. For a create, a string that isn't UTF-8, or data that stops short. For a claim, data that stops short of its rule indexes, and for a request, of its slot. Data that announces a string or a list of more bytes than the program's memory holds, 32 KiB, never gets that far: Borsh sets the memory aside before it reads them, and the program stops in the runtime, with `ProgramFailedToComplete` and no number.
   - 3005 `AccountNotEnoughKeys`: the instruction has fewer accounts than it takes. For a claim, fewer than its NFTs bring (section 3).
   - 3010 `AccountNotSigner`: an account that has to sign didn't.
-  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet, or a remove names an entry that doesn't exist. For a create, there is no `PrizeEntry` at `prize_entry`. For a claim or a request, there is nothing at `raffle`.
-  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's. For a remove, the entry's address holds lamports that someone sent there, and no entry. For a create, `prize_entry` isn't the program's. For `create_raffle`, `prize_mint` or `creator_token` isn't the classic Token program's: a Token-2022 mint, for one. For a claim or a request, `raffle` isn't the program's.
-  - 3002 `AccountDiscriminatorMismatch`: the account in `Config`'s place, or in an entry's for a remove, is the program's but of another type. So is the one in `prize_entry`'s place for a create, and the one in `raffle`'s for a claim or a request.
+  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet, or a remove names an entry that doesn't exist. For a create, there is no `PrizeEntry` at `prize_entry`. For a claim or a request, there is nothing at `raffle`, and for `fulfill_draw` nothing at `raffle` or at `entry_position`.
+  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's. For a remove, the entry's address holds lamports that someone sent there, and no entry. For a create, `prize_entry` isn't the program's. For `create_raffle`, `prize_mint` or `creator_token` isn't the classic Token program's: a Token-2022 mint, for one. For a claim, a request or `fulfill_draw`, `raffle` isn't the program's, and for `fulfill_draw` `entry_position` isn't either.
+  - 3002 `AccountDiscriminatorMismatch`: the account in `Config`'s place, or in an entry's for a remove, is the program's but of another type. So is the one in `prize_entry`'s place for a create, the one in `raffle`'s for a claim, a request or `fulfill_draw`, and the one in `entry_position`'s for `fulfill_draw`.
   - 3011 `AccountNotSystemOwned`: the account in `vault`'s place for a create or a request isn't the system program's.
-  - 2000 `ConstraintMut`: an account that the instruction writes without creating it isn't passed as writable. For a create that is the creator and the vault, with the creator's token account for `create_raffle` and the asset for `create_core_raffle`. For a claim it is the raffle, and the wallet with its position once the position exists. A claim also gives it for an NFT's receipt, which it creates itself (section 3). For a request it is the raffle, its vault, and ORAO's three: its network state, its treasury and the request account.
+  - 2000 `ConstraintMut`: an account that the instruction writes without creating it isn't passed as writable. For a create that is the creator and the vault, with the creator's token account for `create_raffle` and the asset for `create_core_raffle`. For a claim it is the raffle, and the wallet with its position once the position exists. A claim also gives it for an NFT's receipt, which it creates itself (section 3). For a request it is the raffle, its vault, and ORAO's three: its network state, its treasury and the request account. For `fulfill_draw` it is the raffle.
   - 2005 `ConstraintRentExempt`: for a claim, the wallet's position exists and holds less than the rent of one is today (section 3).
-  - 2006 `ConstraintSeeds`: the account in `Config`'s place is a config at another address, or the one in an entry's place isn't at the address the arguments derive. For `init_config`, any other address. For a create, an account that isn't at the address its row derives. For a claim, a `Raffle` that isn't at the address of its own creator and nonce, a position that isn't the wallet's in the raffle, or a receipt that isn't the NFT's in the raffle. For a request, a `Raffle` that isn't at that address, a vault that isn't the raffle's, or a request account that isn't ORAO's for the request's seed.
+  - 2006 `ConstraintSeeds`: the account in `Config`'s place is a config at another address, or the one in an entry's place isn't at the address the arguments derive. For `init_config`, any other address. For a create, an account that isn't at the address its row derives. For a claim, a `Raffle` that isn't at the address of its own creator and nonce, a position that isn't the wallet's in the raffle, or a receipt that isn't the NFT's in the raffle. For a request, a `Raffle` that isn't at that address, a vault that isn't the raffle's, or a request account that isn't ORAO's for the request's seed. For `fulfill_draw`, a `Raffle` that isn't at that address, a position that isn't at the address of the raffle and its own wallet, or a request account that isn't ORAO's for the raffle's `vrf_seed`.
   - 2012 `ConstraintAddress`: `program_data` isn't this program's ProgramData account, the event authority isn't the program's, `allowlist_add`'s `prize` isn't the account at `address`, `create_core_raffle`'s `prize_collection` isn't the account at its entry's `address`, or `request_draw`'s `slot_hashes` isn't the sysvar or its `vrf_network_state` isn't ORAO's.
   - 2014 `ConstraintTokenMint` and 2015 `ConstraintTokenOwner`: a token account that `create_raffle` takes isn't of the prize's mint, or isn't its owner's.
   - 3014 `AccountNotAssociatedTokenAccount`: the token account in `escrow`'s place is the Raffle's, and not its associated one.
@@ -86,8 +88,9 @@
 | `create_core_raffle` | `ddd4957f3b53d6b7` | The creator, as for `create_raffle` | Creates a `Raffle`, makes it the owner of the prize, a Core asset, and funds its draw-fee vault | `RaffleCreated` |
 | `claim_entries` | `7f90385a1d119168` | The wallet that holds the NFTs | Creates an `EntryReceipt` for each NFT, and the wallet's `EntryPosition` unless it exists. Writes the position's entries and the raffle's two counts. | `EntriesClaimed` |
 | `request_draw` | `16b408512f15569f` | Nobody: anyone sends it | The raffle's state and its randomness request. Has ORAO create the request account, which the raffle's vault pays for. | `DrawRequested` |
+| `fulfill_draw` | `882e16332199e8ea` | Nobody: anyone sends it | The raffle's state and its winner: the randomness, the winning entry, the winner and the time | `WinnerDrawn` |
 
-No instruction closes `Config`. The two creates write a raffle whole, and read the registries and `Config` without writing them. `claim_entries` writes a raffle's two counts and nothing else of it, and `request_draw` its state and the four fields of its request. Both read `Config` without writing it.
+No instruction closes `Config`. The two creates write a raffle whole, and read the registries and `Config` without writing them. `claim_entries` writes a raffle's two counts and nothing else of it, and `request_draw` its state and the four fields of its request. Both read `Config` without writing it. `fulfill_draw` writes a raffle's state and the four fields of its winner, and reads no `Config`.
 
 ## 3. Accounts and checks
 
@@ -358,8 +361,8 @@ Anchor does the first eight before the program runs: it reads the arguments and 
 
 It moves `prize_amount` of the prize from `creator_token` to `escrow` and the draw fee from `creator` to `vault`, and emits `RaffleCreated`, which carries the description as well.
 
-- **A raffle takes entries and has its draw requested, and nothing follows yet** (PIG-146, PIG-82).
-  - `claim_entries` enters a raffle, and `request_draw` requests its draw (below). No instruction records a winner or moves a prize: reading ORAO's answer is PIG-146, and `claim_prize` and `reclaim_prize`, which also returns the prize of a raffle that ended without an entry, are PIG-82.
+- **A raffle takes entries and has its winner drawn, and nothing follows yet** (PIG-82).
+  - `claim_entries` enters a raffle, `request_draw` requests its draw and `fulfill_draw` records its winner (below). No instruction moves a prize: `claim_prize` and `reclaim_prize`, which also returns the prize of a raffle that ended without an entry, are PIG-82.
   - So this build isn't one to deploy. A prize escrowed with it stays in escrow, and what a request left of its draw fee in the vault, until a program that has those instructions is deployed in its place. That holds for a token and for a Core asset.
 - **The registries are read here, and nowhere else.** The create reads both entries and writes neither, and the Raffle holds no reference to them. Removing a creator or delisting a prize gates the next create, and changes nothing for a raffle that exists (spec E-C6, E-C7).
 - **The authority needs no entry, and gets no way around the allowlist** (registries RD4, RD5). The authority is whoever `Config.authority` names when the create runs. The event's `created_by_authority` says which way the creator was admitted, and its `allowlist_kind` and `allowlist_address` which entry admitted the prize.
@@ -667,8 +670,8 @@ It emits `EntriesClaimed`, with the NFTs it entered, the range it added, how muc
 - **The accounts it writes are passed as writable:** the wallet, the raffle and the position.
   - Where the position exists, one of them that isn't fails with Anchor's `ConstraintMut`.
   - Where the position is still to be created, the system program is asked to create it. For a wallet or a position that the claim can't write, that fails in the runtime, with `PrivilegeEscalation` and no number.
-- **A claim's accounts stay open for now** (PIG-146, PIG-82, PIG-147).
-  - A raffle takes entries until its end, and `request_draw` then requests its draw (below). No instruction records a winner, moves a prize or closes an entry account: the draw's answer is PIG-146, `claim_prize` and `reclaim_prize` are PIG-82, and `close_entry_accounts` is PIG-147.
+- **A claim's accounts stay open for now** (PIG-82, PIG-147).
+  - A raffle takes entries until its end, `request_draw` then requests its draw, and `fulfill_draw` records its winner (below). No instruction moves a prize or closes an entry account: `claim_prize` and `reclaim_prize` are PIG-82, and `close_entry_accounts` is PIG-147.
   - So this build still isn't one to deploy (`create_raffle`, above). An entrant's rent would stay in its position and its receipts until a program that closes them is deployed in its place.
 - **A claim is checked against the raffle's own rules** (spec D14, E-A2). The raffle copied `Config`'s three rules when it was created. A claim reads those, and nothing of `Config` but the pause flag. Rules that the authority changes afterwards reach the raffles created after the change: an NFT that was a Piggy stays one in a raffle that exists, and one that became a Piggy isn't one there.
 - **The claim names each NFT's rule** (holder-proof §5).
@@ -801,7 +804,7 @@ Anchor does the first three before the program runs. From 4 on the checks are th
   - Asking again for a raffle that is Drawing, after the retry timeout and while ORAO hasn't answered, is PIG-152's. This build has no second request (section 9).
   - The entries are final from the request on: `claim_entries` takes an Active raffle and no other.
 - **The randomness is ORAO's** (PIG-114).
-  - ORAO VRF keeps a request in an account of its own, at the address of the request's seed. Its authorities each sign the seed. Once enough of them have, the account holds the XOR of their signatures: 64 bytes, which the winner is drawn from (PIG-146).
+  - ORAO VRF keeps a request in an account of its own, at the address of the request's seed. Its authorities each sign the seed. Once enough of them have, the account holds the XOR of their signatures: 64 bytes, which the winner is drawn from (`fulfill_draw`, below).
   - The request account is the draw's proof. `DrawRequested` names it as `vrf_request`, and anyone can read it, with the transactions in which ORAO's authorities answered.
   - A draw is as fair as ORAO's authorities are honest. An authority that wanted a particular result could sign to get it, and the program can't tell (PIG-114 §2.5). Nothing about a request changes that.
   - Only they could work out an answer before a request exists, and only from the moment its slot's hash does (below).
@@ -852,9 +855,9 @@ Anchor does the first three before the program runs. From 4 on the checks are th
   - A vault that holds the fee and the rent to the lamport pays both and is gone, since an account can hold nothing. ORAO's answer brings it back.
   - Anyone can send the vault lamports, with a plain transfer. The request then goes through: the same one, while its slot is recent.
   - What the vault holds at the end is its creator's (PIG-153). So lamports that somebody else sends are a gift to the creator, and a shortfall is the creator's to cover: it has back what the draw doesn't spend. The crank sends none, and says how much is missing (section 9).
-- **Nothing follows a request yet** (PIG-146, PIG-152, PIG-82, PIG-147).
-  - A raffle that is Drawing stays Drawing. No instruction reads ORAO's answer and records the winner, asks again, cancels, moves a prize or closes an entry account.
-  - So this build still isn't one to deploy (`create_raffle`, above).
+- **What follows a request** (PIG-146, PIG-152, PIG-82, PIG-147).
+  - A raffle that is Drawing waits for ORAO's answer, and `fulfill_draw` then records its winner (below).
+  - No instruction asks again or cancels yet, nor moves a prize or closes an entry account. So this build still isn't one to deploy (`create_raffle`, above).
 - **It fits one transaction.**
   - `request_draw`'s data is 16 bytes: the discriminator and the slot.
   - A request as anyone sends it, with the sender paying the fee, is 516 bytes of the 1,232 a transaction has, and 568 with a priority fee.
@@ -869,6 +872,76 @@ Anchor does the first three before the program runs. From 4 on the checks are th
   - The treasury is the address that ORAO's network state names: the 32 bytes from offset 40 of that account's data.
   - The slot is one that the caller read from the SlotHashes sysvar: after the account's first 8 bytes, each entry is a slot as a little-endian `u64` and then its hash, the newest first.
   - The request account derives from the seed, which the IDL can't say. The Rust client has `draw_seed` and `pda::vrf_request`, and the TypeScript client `getDrawSeed` and `findVrfRequestPda` ([releases](releases.md), section 2).
+
+### fulfill_draw
+
+Records the winner of a raffle that is Drawing, from ORAO's answer to its latest request, and moves the raffle to Drawn. Anyone sends it: no account signs. It takes no argument.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `raffle` | yes | no | The `Raffle` whose draw ORAO has answered, at `[b"raffle", creator, nonce]` of its own creator and nonce |
+| 1 | `vrf_request` | no | no | ORAO's request account for the raffle's `vrf_seed`, at `[b"orao-vrf-randomness-request", vrf_seed]` under ORAO. The answer is in it. |
+| 2 | `entry_position` | no | no | The winner's `EntryPosition`: the one whose ranges hold the winning entry, at `[b"position", raffle, wallet]` of its own wallet |
+| 3 | `event_authority` | no | no | The event authority |
+| 4 | `program` | no | no | The raffles program |
+
+**It fails** at the first of these that holds, in this order:
+
+1. with Anchor's error for an account that isn't what its row says (section 1): the account at `raffle` isn't a `Raffle` of the program's, or the one at `entry_position` isn't an `EntryPosition` of the program's.
+2. with Anchor's error for the first account, in the table's order, that isn't at its address, or isn't passed as writable where its row says so: `ConstraintSeeds` and then `ConstraintMut` for `raffle`, and `ConstraintSeeds` for `entry_position`, unless it is at the address of the raffle and its own wallet.
+3. with `InvalidTransition`, unless the raffle is Drawing: its draw isn't requested yet, or it has its winner, or it is cancelled.
+4. with Anchor's `ConstraintSeeds`, unless `vrf_request` is at ORAO's address for the raffle's `vrf_seed`.
+5. with `VrfRequestNotFulfilled`, unless that account is ORAO's request and a quorum of ORAO's authorities has answered it.
+6. with `NotWinningPosition`, unless one of `entry_position`'s ranges holds the winning entry (spec E-D6).
+
+Anchor does the first two before the program runs. From 3 on the checks are the program's own. The fourth gives an error of Anchor's, which names `vrf_request`.
+
+**It writes** the raffle: the state Drawn, ORAO's randomness as `vrf_randomness`, the winning entry as `winner_index`, the position's wallet as `winner`, and the cluster time as `drawn_at`. Nothing else of the raffle changes, and no other account. It emits `WinnerDrawn`, with what the raffle then holds and the address of the request account.
+
+- **Anyone records the winner, and pays its transaction's fee and nothing else** (spec E-D2).
+  - No account of the instruction signs, and it creates none. Whoever sends the transaction pays its fee.
+  - The crank sends it once ORAO has answered (PIG-75). Where it doesn't, anyone else can: an entrant, the winner, the creator, or the raffle's page.
+- **One instruction is both halves of the draw** (spec §8).
+  - The spec has a fulfil step, in which the provider delivers the randomness, and a finalize step, which passes the winner's position in the instruction that moves the raffle to Drawn.
+  - With ORAO the first is ORAO's own: its authorities write their answer into the request account, and call nothing of the program's. So `fulfill_draw` reads the answer and takes the position, and the winner, `drawn_at` and Drawn land together (section 8).
+- **The answer is ORAO's, to the raffle's latest request and to no other.**
+  - The raffle's `vrf_seed` is its latest request's seed, and the request account is at ORAO's address for it: `vrf::find_request_address`, which the program derives itself. An account elsewhere fails with Anchor's `ConstraintSeeds`, which names `vrf_request`.
+  - ORAO creates a seed's request at that address and nowhere else, and closes none. `request_draw` had ORAO create it there, new, so no answer existed before the raffle was bound to it (`request_draw`, above).
+  - The program reads the account with ORAO's own type, behind ORAO's discriminator, and only where ORAO owns it.
+  - Until a quorum of ORAO's authorities has answered, the request is pending and the instruction fails with `VrfRequestNotFulfilled`. The raffle stays Drawing, and a later try goes through. On devnet ORAO answered in a median of 7 slots, about 3 seconds, and in 131 slots at the slowest (PIG-114 §2.2).
+- **The winning entry is the randomness's** (spec §8).
+  - It is the first 8 of the randomness's 64 bytes as a little-endian `u64`, modulo the raffle's `total_entries`: `Raffle::winner_index`. The other 56 bytes aren't read.
+  - The entries are final since the request: `claim_entries` takes an Active raffle and no other. A raffle that is Drawing has an entry, which its request needed.
+  - The randomness is no slot's hash and no blockhash. The request's seed mixes in a slot's hash, and nothing is drawn from it (`request_draw`, above).
+- **The modulo's bias is accepted** (spec E-D8).
+  - Of the 2⁶⁴ values that the 8 bytes can take, each index below `2⁶⁴ mod total_entries` is drawn by one value more than each index above it.
+  - So no index is likelier than another by more than one part in `⌊2⁶⁴ / total_entries⌋`: one in 737,869,762,948,382 for 25,000 entries, which is below 2⁻⁴⁹, and at most 2⁻⁴⁰ for up to 2²⁴ entries, which is 16,777,216.
+  - There is no rejection sampling. The winners page can say the same (spec §8).
+- **The position that holds the winning entry is the winner's, and the only one that passes** (spec E-D6, R18).
+  - Each claim's range starts at the raffle's `total_entries` of that moment, so the ranges of a raffle's positions hold each index below `total_entries` once ([account model](account-model.md), section 4). One position holds the winning entry, in one of its ranges: its wallet's first claim's, a later one's, or the one that is the Full Gang bonus alone.
+  - A position is at the address of its raffle and its own wallet. One of another raffle fails with Anchor's `ConstraintSeeds`, which names `entry_position`.
+  - A position of the raffle that doesn't hold the entry fails with `NotWinningPosition`. Whoever sends the instruction has no choice: the randomness picked the entry, and the entry picks the wallet.
+  - The winner is the position's `wallet`: the wallet that claimed the entry. An entry stays its claimer's when its NFT is sold or burned afterwards (spec E-E8).
+  - The position is only read. Nothing reads its balance: its rent is its wallet's, which `close_entry_accounts` returns (PIG-147).
+- **The winner's position is found from the index** (spec §8, R18).
+  - A caller reads the raffle's `vrf_seed` and `total_entries`, then ORAO's request account for the seed. In a fulfilled request's data, byte 8 is 1, and the randomness is the 64 bytes from offset 73, after the client and the seed.
+  - The winning entry is `winner_index` of the randomness and `total_entries`: the Rust client has `winner_index`, and the TypeScript client `getWinnerIndex` ([releases](releases.md), section 2).
+  - The raffle's positions are the program's accounts of `EntryPosition`'s discriminator with the raffle at offset 9 ([account model](account-model.md), section 4). The winner's is the one whose ranges hold the entry. The indexer knows it from the `wallet` and the `range` of each `EntriesClaimed`.
+- **A raffle has one winner.** Only a raffle that is Drawing moves to Drawn, so a second `fulfill_draw` fails with `InvalidTransition`, whatever it passes. So does one for a raffle whose draw isn't requested yet, and one for a raffle that is Settled or Cancelled.
+- **A pause doesn't block it** (section 5). ORAO's answer is out once its authorities give it, and anyone can read it. An answer that is out stands: nobody can hold the winner back, the authority included, and wait for a break-glass cancel to take the raffle (PIG-152).
+- **The claim window opens.** `drawn_at` is the cluster time of this instruction, and the winner has `CLAIM_WINDOW_SECS` from then on to claim the prize (PIG-82). The window counts from the draw and not from the raffle's end: a draw can finish long after the end ([account model](account-model.md), section 7).
+- **It moves no lamports.** ORAO's answer shrank the request account to 137 bytes, and returned the rent it no longer needs to the vault, the request's client (`request_draw`, above).
+- **It fits one transaction.**
+  - `fulfill_draw`'s data is 8 bytes: the discriminator, and no argument.
+  - A `fulfill_draw` as anyone sends it, with the sender paying the fee, is 310 bytes of the 1,232 a transaction has, and 362 with a priority fee.
+- **Its compute is one search.**
+  - In the tests it used about 15,100 compute units with the request account's address found at the first try, the two instructions of a priority fee included.
+  - The program searches for the request account's bump: 1,500 units for each further try, of which an answer has one on average. How many differs from one seed to the next. The raffle and the position have bumps of their own, and the event authority's search costs the same every time.
+  - An instruction has 200,000 units by default, which covers it. A sender sets a limit all the same, since the priority fee is charged on it: what a simulation used, plus 10%. A simulation sees the search exactly.
+  - Without a simulation, 60,000. That leaves room for 20 further tries, which fewer than one answer in two million needs.
+- **The clients place two of its accounts, and the caller three.**
+  - A caller passes the raffle, the request account and the winner's position. The builders place the event authority and the program.
+  - The IDL gives the raffle's and the position's seeds, which are their own fields: a caller has to read the accounts for them, so the builders can't place them. The request account derives from the raffle's `vrf_seed`: `pda::vrf_request` in Rust, and `findVrfRequestPda` in TypeScript ([releases](releases.md), section 2).
 
 ## 4. Arguments
 
@@ -964,13 +1037,14 @@ A create checks the terms against `Config`'s settings as they are when it runs, 
 
 ## 5. The pause, and what a change reaches
 
-**The pause flag blocks creating, entering and drawing: four instructions,** and nothing that pays out a prize or returns rent (spec §10, D13):
+**The pause flag blocks creating, entering and requesting a draw: four instructions,** and nothing that records a draw's winner, pays out a prize or returns rent (spec §10, D13):
 
 | Instruction | While paused | Lands with |
 | --- | --- | --- |
 | `create_raffle`, `create_core_raffle` | Blocked | PIG-85, PIG-142 |
 | `claim_entries` | Blocked | PIG-84, PIG-144 |
 | `request_draw`, a re-request included | Blocked | PIG-83, PIG-152 |
+| `fulfill_draw` | Open | PIG-146 |
 | `claim_prize`, `reclaim_prize` | Open | PIG-82 |
 | `close_entry_accounts`, `close_raffle` | Open | PIG-147, PIG-153 |
 | The authority's instructions, these eight among them | Open | |
@@ -978,6 +1052,7 @@ A create checks the terms against `Config`'s settings as they are when it runs, 
 - **One guard.** A blocked instruction calls `Config::require_not_paused`, which fails with `Paused`. Nothing else reads the flag.
 - **Pausing is `update_config` with `paused` alone,** and unpausing the same. The flag has no instruction of its own.
 - **A pause moves no time.** `end_ts` keeps running, and the claim window starts when a raffle is Drawn ([account model](account-model.md), section 7).
+- **A pause doesn't hold a draw's answer back.** Once ORAO has answered a raffle's request, anyone can read the answer, and anyone can record the winner with `fulfill_draw`, paused or not. An answer that is out stands: a pause that held it back would let the authority wait for the break-glass cancel, and drop a winner that it had seen (section 8). A pause still stops a draw from being requested.
 - **The authority keeps working under a pause.** It lifts the pause, changes a setting, adds to a registry or removes from one, and can hand the authority on. Mainnet can start paused, and open once the registries are seeded (PIG-175).
 
 **What a change reaches:**
@@ -990,7 +1065,7 @@ A create checks the terms against `Config`'s settings as they are when it runs, 
 | A `CreatorEntry` | The two creates, for a creator that isn't the authority | Raffles created from then on (spec E-C6) |
 | A `PrizeEntry` | `create_raffle` for a token, and `create_core_raffle` for a Core asset | Raffles created from then on (spec E-C7) |
 
-A raffle that exists is checked against its own copy and never against `Config`, so no update can change the rules of a raffle that is running: `claim_entries` reads a raffle's membership rules and its cap from the raffle, and `request_draw` reads the pause flag and nothing else of `Config` (section 3). Nor does a raffle keep a reference to the entries that admitted its creator and its prize: removing either changes nothing for it.
+A raffle that exists is checked against its own copy and never against `Config`, so no update can change the rules of a raffle that is running: `claim_entries` reads a raffle's membership rules and its cap from the raffle, `request_draw` reads the pause flag and nothing else of `Config`, and `fulfill_draw` reads nothing of it (section 3). Nor does a raffle keep a reference to the entries that admitted its creator and its prize: removing either changes nothing for it.
 
 ## 6. Errors
 
@@ -999,9 +1074,9 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6000 | `InvalidRuleKind` | not a membership rule kind the program knows | `init_config`, `update_config` |
 | 6001 | `InvalidPrizeKind` | not a prize kind the program knows | `allowlist_add` |
 | 6002 | `InvalidEscrowKind` | not an escrow kind the program knows | No instruction yet |
-| 6003 | `InvalidRaffleState` | not a raffle state the program knows | `request_draw`, for a state byte that no instruction writes |
+| 6003 | `InvalidRaffleState` | not a raffle state the program knows | `request_draw` and `fulfill_draw`, for a state byte that no instruction writes |
 | 6004 | `InvalidCancelReason` | not a cancel reason the program knows | No instruction yet |
-| 6005 | `InvalidTransition` | the raffle can't move to that state from the one it is in | `request_draw`, for a raffle that isn't Active |
+| 6005 | `InvalidTransition` | the raffle can't move to that state from the one it is in | `request_draw`, for a raffle that isn't Active, and `fulfill_draw`, for one that isn't Drawing |
 | 6006 | `Unauthorized` | the signer isn't the authority this instruction takes | `update_config`, `set_authority`, `accept_authority`, and the four registry instructions |
 | 6007 | `InvalidInitializer` | the signer isn't the program's upgrade authority | `init_config` |
 | 6008 | `NoPendingAuthority` | no authority transfer is pending | `accept_authority` |
@@ -1047,9 +1122,11 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6048 | `NftAlreadyEntered` | the NFT has already entered this raffle | `claim_entries` |
 | 6049 | `RaffleFull` | the raffle can't count another entry or entry account | `claim_entries` |
 | 6050 | `RaffleNotEnded` | the raffle hasn't ended: its entries are still open | `request_draw` |
-| 6051 | `RaffleHasNoEntries` | the raffle has no entry to draw a winner from | `request_draw` |
+| 6051 | `RaffleHasNoEntries` | the raffle has no entry to draw a winner from | `request_draw`. `fulfill_draw` too, for a raffle that is Drawing without an entry, which no instruction writes. |
 | 6052 | `SeedSlotNotRecent` | the slot named for the draw's seed isn't one of the most recent slots with a hash | `request_draw` |
 | 6053 | `VrfRequestExists` | the VRF request account for the draw's seed exists already | `request_draw` |
+| 6054 | `VrfRequestNotFulfilled` | the VRF request for the draw's latest seed isn't answered yet | `fulfill_draw` |
+| 6055 | `NotWinningPosition` | the entry position doesn't hold the winning entry | `fulfill_draw` |
 
 An error's number is 6000 plus its place in `RaffleError`, and clients match on the number. A new error goes at the end.
 
@@ -1172,7 +1249,13 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 | A vault that can't pay | "A request that the vault can't pay for fails whole" (this document, as PIG-141 left it) | The same, with the error of whoever refuses the payment: the system program, ORAO or the runtime | Section 3: the program has no check of its own, which would have to copy ORAO's prices |
 | Who funds a shortfall | Left open: "the cranker never pays net, so the decision has to name who does" (PIG-141's comment on PIG-83) | The raffle's creator. The program has no instruction for it: a plain transfer to the vault does. | What the vault holds returns to the creator, so it is the one party that a top-up costs nothing but what the draw spends. PIG-152 confirms it with the re-request, where a shortfall can arise (section 9). |
 | The provider seam | "`fulfill_draw` verifies a provider-specific proof account", and "the crank drives providers behind a trait" (ADR-1) | `src/vrf.rs` is the one module that names ORAO, and the accounts are `vrf_network_state`, `vrf_treasury`, `vrf_request` and `vrf_program` | Another provider replaces that module and what those accounts are. The Raffle's fields and the events name no provider. |
-| The draw's tests | "Deterministic tests with mocked VRF" (the issue), "a mocked randomness account" (architecture §8) | No mock: the ORAO program that devnet runs, with keys of the tests' as its fulfillment authorities | PIG-114 §2.1: ORAO's own request and fulfillment run in LiteSVM. What ORAO takes and refuses in the tests is what it does on a cluster. |
+| The draw's tests | "Deterministic tests with mocked VRF" (PIG-83), "mocked-randomness tests" (PIG-146), "a mocked randomness account" (architecture §8) | No mock: the ORAO program that devnet runs, with keys of the tests' as its fulfillment authorities. A test that needs a given entry to win picks the keys whose answer draws it. | PIG-114 §2.1: ORAO's own request and fulfillment run in LiteSVM. What ORAO takes and refuses in the tests is what it does on a cluster, and what the program reads is what ORAO writes. |
+| The draw's second half | A `fulfill_draw` "callback" of the provider's (spec §3), then a permissionless finalize that passes the winner's position (spec §7, §8, the issue) | One instruction, `fulfill_draw`, which anyone sends: it reads ORAO's answer and takes the position | ORAO calls no program: its authorities write the answer into the request account, where anyone reads it. Spec §8 has the winner, `drawn_at` and Drawn land in the finalize. A step before it would only store `winner_index` early, which the answer already fixes, and cost a second transaction. |
+| The winning entry | `winner_index = randomness % total_entries`, of "u64 randomness" (spec §8, E-D8) | The first 8 of ORAO's 64 bytes as a little-endian `u64`, modulo `total_entries` | ORAO's randomness is 64 bytes. The spike's `consume` read the first 8 the same way (PIG-114). |
+| The pause and the draw's answer | The pause blocks `request_draw`, and "freezes progression, never funds" (spec §10). Finalize isn't in the pause matrix. | `fulfill_draw` is open while the program is paused | An answer is out once ORAO gives it. A pause that held it back would let the authority wait for the break-glass cancel, and drop a winner that it had seen. The request, which starts a draw, stays blocked (section 5). |
+| A wrong position | "Constraints verify the account belongs to this raffle and its range contains `winner_index`" (spec E-D6) | Anchor's `ConstraintSeeds` for a position of another raffle, and `NotWinningPosition` for a position of the raffle that doesn't hold the entry | The position's address is checked like any account's (section 1). Its ranges are the program's to read. |
+| An answer that isn't there yet | Unspecified | `VrfRequestNotFulfilled`, and the raffle stays Drawing | The crank waits for ORAO, and sends again |
+| The proof's reference | "Store the winner, the randomness/proof reference and `drawn_at`" (the issue) | `vrf_randomness` on the Raffle. `WinnerDrawn` names the request account. | The Raffle's `vrf_seed` derives the request account, and the transactions that answered it hold ORAO's authorities' signatures (PIG-114 §2.1). A field with the address would say nothing new. |
 
 ## 9. What the later issues have to keep true
 
@@ -1206,17 +1289,25 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - The fee is counted once, at the create's rent and at that constant. A request is paid at the rent and at the provider's fee of its own moment. So the vault pays for fewer than three pending requests once either has risen, and never for a fourth (section 3). The program can't rule out a rise between a create and its draw.
   - A shortfall is the creator's to cover, with a plain transfer to the vault: what the vault holds returns to it. Anyone else can send the lamports too, as a gift to the creator. The first request is short only once a request costs about three times what it did at the create, so PIG-152's second and third are where one can arise: PIG-152 confirms who covers it, or names another.
   - Whatever the vault holds at the end, `close_raffle` (PIG-153) returns to the creator: what is left of the fee, the rent that fulfilled requests returned, and what anyone sent.
-- **The draw's answer (PIG-146).**
-  - It reads ORAO's request at the address of the raffle's `vrf_seed`, the latest one and no other, and requires that ORAO owns it and has fulfilled it. `vrf::find_request_address` is that address, and `WinnerDrawn.vrf_request` names it.
-  - `total_entries` is at least 1 for a raffle that is Drawing, and can't change: `winner_index` is the first 8 bytes of the randomness as a little-endian `u64`, modulo it (spec §8, E-D8).
+- **`fulfill_draw`, what landed (PIG-146) and has to stay.**
+  - It reads ORAO's request at the address of the raffle's `vrf_seed`, the latest one and no other: `vrf::find_request_address`, which `WinnerDrawn.vrf_request` names. `vrf::fulfilled_randomness` is the whole of what an answer is: an account that ORAO owns, of ORAO's own type, fulfilled.
+  - `Raffle::draw_winner` is the one place a winner is written, and the whole of what an answer asks of a raffle: the state, the answer and the position, in that order. It moves the raffle through `Raffle::transition`, and writes `vrf_randomness`, `winner_index`, `winner` and `drawn_at`.
+  - `Raffle::winner_index` is the winning entry: the first 8 bytes of the randomness as a little-endian `u64`, modulo `total_entries`, which is at least 1 for a raffle that is Drawing and can't change (spec §8, E-D8). The recipe is part of the interface: a caller finds the winner's position with it, and both clients have it, held to the program's fixed values ([releases](releases.md), section 2).
+  - The position is the raffle's, at the address of the raffle and its own wallet, and one of its ranges holds the winning entry (spec E-D6). It is only read.
+  - It has no pause guard, and reads nothing of `Config`: an answer that is out stands (section 5). No account signs.
+  - It emits `WinnerDrawn` after the raffle is written ([events](events.md), section 7).
   - ORAO returns a fulfilled request's spare rent to the vault by itself. Nothing has to collect it.
-  - The spike's `consume` has the shape (`programs/vrf-spike`). The spike and its driver go once `fulfill_draw` has landed.
+- **The PIG-114 spike is gone (PIG-146).**
+  - `programs/vrf-spike` had the shape of `request_draw` and `fulfill_draw` on ORAO, and `spikes/vrf-driver` measured it on devnet. Both went with this issue, once the two were whole in the raffles program. Its findings stay: `docs/spikes/pig-114-vrf-on-devnet.md`. The repository's history has the spike.
+  - The driver's end-to-end run on devnet never ran. The raffles program on devnet takes its place: a draw from create to winner, with ORAO's live authorities (architecture §8).
 - **Asking again, and the cancels (PIG-152).**
   - A second request is `Raffle::request_draw`'s other case: a raffle that is Drawing, once the retry timeout has passed since `vrf_requested_slot`, and only while ORAO hasn't answered the latest request. The instruction then takes that request's account too, to see that.
   - It numbers the request `vrf_requests + 1`, names a slot of its own time, and leaves `draw_requested_at` alone. So its seed is another one, and its request account has to be new like the first.
+  - `fulfill_draw` reads the latest seed's request and no other. An answer to an earlier request that arrives after the re-request is never read, and a re-request after an answer would let a crank drop a winner it had seen: hence the rule above.
   - A pause blocks it like the first request.
   - The request before it still holds its whole rent, so this is where a vault runs short (above).
   - `cancel_raffle` moves a raffle to Cancelled through `Raffle::transition`: from Active, or from Drawing once the break-glass delay has passed since `draw_requested_at`.
+  - Anyone can record the winner as soon as ORAO has answered, so a raffle that is still Drawing after the delay is one whose latest request has no answer, or one that nobody sent `fulfill_draw` for. Whether the break-glass cancel refuses the second is PIG-152's to decide ([account model](account-model.md), section 9).
 - **A Core prize's check, what landed (PIG-142) and has to stay.**
   - `PrizeEntry::admits_asset` is the whole of it. It reads the asset and the collection with mpl-core's own types, before mpl-core is called, and refuses what it can't read.
   - A release that moves to a later `mpl-core` crate goes through the plugins the crate gained. One that reaches an asset whoever owns it joins the three that `admits_asset` refuses. The unit tests put every plugin type on one side or the other, and fail on a new one.
@@ -1265,7 +1356,7 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - `entries_claimed` never passes the raffle's cap. An NFT that completes the set past it has its receipt and is no entry, so a wallet has the cap's receipts and two more at the most in a raffle.
   - A position's eleventh range is for the claim that adds the bonus and no entry of an NFT's. `MAX_ENTRY_CAP` and `MAX_ENTRY_RANGES` move together: a higher cap needs larger positions ([account model](account-model.md), section 9).
   - `Config` keeps `entry_cap + full_gang_bonus` within a `u8`, which is what one range counts. A raffle's cap is at most its config's, and its bonus is its config's, so the same holds for every raffle.
-  - The draw reads ranges, and nothing of the bonus: an entry of the bonus is an index like any other (PIG-146).
+  - The draw reads ranges, and nothing of the bonus: an entry of the bonus is an index like any other (`fulfill_draw`).
   - No position has the full set without the bonus. The build before this one kept `collections_seen` and added nothing, and no cluster ran it: `deployments.json` records no deployment, so there is no position to reconcile. One that it had written would get the bonus with its wallet's next claim under the cap, and never at the cap, where no claim of its wallet's fits any more.
 - **The claim spike is gone (PIG-145).**
   - `programs/claim-spike` prototyped the claim for PIG-133, and stayed while it was the only `claim_entries` with the Full Gang bonus. The claim here is whole now, and stricter than the spike's in each of its parts (section 8).
@@ -1318,11 +1409,15 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - `InvalidTransition` says that somebody else requested the draw: it reads the raffle, and goes on. `SeedSlotNotRecent` says that the transaction landed too late, and `VrfRequestExists` that somebody asked ORAO for that seed: it builds the request again, with the newest slot.
   - A request that fails for want of lamports in the vault is no reason to retry. It reads the vault's balance, ORAO's fee and the two rents, and reports how much the vault is short of the fee, the request account's rent and its own minimum. The crank's key sends the vault nothing (section 3).
   - A request's compute-unit limit comes from simulating it, plus 10%, and is 100,000 without a simulation.
-  - Once a raffle is Drawing it waits for ORAO, and then sends what PIG-146 lands. Nothing in this build does more.
+  - Once a raffle is Drawing it waits for ORAO's answer: it reads the request account, or follows ORAO's `Fulfill` event (PIG-114 §4).
+  - It then works out the winning entry with `winner_index`, finds the raffle's position whose ranges hold it, and sends `fulfill_draw` with it (section 3).
+  - `VrfRequestNotFulfilled` says that ORAO hasn't answered yet: it waits, and sends again. `InvalidTransition` says that somebody else recorded the winner, or that the raffle isn't Drawing any more: it reads the raffle, and goes on. `NotWinningPosition` is its own mistake: it finds the position again.
 - **The raffle's page (PIG-73).**
   - It offers the request to anyone, for a raffle that ended with an entry and is still Active (spec E-D2). The request is the crank's, built in the browser: `getDrawSeed` and `findVrfRequestPda` are in the TypeScript client.
   - A wallet takes its time to sign. The slot that the request names is good for as long as its blockhash, so the page takes both from one read.
   - A raffle that is Drawing shows its request: `DrawRequested.vrf_request` is the account that ORAO's answer will be in.
+  - Once ORAO has answered, it offers `fulfill_draw` to anyone, like the request (spec E-D2). It works out the winning entry with `getWinnerIndex`, and takes the position from the API's entries (architecture §5) or from the chain.
+  - A raffle that is Drawn shows its winner and the request account, so that anyone can work out `winner_index` again from the randomness in it (spec §8).
 - **The create page and `raffles-gm` (PIG-73, PIG-124, PIG-165, PIG-161).**
   - They pass the prize's `Mint` entry if the mint has one, and else the `Collection` entry of the collection that its metadata names, with the verified flag set.
   - The checks of section 3 are worth making before a create is signed: the wallet is the authority or has an entry, the entry exists, and the wallet holds the prize in the token account it names.
@@ -1345,9 +1440,10 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - A wallet that isn't the authority gets `Unauthorized` from an add only if it could pay the entry's rent. Otherwise the system program's error 1 comes first.
   - Before a Core collection is listed, registries §7c's vetting: who its update authority is, and that the collection has neither a permanent delegate nor an external plugin. `allowlist_add` checks neither, and `create_core_raffle` then refuses every asset of the collection.
   - Before a Core collection is named in a membership rule: who its update authority is, since that key makes Piggies, whether it has an `UpdateDelegate`, whose delegates make Piggies too, and that it has no permanent freeze or transfer delegate. `update_config` reads no collection, and neither does a claim (section 3).
-- **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5). An `EntriesClaimed` gives a claim's receipts and its range, and the wallet's allowance is the raffle's cap less the event's `entries_claimed`. A range's count less the event's `bonus_entries` is how many of its `nfts` are entries: the claim that completes the set past the cap has more NFTs than that. `RaffleCreated` has a raffle's title and description, which the index shows without the rules document. It is one event for both creates: `escrow_kind` says which, and `prize_mint` is the asset's address for a Core prize. A `DrawRequested` says that a raffle is Drawing, with its entries final at `total_entries`, and names the account that the winners page links as the draw's proof: `vrf_request`.
+- **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5). An `EntriesClaimed` gives a claim's receipts and its range, and the wallet's allowance is the raffle's cap less the event's `entries_claimed`. A range's count less the event's `bonus_entries` is how many of its `nfts` are entries: the claim that completes the set past the cap has more NFTs than that. `RaffleCreated` has a raffle's title and description, which the index shows without the rules document. It is one event for both creates: `escrow_kind` says which, and `prize_mint` is the asset's address for a Core prize. A `DrawRequested` says that a raffle is Drawing, with its entries final at `total_entries`, and names the account that the winners page links as the draw's proof: `vrf_request`. A `WinnerDrawn` says that it is Drawn, with its winner, the winning entry and the randomness, and `drawn_at`, which the claim window counts from.
 - **The clients and a claim.** For `claim_entries` a caller passes the wallet and the raffle, and a builder places the wallet's position. The caller appends each NFT's accounts to the instruction that the builder returns, its receipt last and writable. Neither client knows of them: the IDL doesn't list what follows an instruction's own accounts. Both derive a receipt's address ([releases](releases.md), section 2).
 - **The clients and a request.** For `request_draw` a caller passes the raffle, ORAO's treasury and the request account, with the slot. Both clients make the seed and derive the request account from it, and a builder places the rest ([releases](releases.md), section 2).
+- **The clients and the draw's answer.** For `fulfill_draw` a caller passes the raffle, the request account and the winner's position. Both clients work out the winning entry from the randomness and `total_entries`: `winner_index` in Rust, `getWinnerIndex` in TypeScript ([releases](releases.md), section 2).
 - **The clients.** The TypeScript generator keeps an instruction's arguments as the IDL has them: `settings` and `update`, not their fields ([releases](releases.md)). The TypeScript builders derive an entry's address from the instruction's arguments, and the Rust client has it in `pda`. For `create_raffle` a TypeScript caller passes the creator, the prize's mint, its entry and the token account it comes from, and the builder places the rest, the vault included. For `create_core_raffle` it passes the creator, the asset, its collection and the collection's entry. `terms` stays one argument, a `RaffleTerms`.
 - **The runbooks (PIG-136).** An upgrade of mpl-core on mainnet is a reason to dump the fixtures again and run the tests, before the next Core collection is listed or named in a rule, or the next pig raffled (above). So is an upgrade of ORAO VRF: `scripts/dump-orao-fixtures.sh`, and the `draw` tests. A request rests on three things that ORAO does today: it takes a seed once, it closes no request, and it names whoever pays as the request's client.
 - **The draw and the design documents.** Spec §8, D3 and R14, architecture §3c, §7 and §8, and the PIG-114 write-up's section 5 belong to piggygang/raffles or describe it, so these are proposals:
@@ -1356,6 +1452,9 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - The fairness statement that PIG-114 §3 asks the ADR-1 revision for is one assumption and one rule now, and no longer three assumptions (section 8).
   - Architecture §3c step 4 becomes: read the newest slot's hash, send `request_draw`, wait for ORAO. Its §8 runs program tests against ORAO's own program, and mocks nothing.
   - Spec E-D3's "re-request only after the retry timeout" holds once PIG-152 lands: until then a second request is refused.
+  - Spec §3's VRF row has a `fulfill_draw` callback, and spec §7 and §8 have a fulfil and a finalize. With ORAO they are one instruction, `fulfill_draw`, which anyone sends once ORAO has answered (section 8).
+  - Spec §10's pause matrix gains a row: `fulfill_draw`, open, for the reason of section 5.
+  - Architecture §3c step 4 ends with `fulfill_draw` and the winner's position, once ORAO has answered.
 
 ## 10. Tests
 
@@ -1367,6 +1466,7 @@ cargo test -p raffles                       # after anchor build
 - **The entries.** Unit tests in `src/state` take a wallet, a label and the account of each prize kind to both sides of each check of section 3. They take a prize to both sides of what each kind of entry admits. For a Core prize that is an asset and a collection as mpl-core writes them, with each plugin type there is, and with plugins that don't read.
 - **A raffle and its fee.** Unit tests in `src/state` hold a new raffle to its fields, one by one, and to the settings it is created under. They recompute the draw fee at today's rent, which sections 3 and 8 give.
 - **The draw's request.** Unit tests in `src/state` take a raffle through a request: what it writes, the end to the second, a raffle without an entry, every state but Active, a slot without a recent hash, and the order of the four. They hold the seed to the sha256 of its four parts, with values that the Rust client's tests repeat. The ones in `src/vrf.rs` hold the request's size and ORAO's two addresses to ORAO's own crate, and the reading of the SlotHashes sysvar to what the SDK's own type writes: each place in the window, a slot without a block, a sysvar with few entries, and data cut short at every byte. They hold the window to the age of a read's blockhash, block by block, on chains that miss slots too.
+- **The draw's answer.** Unit tests in `src/state` take a raffle through `Raffle::draw_winner`: what it writes, the winning entry of fixed randomness that the clients' tests repeat, the bias counted for every value of a byte and worked out for the 2⁶⁴ of 8 bytes, the first entry and the last, an entry in each range of three positions, a position of another raffle or with a range past its count, the largest raffle's last entry, a raffle without an answer, every state but Drawing, a second answer, and the order of the three. The ones in `src/vrf.rs` read a request account as ORAO writes one: fulfilled, pending with up to two answers, under another owner, of another kind, and cut short at every byte.
 - **A membership rule.** Unit tests in `src/state` take a Token Metadata NFT to both sides of each thing a rule asks of it: the token account, who holds it, a delegate and a freeze, the metadata's program, key and mint, the update authority, the symbol with and without its padding, the creator at every place, verified and not, and each token standard, a print's among them. They read metadata that stops short, or whose lengths point past its end, and hold what the rule reads to what Token Metadata's own type reads. They take a Core asset through the same: the account's program and its key, a base record cut short at every byte, the owner, an update authority of each kind, each freeze and each transfer delegate in each kind of hands, every other plugin type, a plugin or an authority of a kind mpl-core doesn't have, plugins that don't read, and a registry or a freeze delegate's data out of its place, held to what mpl-core's own types read.
 - **A position and a raffle's counts.** Unit tests in `src/state` enter claims into a position: a range for each, which other wallets' entries lie between, the bit of each rule, every allowance under every cap up to the highest, a claim past it, which leaves the position as it was, and a position that has used its ranges. They take a raffle's two counts to the last value each can hold, and one past it.
 - **The bonus.** Unit tests in `src/state` complete the set in one claim and across claims, in every order of the collections, and hold the bonus to once. They complete it at the cap and past an allowance, in every order of a claim's NFTs, and refuse the claims that leave it short or have an NFT to spare. They add up the spec's worked examples, and take the bonus from zero to the most a range counts. One test runs every claim of up to four NFTs more than the cap, in every mix of the collections, on every position that claims can reach, under every cap `Config` may hold: a claim fits exactly when the spike's rule takes it in the order that suits it best and it leaves no set short, the bonus comes exactly once, and no position runs out of ranges.
@@ -1461,6 +1561,16 @@ cargo test -p raffles                       # after anchor build
   - ORAO's answer by a quorum of its authorities: the randomness as the XOR of their signatures, the request account shrunk, the spare rent back in the vault, and the raffle untouched
   - the order of section 3, for a request with everything wrong
   - a request's size on the wire, alone and with a priority fee, which section 3 gives, and its compute, with the further tries for the request account's bump taken out twice over
+- **`fulfill_draw`.** The `draw` module runs it on ORAO's own answer, by a quorum of the test's keys. A test that needs a given entry to win picks the first authority's key so that the quorum's answer draws it (`Orao::steer`). It covers:
+  - an answer byte for byte: the raffle, which is Drawn with its winner and otherwise as it was, the event, the winning entry worked out by hand from the randomness, the claim window from `drawn_at`, and a stranger who sends it and pays its fee and nothing else
+  - the issue's acceptance: the raffle's first entry and its last, each won by the position that holds it while the others fail; entries of a wallet's second and third ranges, around another wallet's; a position of another raffle, a copy of the winner's, and accounts that are no position; and a second `fulfill_draw`, with each position
+  - ORAO's answer before any of its authorities has answered, and with every answer short of the quorum
+  - every state but Drawing: live, ended without a request, settled, cancelled, and a state byte that no instruction writes
+  - another account in the request account's place: another raffle's answered request, a stranger's, the address of the next bump and four more; and the answer's bytes at its address in an account that isn't ORAO's
+  - the pause, under which the winner is recorded and a request isn't
+  - another account in the place of each of the instruction's own, with the error and the account that Anchor names for it, and the raffle passed read-only
+  - the order of section 3, for an answer with everything wrong
+  - its size on the wire, alone and with a priority fee, which section 3 gives, and its compute, with the further tries for the request account's bump taken out
 - **A transaction's size.** LiteSVM takes a transaction of any size. The harness refuses one over 1,232 bytes, the most a cluster takes, so no test passes on a transaction that couldn't be sent.
 - **The upgrade authority.** The harness makes its deployer the program's upgrade authority, as a deploy does. The tests cover a stranger, a program without an upgrade authority, a deployer that gave the upgrade authority away, the ProgramData account of another program, and a missing signature when `Config`'s address already holds its rent.
 - **A Squads vault.** The `vault` module runs the authority's eight instructions and the two creates as vault transactions of the Squads v4 program, whose mainnet bytecode is among the fixtures: a multisig of two out of three without a time lock, a transaction for its vault, two approvals and the execution.

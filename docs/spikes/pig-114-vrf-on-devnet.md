@@ -6,7 +6,7 @@
 | Date | 2026-11-08 |
 | Switchboard On-Demand | **No-go.** The service shut down in September 2026. |
 | ORAO VRF | **Go for devnet and the E2E milestone.** Mainnet needs the team to accept ORAO's trust model (section 2.5). |
-| Still to run | The active measurement on devnet (section 6.3). It sends transactions, so a team member runs it and pastes the table into section 6.4. |
+| Still to run | Nothing here. The spike went with PIG-146, before its active measurement on devnet ran: a draw of the raffles program on devnet takes its place (section 6). |
 
 ## Summary
 
@@ -53,7 +53,7 @@ The LiteSVM tests run the real devnet ORAO binary, with test keys installed as f
 
 ### 2.2 Health on devnet
 
-`vrf-driver observe` reads ORAO's recent devnet transactions, anyone's, and matches each request to its fulfillments. It sends nothing. It counts latency from the slot the request landed in to the slot of the fulfillment that completed the quorum.
+`vrf-driver observe`, the spike's driver, read ORAO's recent devnet transactions, anyone's, and matched each request to its fulfillments. It sent nothing. It counted latency from the slot the request landed in to the slot of the fulfillment that completed the quorum.
 
 | Sample | Requests | Fulfilled | Request → quorum, slots |
 | --- | --- | --- | --- |
@@ -77,7 +77,7 @@ The crank pays two transaction fees per draw (request and fulfill), 5,000 lampor
 
 ### 2.4 Compute
 
-Measured on LiteSVM (Agave 4.2 runtime) for the spike's instructions. The real ones will do more.
+Measured on LiteSVM (Agave 4.2 runtime) for the spike's instructions. The real ones do more: `request_draw` uses about 32,900 compute units and `fulfill_draw` about 15,100, each with the two instructions of a priority fee ([instructions](../instructions.md), section 3).
 
 | Instruction | Compute units |
 | --- | --- |
@@ -98,7 +98,7 @@ Measured on LiteSVM (Agave 4.2 runtime) for the spike's instructions. The real o
 
 ## 3. What this means for the program (PIG-83)
 
-The spike program, `programs/vrf-spike`, already has the shape of the two draw instructions.
+The spike program, `programs/vrf-spike`, had the shape of the two draw instructions.
 
 **What PIG-83 made of these notes (2026-12-04).** `request_draw` landed in the raffles program on them, with two changes ([instructions](../instructions.md), sections 3 and 8):
 
@@ -106,6 +106,11 @@ The spike program, `programs/vrf-spike`, already has the shape of the two draw i
 - **A request that exists.** The program refuses it, where the notes adopt it. With a slot's hash in the seed, a seed that somebody asked ORAO for first is replaced by the next slot's. Adopting it would let whoever sends `request_draw` look at ORAO's answer before the raffle is bound to it. The second and third assumption of point 3 fall away with that.
 
 The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` and the re-request, which are PIG-146's and PIG-152's.
+
+**What PIG-146 made of them (2026-12-04).** `fulfill_draw` landed with the notes' winning entry, and two changes ([instructions](../instructions.md), sections 3 and 8):
+
+- **The request account is untyped.** The instruction takes it as an account of no type, checks its address itself, as `request_draw` does, and reads it with ORAO's type in the program. Anchor's `Account<RandomnessV2>` would bring ORAO's types into the IDL, and the clients with it.
+- **It takes the winner's position too.** The spec's finalize is the same instruction: it reads ORAO's answer and takes the position whose ranges hold the winning entry, so the winner, `drawn_at` and Drawn land together.
 
 - **Who pays.** Each raffle gets a vault: a PDA without data, funded with the creator's draw fee at `create_raffle`. The program signs for the vault in the `request_v2` CPI, so `request_draw` is permissionless and the crank pays only its transaction fee, as spec §8 wants. Fulfillment refunds come back to the vault, and `close_raffle` returns what is left.
 - **The draw fee.** Budget for the worst case, every attempt pending at once. A re-request happens because the previous request hasn't been fulfilled, so that request still holds its full pending rent.
@@ -141,7 +146,7 @@ The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` 
   - an authority outage, which needs a timeout and an alert
   - re-requests, which spend part of the draw fee each time
 - **Cost to the crank.** Two transaction fees per draw, plus one for each `request_draw` that lands late. ORAO's fee and the rent come from the raffle's vault.
-- **`spikes/vrf-driver` is the seed** of the VRF driver. It already sizes the compute budget by simulating, re-signs when a blockhash expires, and treats a request someone else made as success.
+- **`spikes/vrf-driver` was the seed** of the VRF driver. It sized the compute budget by simulating, re-signed when a blockhash expired, and treated a request someone else made as success, which `request_draw` refuses now. It went with PIG-146, and the repository's history has it.
 
 ## 5. Docs and issues to update
 
@@ -156,55 +161,14 @@ These belong to piggygang/raffles and Linear, so they're proposals, not edits:
 
 ## 6. Rerun it
 
-### 6.1 Tests
+The spike went with PIG-146, once `request_draw` and `fulfill_draw` were whole in the raffles program. The tables above are the spike's own, as it measured them on 2026-11-08. The repository's history has `programs/vrf-spike` with its tests, and `spikes/vrf-driver`, which observed ORAO on devnet (section 2.2) and was to run the active measurement.
+
+The active measurement never ran. A draw of the raffles program on devnet takes its place, from create to winner, with ORAO's own authorities (architecture §8). The raffles program's `draw` tests run ORAO's devnet program in LiteSVM, with keys of the tests' as its authorities, and measure the real instructions ([instructions](../instructions.md), sections 3 and 10):
 
 ```sh
 anchor build --ignore-keys
-cargo test -p vrf-spike
+cargo test -p raffles --test integration draw::a_request_fits -- --nocapture
+cargo test -p raffles --test integration draw::fulfill_draw_fits -- --nocapture
 ```
 
-They run against `programs/raffles/tests/fixtures/orao`, the devnet ORAO program and its network state, which `scripts/dump-orao-fixtures.sh` refreshes. The fixtures moved there with PIG-83: the raffles program's `draw` tests run the same ORAO.
-
-### 6.2 Passive observation
-
-This only reads, from any cluster, and needs no wallet or deployment:
-
-```sh
-cargo run --release --manifest-path spikes/vrf-driver/Cargo.toml -- observe --txs 1000
-```
-
-The public devnet RPC rate-limits it. With `RAFFLES_DEVNET_RPC_URL` set to a Helius devnet URL, it is much faster. Pass `--url` with a mainnet URL to see mainnet.
-
-### 6.3 Active measurement
-
-This sends devnet transactions. It deploys the spike program once, then runs 50 request → fulfill → consume cycles through it and records each:
-
-```sh
-# The wallet for every step. The driver doesn't read `solana config`, so pass
-# it explicitly: the draw belongs to the wallet that runs it.
-wallet=~/.config/solana/id.json
-
-# 1. Deploy. Needs about 1.8 SOL while deploying; about 0.89 SOL stays as program rent.
-anchor build --ignore-keys
-solana program deploy target/deploy/vrf_spike.so \
-  --program-id ~/.config/solana/piggygang/vrf-spike-program-devnet.json \
-  --keypair "$wallet" -u devnet
-
-# 2. Measure. Funds the draw's vault with about 0.09 SOL and writes a JSON line per cycle.
-export RAFFLES_DEVNET_RPC_URL=<Helius devnet URL>
-cargo run --release --manifest-path spikes/vrf-driver/Cargo.toml -- \
-  run --runs 50 --out docs/spikes/pig-114-runs.jsonl --keypair "$wallet"
-
-# 3. Return the vault's remainder.
-cargo run --release --manifest-path spikes/vrf-driver/Cargo.toml -- \
-  withdraw --keypair "$wallet"
-```
-
-- The program keypair lives outside the repo (README, "Keys"). `$wallet` pays and becomes the upgrade authority.
-- The draw stays after `withdraw`, so a later `run` with the same wallet carries on with new seeds.
-- `status` shows the draw and the vault at any point.
-- `solana program close VRFsDurdc8NMVFAS5G8XVGzGjnBkRm1Rv7ZiEckYUCw -u devnet --bypass-warning` returns the program rent once the spike is over.
-
-### 6.4 Results of the active run
-
-Not run yet. Paste the table `vrf-driver run` prints here, and commit `pig-114-runs.jsonl` next to it.
+They run against `programs/raffles/tests/fixtures/orao`, the devnet ORAO program and its network state, which `scripts/dump-orao-fixtures.sh` refreshes.

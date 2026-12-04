@@ -20,7 +20,7 @@ mpl-core = "0.12.1"
 # The Solana 3 build anchor-spl pins for the program; 5.1.1 is still Solana 2.
 mpl-token-metadata = "=5.1.2-alpha.2"
 serde_json = "1"
-# Agave 4.2, as spikes/vrf-driver: 4.3 needs Rust 1.97.
+# Agave 4.2: 4.3 needs Rust 1.97.
 solana-account = "4"
 solana-commitment-config = "3"
 solana-compute-budget-interface = "3"

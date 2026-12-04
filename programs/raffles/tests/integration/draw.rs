@@ -1,20 +1,23 @@
-//! `request_draw` (docs/instructions.md): when a raffle's draw opens and to
-//! whom, what a request asks ORAO for and with which seed, who pays for it,
-//! what it writes, each way it fails, and the event it emits.
+//! `request_draw` and `fulfill_draw` (docs/instructions.md): when a raffle's
+//! draw opens and to whom, what a request asks ORAO for and with which seed,
+//! who pays for it, how ORAO's answer picks the winning entry and which
+//! position wins, what each writes, each way they fail, and the events they
+//! emit.
 //!
 //! ORAO is the program that devnet runs, from the fixtures, with keys of the
 //! test's as its fulfillment authorities (`orao.rs`). Where a test says what
 //! ORAO does, it holds for that deploy, and a refreshed fixture runs it
-//! again.
+//! again. A test that needs a given entry to win picks the keys whose answer
+//! draws it (`Orao::steer`): the answer is still ORAO's own.
 
 use {
     crate::{
         create::{allowlist, priority_fee, rent, stored, DAY, NONCE, NOW},
         harness::{
             claim_entries, create_raffle, create_raffle_accounts, custom_error, failed_account,
-            failed_program, grouped, piggy_rules, request_draw, request_draw_accounts, settings,
-            terms, update_config, wire_size, Nft, Sent, Test, MAX_TRANSACTION_BYTES, PIGGY_GANG,
-            UNITS_PER_TRY,
+            failed_program, fulfill_draw, fulfill_draw_accounts, grouped, piggy_rules,
+            request_draw, request_draw_accounts, settings, terms, update_config, wire_size, Nft,
+            Sent, Test, MAX_TRANSACTION_BYTES, PIGGY_GANG, UNITS_PER_TRY,
         },
         metaplex::{core_collection, core_collection_asset, give, token},
         orao::{Orao, UNKNOWN_TREASURY_GIVEN},
@@ -31,11 +34,12 @@ use {
     litesvm::types::FailedTransactionMetadata,
     raffles::{
         constants::{
-            DRAW_FEE_REQUESTS, VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE, VRF_SEED_SLOT_WINDOW,
+            CLAIM_WINDOW_SECS, DRAW_FEE_REQUESTS, VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE,
+            VRF_SEED_SLOT_WINDOW,
         },
         error::RaffleError,
-        events::DrawRequested,
-        state::{ConfigSettings, ConfigUpdate, PrizeKind, Raffle, RaffleState},
+        events::{DrawRequested, WinnerDrawn},
+        state::{ConfigSettings, ConfigUpdate, EntryRange, PrizeKind, Raffle, RaffleState},
         vrf,
     },
     raffles_client::pda,
@@ -117,15 +121,29 @@ impl Draw {
     /// `enter`, in `raffle`.
     fn enter_in(&mut self, raffle: Pubkey, pigs: usize) -> Keypair {
         let holder = self.test.stranger();
-        let nfts: Vec<Nft> = (0..pigs)
-            .map(|_| {
-                let asset = core_collection_asset(&mut self.test, self.collection, holder.pubkey());
-                Nft::asset(PIGGY_GANG, &asset)
-            })
+        self.claim_in(raffle, &holder, pigs);
+        holder
+    }
+
+    /// `holder` claims again in the raffle, with `pigs` more pigs of its
+    /// own: a range more in its position.
+    fn claim_more(&mut self, holder: &Keypair, pigs: usize) {
+        let raffle = self.raffle;
+        self.claim_in(raffle, holder, pigs);
+    }
+
+    /// `holder` claims in `raffle` with `pigs` pigs, made for it. The pigs.
+    fn claim_in(&mut self, raffle: Pubkey, holder: &Keypair, pigs: usize) -> Vec<Pubkey> {
+        let assets: Vec<Pubkey> = (0..pigs)
+            .map(|_| core_collection_asset(&mut self.test, self.collection, holder.pubkey()))
+            .collect();
+        let nfts: Vec<Nft> = assets
+            .iter()
+            .map(|asset| Nft::asset(PIGGY_GANG, asset))
             .collect();
         self.test
-            .send(&[claim_entries(holder.pubkey(), raffle, &nfts)], &[&holder]);
-        holder
+            .send(&[claim_entries(holder.pubkey(), raffle, &nfts)], &[holder]);
+        assets
     }
 
     /// Another raffle of the deployer's, with `nonce`, that ends when the
@@ -279,6 +297,53 @@ impl Draw {
         let logs = failed.meta.pretty_logs();
         assert_eq!(failed_program(&failed), program, "{logs}");
         custom_error(&failed)
+    }
+
+    // The draw's answer.
+
+    /// Requests the raffle's draw, naming the newest slot. The request's
+    /// seed.
+    fn requested(&mut self) -> [u8; 32] {
+        let slot = self.newest_slot();
+        let event: DrawRequested = self.request(slot).event();
+        event.vrf_seed
+    }
+
+    /// A quorum of ORAO's authorities answers the raffle's latest request
+    /// with randomness that draws entry `index`, the keys of its first
+    /// authority picked for that (`Orao::steer`). The randomness.
+    fn answer_drawing(&mut self, index: u32) -> [u8; 64] {
+        let raffle = self.stored();
+        let total_entries = raffle.total_entries;
+        self.orao
+            .steer(&mut self.test, &raffle.vrf_seed, |randomness| {
+                Raffle::winner_index(randomness, total_entries) == Some(index)
+            });
+        self.orao
+            .fulfill_by_quorum(&mut self.test, &raffle.vrf_seed)
+    }
+
+    /// The request account of the raffle's latest seed: where ORAO's answer
+    /// is.
+    fn request_account(&self) -> Pubkey {
+        vrf::find_request_address(&self.stored().vrf_seed).0
+    }
+
+    /// `fulfill_draw` for the raffle, with `wallet`'s position in it as the
+    /// winner's, and the request account of its latest seed.
+    fn fulfill(&self, wallet: &Keypair) -> Instruction {
+        let position = pda::entry_position(&self.raffle, &wallet.pubkey()).0;
+        self.fulfill_with(self.request_account(), position)
+    }
+
+    /// `fulfill_draw` for the raffle, with `vrf_request` and
+    /// `entry_position`.
+    fn fulfill_with(&self, vrf_request: Pubkey, entry_position: Pubkey) -> Instruction {
+        fulfill_draw(&fulfill_draw_accounts(
+            self.raffle,
+            vrf_request,
+            entry_position,
+        ))
     }
 }
 
@@ -1696,4 +1761,753 @@ fn a_request_whose_data_is_not_its_slot_is_refused() {
     assert_eq!(draw.raffle_account(), created);
 
     draw.test.send(&[request], &[]);
+}
+
+// The draw's answer: `fulfill_draw`.
+
+/// The places of `fulfill_draw`'s accounts, as section 3 of the document
+/// has them.
+const FULFILL_RAFFLE: usize = 0;
+const FULFILL_VRF_REQUEST: usize = 1;
+const FULFILL_POSITION: usize = 2;
+const FULFILL_EVENT_AUTHORITY: usize = 3;
+const FULFILL_PROGRAM: usize = 4;
+
+/// Three wallets enter the raffle, with 2, 3 and 4 pigs: the entries 0 and
+/// 1, 2 to 4, and 5 to 8. The wallets, in that order.
+fn three_wallets(draw: &mut Draw) -> [Keypair; 3] {
+    [draw.enter(2), draw.enter(3), draw.enter(4)]
+}
+
+/// Spec §8: once ORAO has answered, `fulfill_draw` records the winner, and
+/// the raffle is Drawn. The winning entry is the first 8 bytes of ORAO's
+/// randomness as a little-endian `u64`, modulo the raffle's entries, and the
+/// winner is the wallet of the position that holds it. The raffle keeps the
+/// randomness, the entry, the winner and the time, which the claim window
+/// counts from, and nothing else of it changes. The event says the same, and
+/// where the randomness was read.
+///
+/// Spec E-D2: anyone sends it, and pays the transaction's fee and nothing
+/// else. No account signs, and no other account changes: not the position,
+/// not ORAO's request, not the vault.
+#[test]
+fn an_answer_records_the_winner_and_moves_the_raffle_to_drawn() {
+    let mut draw = Draw::new();
+    let wallets = three_wallets(&mut draw);
+    draw.test.set_time(END);
+    let seed = draw.requested();
+    // ORAO answers a few blocks on, and the answer is recorded a minute and
+    // a half after the request.
+    let drawn_at = END + 90;
+    draw.test.set_time(drawn_at);
+    draw.test.make_blocks(7);
+    // Entry 3: the second wallet's second.
+    let randomness = draw.answer_drawing(3);
+    assert_eq!(
+        u64::from_le_bytes(randomness[..8].try_into().unwrap()) % 9,
+        3
+    );
+    let requested = draw.stored();
+    assert_eq!(
+        (requested.state().unwrap(), requested.total_entries),
+        (RaffleState::Drawing, 9)
+    );
+    let (request, _) = vrf::find_request_address(&seed);
+    let winner = wallets[1].pubkey();
+    let position = draw.test.entry_position(&draw.raffle, &winner).unwrap();
+    assert_eq!(position.ranges(), [EntryRange { start: 2, count: 3 }]);
+    let answered = draw.test.svm.get_account(&request).unwrap();
+
+    // A wallet that has nothing to do with the raffle sends it.
+    let stranger = draw.test.stranger();
+    draw.test.payer = stranger.insecure_clone();
+    let instruction = draw.fulfill(&wallets[1]);
+    assert!(instruction.accounts.iter().all(|meta| !meta.is_signer));
+    let watched = [
+        stranger.pubkey(),
+        pda::vault(&draw.raffle).0,
+        request,
+        draw.deployer.pubkey(),
+        winner,
+        pda::entry_position(&draw.raffle, &winner).0,
+        draw.orao.treasury,
+    ];
+    let lamports = |draw: &Draw| watched.map(|address| draw.test.lamports(&address));
+    let before = lamports(&draw);
+
+    let sent = draw.test.send(&[instruction], &[]);
+
+    // One event, right under the instruction that anyone sent.
+    let events = sent.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].stack_height, 2);
+    assert_eq!(
+        sent.event::<WinnerDrawn>(),
+        WinnerDrawn {
+            raffle: draw.raffle,
+            winner,
+            winner_index: 3,
+            total_entries: 9,
+            drawn_at,
+            vrf_request: request,
+            vrf_randomness: randomness,
+        }
+    );
+    // The raffle is Drawn, with its winner. Nothing else about it moved,
+    // byte for byte.
+    let drawn = Raffle {
+        state: RaffleState::Drawn.into(),
+        vrf_randomness: randomness,
+        winner_index: 3,
+        winner,
+        drawn_at,
+        ..requested
+    };
+    assert_eq!(draw.stored(), drawn);
+    assert_eq!(
+        draw.raffle_account(),
+        (stored(&drawn), rent(&draw.test, Raffle::SPACE))
+    );
+    // The claim window counts from the draw, and not from the raffle's end.
+    assert_eq!(drawn.claim_expires_at(), Some(drawn_at + CLAIM_WINDOW_SECS));
+    // The position and ORAO's answer are as they were.
+    assert_eq!(
+        draw.test.entry_position(&draw.raffle, &winner),
+        Some(position)
+    );
+    assert_eq!(draw.test.svm.get_account(&request), Some(answered));
+    // The sender paid its one signature's fee, and nobody else anything.
+    let after = lamports(&draw);
+    assert_eq!(before[0] - after[0], sent.meta.fee);
+    assert_eq!(sent.meta.fee, 5_000);
+    assert_eq!(before[1..], after[1..]);
+}
+
+/// The issue's acceptance: the raffle's first entry and its last can each
+/// win. The position that holds the entry that ORAO's answer draws is the
+/// only one that passes: the others fail with `NotWinningPosition`, and
+/// leave the raffle as it was.
+#[test]
+fn the_first_entry_and_the_last_can_win() {
+    for (index, holder) in [(0, 0), (8, 2)] {
+        let mut draw = Draw::new();
+        let wallets = three_wallets(&mut draw);
+        draw.test.set_time(END);
+        draw.requested();
+        draw.answer_drawing(index);
+        let drawing = draw.raffle_account();
+
+        for (place, wallet) in wallets.iter().enumerate() {
+            if place != holder {
+                let instruction = draw.fulfill(wallet);
+                assert_eq!(
+                    draw.refused(instruction),
+                    u32::from(RaffleError::NotWinningPosition),
+                    "{index}: {place}"
+                );
+            }
+        }
+        assert_eq!(draw.raffle_account(), drawing);
+
+        let instruction = draw.fulfill(&wallets[holder]);
+        let event: WinnerDrawn = draw.test.send(&[instruction], &[]).event();
+        assert_eq!(
+            (event.winner_index, event.winner),
+            (index, wallets[holder].pubkey())
+        );
+        assert_eq!(draw.stored().winner, wallets[holder].pubkey());
+    }
+}
+
+/// The issue's acceptance: a wallet that claimed several times holds a range
+/// for each claim, with other wallets' entries between them, and wins with
+/// an entry of any of them. The position that holds the entries around it
+/// doesn't.
+#[test]
+fn an_entry_of_any_of_a_wallets_ranges_wins_for_it() {
+    // The first wallet's second and third range, and the second wallet's
+    // two.
+    for (index, winner) in [(5, 0), (10, 0), (2, 1), (7, 1)] {
+        let mut draw = Draw::new();
+        // The first wallet claims 2 pigs, the second 3, the first 1, the
+        // second 2 and the first 3: 11 entries.
+        let first = draw.enter(2);
+        let second = draw.enter(3);
+        draw.claim_more(&first, 1);
+        draw.claim_more(&second, 2);
+        draw.claim_more(&first, 3);
+        let ranges = |draw: &Draw, wallet: &Keypair| {
+            let position = draw.test.entry_position(&draw.raffle, &wallet.pubkey());
+            position.unwrap().ranges().to_vec()
+        };
+        let range = |start, count| EntryRange { start, count };
+        assert_eq!(
+            ranges(&draw, &first),
+            [range(0, 2), range(5, 1), range(8, 3)]
+        );
+        assert_eq!(ranges(&draw, &second), [range(2, 3), range(6, 2)]);
+        draw.test.set_time(END);
+        draw.requested();
+        draw.answer_drawing(index);
+        let wallets = [&first, &second];
+
+        let other = draw.fulfill(wallets[1 - winner]);
+        assert_eq!(
+            draw.refused(other),
+            u32::from(RaffleError::NotWinningPosition),
+            "{index}"
+        );
+        let instruction = draw.fulfill(wallets[winner]);
+        let event: WinnerDrawn = draw.test.send(&[instruction], &[]).event();
+        assert_eq!(
+            (event.winner_index, event.winner),
+            (index, wallets[winner].pubkey())
+        );
+    }
+}
+
+/// Spec E-D6: the position passed is the raffle's own. One of another
+/// raffle fails in Anchor, as an account that isn't where its seeds put it,
+/// also where its ranges hold the winning entry, and so does a copy of the
+/// winner's position at another address. An account that is no position
+/// fails as that. Each error names `entry_position`, and leaves the raffle
+/// as it was.
+#[test]
+fn a_position_that_is_not_the_raffles_is_refused() {
+    let mut draw = Draw::new();
+    let other = draw.another_raffle(NONCE + 1);
+    let wallet = draw.enter(3);
+    // The same wallet, with the same entries in the other raffle.
+    let pigs = draw.claim_in(other, &wallet, 3);
+    draw.test.set_time(END);
+    draw.requested();
+    draw.answer_drawing(1);
+    let request = draw.request_account();
+    let drawing = draw.raffle_account();
+    let (own, _) = pda::entry_position(&draw.raffle, &wallet.pubkey());
+    let copy = Keypair::new().pubkey();
+    let account = draw.test.svm.get_account(&own).unwrap();
+    draw.test.svm.set_account(copy, account).unwrap();
+    let stranger = draw.test.stranger().pubkey();
+
+    for (in_its_place, error) in [
+        (
+            pda::entry_position(&other, &wallet.pubkey()).0,
+            ErrorCode::ConstraintSeeds,
+        ),
+        (copy, ErrorCode::ConstraintSeeds),
+        (draw.raffle, ErrorCode::AccountDiscriminatorMismatch),
+        (
+            pda::entry_receipt(&other, &pigs[0]).0,
+            ErrorCode::AccountDiscriminatorMismatch,
+        ),
+        (stranger, ErrorCode::AccountOwnedByWrongProgram),
+        // The address that the stranger's position would have.
+        (
+            pda::entry_position(&draw.raffle, &stranger).0,
+            ErrorCode::AccountNotInitialized,
+        ),
+    ] {
+        let instruction = draw.fulfill_with(request, in_its_place);
+        assert_eq!(
+            draw.refused_at(instruction, "entry_position"),
+            u32::from(error),
+            "{in_its_place}"
+        );
+    }
+    assert_eq!(draw.raffle_account(), drawing);
+
+    let instruction = draw.fulfill(&wallet);
+    draw.test.send(&[instruction], &[]);
+}
+
+/// The issue's acceptance: a raffle has one winner. Once it is Drawn, a
+/// second `fulfill_draw` fails with `InvalidTransition`, with the winner's
+/// position and with any other, later too, and the raffle stays as the first
+/// left it.
+#[test]
+fn a_raffle_has_one_winner() {
+    let mut draw = Draw::new();
+    let wallets = three_wallets(&mut draw);
+    draw.test.set_time(END);
+    draw.requested();
+    // Entry 4: the second wallet's last.
+    draw.answer_drawing(4);
+    let instruction = draw.fulfill(&wallets[1]);
+    draw.test.send(std::slice::from_ref(&instruction), &[]);
+    let drawn = draw.raffle_account();
+    draw.test.set_time(END + DAY);
+
+    for again in [
+        instruction,
+        draw.fulfill(&wallets[0]),
+        draw.fulfill(&wallets[2]),
+    ] {
+        assert_eq!(
+            draw.refused(again),
+            u32::from(RaffleError::InvalidTransition)
+        );
+    }
+    assert_eq!(draw.raffle_account(), drawn);
+    assert_eq!(draw.stored().winner, wallets[1].pubkey());
+}
+
+/// Until a quorum of ORAO's authorities has answered, the request is
+/// pending, and `fulfill_draw` fails with `VrfRequestNotFulfilled`: before
+/// any answer, and with every answer short of the quorum. The raffle stays
+/// Drawing, and the same instruction goes through once the quorum has
+/// answered.
+#[test]
+fn a_raffle_waits_for_oraos_answer() {
+    let mut draw = Draw::new();
+    let wallet = draw.enter(2);
+    draw.test.set_time(END);
+    let seed = draw.requested();
+    let drawing = draw.raffle_account();
+    let instruction = draw.fulfill(&wallet);
+
+    assert_eq!(
+        draw.refused(instruction.clone()),
+        u32::from(RaffleError::VrfRequestNotFulfilled)
+    );
+    let quorum = draw.orao.quorum();
+    for authority in 0..quorum - 1 {
+        draw.orao.fulfill(&mut draw.test, &seed, authority);
+        assert!(Orao::request(&draw.test, &seed)
+            .unwrap()
+            .pending()
+            .is_some());
+        assert_eq!(
+            draw.refused(instruction.clone()),
+            u32::from(RaffleError::VrfRequestNotFulfilled),
+            "{authority}"
+        );
+    }
+    assert_eq!(draw.raffle_account(), drawing);
+
+    draw.orao.fulfill(&mut draw.test, &seed, quorum - 1);
+    let event: WinnerDrawn = draw.test.send(&[instruction], &[]).event();
+    assert_eq!(event.winner, wallet.pubkey());
+    assert_eq!(event.vrf_randomness, draw.orao.randomness(&seed));
+}
+
+/// Only a raffle that is Drawing takes an answer. One that is Active has no
+/// request yet, live or ended, and one that is Settled or Cancelled is past
+/// its draw. Each is refused with `InvalidTransition` before its request
+/// account is looked at, and stays as it was.
+#[test]
+fn only_a_drawing_raffle_takes_an_answer() {
+    // Active: live, and ended without a request.
+    let mut draw = Draw::new();
+    let wallet = draw.enter(1);
+    let position = pda::entry_position(&draw.raffle, &wallet.pubkey()).0;
+    for now in [END - 1, END] {
+        draw.test.set_time(now);
+        let created = draw.raffle_account();
+        let without_a_request = draw.fulfill_with(Keypair::new().pubkey(), position);
+        assert_eq!(
+            draw.refused(without_a_request),
+            u32::from(RaffleError::InvalidTransition),
+            "{now}"
+        );
+        assert_eq!(draw.raffle_account(), created);
+    }
+
+    // Past its draw, with ORAO's answer there.
+    for state in [RaffleState::Settled, RaffleState::Cancelled] {
+        let mut draw = Draw::new();
+        let wallet = draw.enter(1);
+        draw.test.set_time(END);
+        draw.requested();
+        draw.answer_drawing(0);
+        draw.edit_raffle(|raffle| raffle.state = state.into());
+        let before = draw.raffle_account();
+        let instruction = draw.fulfill(&wallet);
+        assert_eq!(
+            draw.refused(instruction),
+            u32::from(RaffleError::InvalidTransition),
+            "{state:?}"
+        );
+        assert_eq!(draw.raffle_account(), before);
+    }
+
+    // A state byte that the program doesn't know is no state at all.
+    let mut draw = Draw::new();
+    let wallet = draw.enter(1);
+    draw.test.set_time(END);
+    draw.requested();
+    draw.answer_drawing(0);
+    draw.edit_raffle(|raffle| raffle.state = 9);
+    let instruction = draw.fulfill(&wallet);
+    assert_eq!(
+        draw.refused(instruction),
+        u32::from(RaffleError::InvalidRaffleState)
+    );
+}
+
+/// The answer is read from ORAO's request account for the raffle's latest
+/// seed, and from no other account: the program derives the address itself.
+/// Another raffle's request, answered, fails in its place, and so do a
+/// stranger's request of ORAO's, the address of the next bump and any other
+/// account, each with Anchor's error for an account that isn't where its
+/// seeds put it, which names `vrf_request`.
+///
+/// At its address the account has to be ORAO's: the bytes of an answer in an
+/// account of another program's are no answer.
+#[test]
+fn the_answer_is_read_from_the_request_of_the_raffles_latest_seed() {
+    let mut draw = Draw::new();
+    let other = draw.another_raffle(NONCE + 1);
+    let wallet = draw.enter(2);
+    draw.claim_in(other, &wallet, 2);
+    draw.test.set_time(END);
+    // The other raffle's request, answered: a request of ORAO's, fulfilled,
+    // for a seed of its own.
+    let slot = draw.newest_slot();
+    let other_seed = draw.seed_of(other, 1, slot);
+    let other_request = request_draw(&draw.accounts_of(other, slot), slot);
+    draw.test.send(&[other_request], &[]);
+    draw.orao.fulfill_by_quorum(&mut draw.test, &other_seed);
+    // A stranger's request for a seed of its choosing, answered.
+    let stranger = draw.test.stranger();
+    let chosen = [7; 32];
+    let squat = draw.orao.request_instruction(stranger.pubkey(), chosen);
+    draw.test.send(&[squat], &[&stranger]);
+    draw.orao.fulfill_by_quorum(&mut draw.test, &chosen);
+    // This raffle's own, answered.
+    let seed = draw.requested();
+    draw.answer_drawing(0);
+    let (own, bump) = vrf::find_request_address(&seed);
+    let next_bump = (0..bump).rev().find_map(|bump| {
+        Pubkey::create_program_address(
+            &[b"orao-vrf-randomness-request", &seed, &[bump]],
+            &orao_solana_vrf::ID,
+        )
+        .ok()
+    });
+    let position = pda::entry_position(&draw.raffle, &wallet.pubkey()).0;
+    let drawing = draw.raffle_account();
+
+    for in_its_place in [
+        vrf::find_request_address(&other_seed).0,
+        vrf::find_request_address(&chosen).0,
+        next_bump.expect("no bump below the canonical one gives an address"),
+        vrf::NETWORK_STATE,
+        pda::vault(&draw.raffle).0,
+        draw.raffle,
+        Keypair::new().pubkey(),
+    ] {
+        assert_ne!(in_its_place, own);
+        let instruction = draw.fulfill_with(in_its_place, position);
+        assert_eq!(
+            draw.refused_at(instruction, "vrf_request"),
+            u32::from(ErrorCode::ConstraintSeeds),
+            "{in_its_place}"
+        );
+    }
+    assert_eq!(draw.raffle_account(), drawing);
+
+    // The answer's bytes at its address, in an account that isn't ORAO's.
+    let answered = draw.test.svm.get_account(&own).unwrap();
+    for owner in [system_program::ID, raffles::ID] {
+        let forged = solana_account::Account {
+            owner,
+            ..answered.clone()
+        };
+        draw.test.svm.set_account(own, forged).unwrap();
+        let instruction = draw.fulfill(&wallet);
+        assert_eq!(
+            draw.refused(instruction),
+            u32::from(RaffleError::VrfRequestNotFulfilled),
+            "{owner}"
+        );
+    }
+    assert_eq!(draw.raffle_account(), drawing);
+
+    draw.test.svm.set_account(own, answered).unwrap();
+    let instruction = draw.fulfill(&wallet);
+    let event: WinnerDrawn = draw.test.send(&[instruction], &[]).event();
+    assert_eq!(event.vrf_request, own);
+}
+
+/// A pause doesn't hold a winner back (section 5 of the document): ORAO's
+/// answer is out, and anyone records it while the program is paused. The
+/// claim window counts from then. The pause still blocks a request.
+#[test]
+fn a_pause_does_not_hold_the_winner_back() {
+    let mut draw = Draw::new();
+    let other = draw.another_raffle(NONCE + 1);
+    let wallet = draw.enter(2);
+    draw.claim_in(other, &wallet, 1);
+    draw.test.set_time(END);
+    draw.requested();
+    draw.answer_drawing(1);
+    draw.pause(true);
+    draw.test.set_time(END + DAY);
+
+    let instruction = draw.fulfill(&wallet);
+    let event: WinnerDrawn = draw.test.send(&[instruction], &[]).event();
+
+    assert_eq!((event.winner, event.drawn_at), (wallet.pubkey(), END + DAY));
+    assert_eq!(
+        draw.stored().claim_expires_at(),
+        Some(END + DAY + CLAIM_WINDOW_SECS)
+    );
+    // The other raffle's request waits for the pause to lift.
+    let slot = draw.newest_slot();
+    let request = request_draw(&draw.accounts_of(other, slot), slot);
+    assert_eq!(draw.refused(request), u32::from(RaffleError::Paused));
+}
+
+/// Another account in the raffle's place fails in Anchor, before the program
+/// looks at the raffle, with the error for that account by its name: a copy
+/// of the raffle at another address, an account of another type, a wallet
+/// and nobody. Another raffle that is Drawing has a position of its own, so
+/// this raffle's fails with it. The raffle has to be passed as writable, the
+/// event authority is the program's, and the program has to be there.
+#[test]
+fn another_account_in_the_place_of_one_of_fulfill_draws_own_is_refused() {
+    let mut draw = Draw::new();
+    let other = draw.another_raffle(NONCE + 1);
+    let wallet = draw.enter(2);
+    draw.claim_in(other, &wallet, 2);
+    draw.test.set_time(END);
+    // Both raffles are Drawing, and ORAO has answered both.
+    let slot = draw.newest_slot();
+    let other_seed = draw.seed_of(other, 1, slot);
+    let other_request = request_draw(&draw.accounts_of(other, slot), slot);
+    draw.test.send(&[other_request], &[]);
+    draw.orao.fulfill_by_quorum(&mut draw.test, &other_seed);
+    draw.requested();
+    draw.answer_drawing(0);
+    let fulfill = draw.fulfill(&wallet);
+    let drawing = draw.raffle_account();
+    let forged_raffle = Keypair::new().pubkey();
+    let account = draw.test.svm.get_account(&draw.raffle).unwrap();
+    draw.test.svm.set_account(forged_raffle, account).unwrap();
+    let stranger = draw.test.stranger().pubkey();
+    let nobody = Keypair::new().pubkey();
+
+    for (place, in_its_place, name, error) in [
+        (
+            FULFILL_RAFFLE,
+            forged_raffle,
+            "raffle",
+            ErrorCode::ConstraintSeeds,
+        ),
+        (
+            FULFILL_RAFFLE,
+            pda::config().0,
+            "raffle",
+            ErrorCode::AccountDiscriminatorMismatch,
+        ),
+        (
+            FULFILL_RAFFLE,
+            pda::entry_position(&draw.raffle, &wallet.pubkey()).0,
+            "raffle",
+            ErrorCode::AccountDiscriminatorMismatch,
+        ),
+        (
+            FULFILL_RAFFLE,
+            stranger,
+            "raffle",
+            ErrorCode::AccountOwnedByWrongProgram,
+        ),
+        (
+            FULFILL_RAFFLE,
+            nobody,
+            "raffle",
+            ErrorCode::AccountNotInitialized,
+        ),
+        // The other raffle, with this one's position.
+        (
+            FULFILL_RAFFLE,
+            other,
+            "entry_position",
+            ErrorCode::ConstraintSeeds,
+        ),
+        (
+            FULFILL_EVENT_AUTHORITY,
+            stranger,
+            "event_authority",
+            ErrorCode::ConstraintAddress,
+        ),
+    ] {
+        let mut wrong = fulfill.clone();
+        assert_ne!(wrong.accounts[place].pubkey, in_its_place);
+        wrong.accounts[place].pubkey = in_its_place;
+        assert_eq!(
+            draw.refused_at(wrong, name),
+            u32::from(error),
+            "{name}: {in_its_place}"
+        );
+    }
+
+    // The raffle is written, so it has to be passed as writable. The
+    // request account and the position are only read.
+    let written: Vec<bool> = fulfill
+        .accounts
+        .iter()
+        .map(|meta| meta.is_writable)
+        .collect();
+    assert_eq!(written, [true, false, false, false, false]);
+    let mut read_only = fulfill.clone();
+    read_only.accounts[FULFILL_RAFFLE].is_writable = false;
+    assert_eq!(
+        draw.refused_at(read_only, "raffle"),
+        u32::from(ErrorCode::ConstraintMut)
+    );
+
+    // Without the program among its accounts the instruction can't emit,
+    // and fails in the runtime.
+    let mut wrong = fulfill.clone();
+    assert_eq!(wrong.accounts[FULFILL_PROGRAM].pubkey, raffles::ID);
+    wrong.accounts[FULFILL_PROGRAM].pubkey = mpl_core::ID;
+    assert_eq!(
+        draw.fail(wrong).err,
+        TransactionError::InstructionError(0, InstructionError::MissingAccount)
+    );
+
+    assert_eq!(draw.raffle_account(), drawing);
+    draw.test.send(&[fulfill], &[]);
+}
+
+/// A `fulfill_draw` with several things wrong fails at the first of them, in
+/// the order of section 3 of the document: Anchor's checks of the accounts,
+/// then the raffle's state, the request account's address, ORAO's answer,
+/// and the position.
+#[test]
+fn fulfill_draws_checks_come_in_the_documented_order() {
+    let mut draw = Draw::new();
+    let other = draw.another_raffle(NONCE + 1);
+    let [first, second, _] = three_wallets(&mut draw);
+    draw.claim_in(other, &first, 1);
+    draw.test.set_time(END);
+    let seed = draw.requested();
+    let elsewhere = Keypair::new().pubkey();
+    let position =
+        |raffle: Pubkey, wallet: &Keypair| pda::entry_position(&raffle, &wallet.pubkey()).0;
+    // Not Drawing, read-only, another request account, no answer yet, and
+    // the position of another raffle.
+    draw.edit_raffle(|raffle| raffle.state = RaffleState::Active.into());
+    let mut wrong = draw.fulfill_with(elsewhere, position(other, &first));
+    wrong.accounts[FULFILL_RAFFLE].is_writable = false;
+
+    // Anchor's checks come first: the raffle's, then the position's.
+    assert_eq!(
+        draw.refused_at(wrong.clone(), "raffle"),
+        u32::from(ErrorCode::ConstraintMut)
+    );
+    wrong.accounts[FULFILL_RAFFLE].is_writable = true;
+    assert_eq!(
+        draw.refused_at(wrong.clone(), "entry_position"),
+        u32::from(ErrorCode::ConstraintSeeds)
+    );
+    wrong.accounts[FULFILL_POSITION].pubkey = position(draw.raffle, &first);
+    // Then the program's: the state, the request account, the answer and
+    // the position.
+    assert_eq!(
+        draw.refused(wrong.clone()),
+        u32::from(RaffleError::InvalidTransition)
+    );
+    draw.edit_raffle(|raffle| raffle.state = RaffleState::Drawing.into());
+    assert_eq!(
+        draw.refused_at(wrong.clone(), "vrf_request"),
+        u32::from(ErrorCode::ConstraintSeeds)
+    );
+    wrong.accounts[FULFILL_VRF_REQUEST].pubkey = vrf::find_request_address(&seed).0;
+    assert_eq!(
+        draw.refused(wrong.clone()),
+        u32::from(RaffleError::VrfRequestNotFulfilled)
+    );
+    // Entry 3 is the second wallet's.
+    draw.answer_drawing(3);
+    assert_eq!(
+        draw.refused(wrong),
+        u32::from(RaffleError::NotWinningPosition)
+    );
+
+    let right = draw.fulfill(&second);
+    draw.test.send(&[right], &[]);
+    assert_eq!(draw.stored().state().unwrap(), RaffleState::Drawn);
+}
+
+/// What the compute budget has to cover of a `fulfill_draw` with the request
+/// account found at the first try: well above what the tests see.
+const FULFILL_FOUND_AT_ONCE_BAR: u64 = 30_000;
+/// What a compute-unit limit has to cover of a `fulfill_draw`, where nothing
+/// simulated it.
+const FULFILL_FALLBACK_COMPUTE_LIMIT: u64 = 60_000;
+
+/// `fulfill_draw` fits a transaction with room to spare, also behind the two
+/// instructions that set a priority fee, and needs no more compute than an
+/// instruction has by default.
+///
+/// Its compute is what it costs with the request account's address found at
+/// the first try, and 1,500 units for each further try: the program
+/// searches for that address's bump. How many tries that takes differs from
+/// one seed to the next, so the test takes them out by the bump before it
+/// compares anything.
+#[test]
+fn fulfill_draw_fits_a_transaction_and_the_default_compute_budget() {
+    let mut draw = Draw::new();
+    let wallet = draw.enter(1);
+    draw.test.set_time(END);
+    let seed = draw.requested();
+    draw.answer_drawing(0);
+    let fulfill = draw.fulfill(&wallet);
+    let (_, bump) = vrf::find_request_address(&seed);
+    let [limit, price] = priority_fee(200_000, 1_000);
+
+    // As anyone sends it: the sender pays the fee. On its own, and with a
+    // priority fee.
+    let payer = draw.test.payer.pubkey();
+    let size = |instructions: &[Instruction]| {
+        let message = Message::new_with_blockhash(
+            instructions,
+            Some(&payer),
+            &draw.test.svm.latest_blockhash(),
+        );
+        wire_size(&message)
+    };
+    let data = fulfill.data.len();
+    let bytes = size(std::slice::from_ref(&fulfill));
+    let with_a_priority_fee = size(&[limit.clone(), price.clone(), fulfill.clone()]);
+    let sent = draw.test.send(&[limit, price, fulfill], &[]);
+
+    // The figures docs/instructions.md gives.
+    assert_eq!((data, bytes, with_a_priority_fee), (8, 310, 362));
+    for figure in [
+        format!("`fulfill_draw`'s data is {data} bytes"),
+        format!("{bytes} bytes of the {}", grouped(MAX_TRANSACTION_BYTES)),
+        format!("{with_a_priority_fee} with a priority fee"),
+    ] {
+        assert!(INSTRUCTIONS.contains(&figure), "{figure}");
+    }
+
+    // One search: the request account's.
+    let further_tries = u64::from(u8::MAX - bump);
+    let units = sent.meta.compute_units_consumed;
+    let found_at_once = units - UNITS_PER_TRY * further_tries;
+    println!(
+        "fulfill_draw used {units} units, {found_at_once} without {further_tries} further tries"
+    );
+    assert!(
+        found_at_once < FULFILL_FOUND_AT_ONCE_BAR,
+        "{found_at_once} of {units}"
+    );
+    let about = (found_at_once + 50) / 100 * 100;
+    let spare_tries = (FULFILL_FALLBACK_COMPUTE_LIMIT - FULFILL_FOUND_AT_ONCE_BAR) / UNITS_PER_TRY;
+    assert_eq!(spare_tries, 20);
+    for figure in [
+        format!("it used about {} compute units", grouped_lamports(about)),
+        format!(
+            "Without a simulation, {}",
+            grouped_lamports(FULFILL_FALLBACK_COMPUTE_LIMIT)
+        ),
+        format!("room for {spare_tries} further tries"),
+    ] {
+        assert!(INSTRUCTIONS.contains(&figure), "{figure}");
+    }
+    assert_eq!(draw.stored().state().unwrap(), RaffleState::Drawn);
 }

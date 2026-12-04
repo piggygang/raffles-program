@@ -192,6 +192,45 @@ impl Orao {
             .randomness
     }
 
+    /// Makes the answer that a quorum gives `seed` one that `wanted` takes,
+    /// and returns it: keys of the test's stand in for the first authority
+    /// until the quorum's answer is one, and the network state names them
+    /// from then on. Call it before any authority has answered the seed.
+    ///
+    /// It is how a test draws the entry it needs, with ORAO's own
+    /// fulfillment. The answer is the XOR of the quorum's signatures, so the
+    /// first authority's key alone decides it: about `n` keys find one of
+    /// `n` answers. An authority that wanted a given result could do the
+    /// same, and nothing tells its answer from another (PIG-114 §2.5).
+    pub fn steer(
+        &mut self,
+        test: &mut Test,
+        seed: &[u8; 32],
+        wanted: impl Fn(&[u8; 64]) -> bool,
+    ) -> [u8; 64] {
+        let mut others = [0; 64];
+        for authority in &self.authorities[1..self.quorum()] {
+            orao_solana_vrf::xor_array(&mut others, authority.sign_message(seed).as_array());
+        }
+        loop {
+            let mut randomness = others;
+            let signature = self.authorities[0].sign_message(seed);
+            orao_solana_vrf::xor_array(&mut randomness, signature.as_array());
+            if wanted(&randomness) {
+                break;
+            }
+            self.authorities[0] = Keypair::new();
+        }
+        let mut state = Self::network_state(test);
+        state.config.fulfillment_authorities =
+            self.authorities.iter().map(Keypair::pubkey).collect();
+        Self::set_network_state(test, &state);
+        test.svm
+            .airdrop(&self.authorities[0].pubkey(), LAMPORTS_PER_SOL)
+            .unwrap();
+        self.randomness(seed)
+    }
+
     /// What a quorum's answer to `seed` comes to, from the authorities' keys
     /// alone: the XOR of the first quorum's signatures of the seed.
     pub fn randomness(&self, seed: &[u8; 32]) -> [u8; 64] {

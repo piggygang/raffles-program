@@ -1,7 +1,8 @@
-// A draw's seed and its request account, which `src/draw.ts` writes by hand:
-// the IDL can't say how either is made. So this file names what the others
-// don't, `request_draw` and two of the IDL's constants, and holds the seed to
-// the values that the program's own test holds `Raffle::draw_seed` to.
+// A draw's seed, its request account and its winning entry, which
+// `src/draw.ts` writes by hand: the IDL can't say how any of them is made. So
+// this file names what the others don't, `request_draw` and two of the IDL's
+// constants, and holds the seed and the entry to the values that the
+// program's own tests hold `Raffle::draw_seed` and `Raffle::winner_index` to.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -86,4 +87,44 @@ test("a draw's request account is ORAO's for the seed", async () => {
   assert.equal(request.accounts.find((account) => account.name === "vrf_network_state").address, networkState);
   // The window that a named slot has to be in is among the constants.
   assert.equal(client.VRF_SEED_SLOT_WINDOW, 152);
+});
+
+test("a draw's winning entry is the first 8 bytes of the randomness, modulo the entries", () => {
+  // The bytes 1 to 64, as the program's own test has them: the first 8 are
+  // 0x0807060504030201.
+  const sample = Uint8Array.from({ length: 64 }, (_, place) => place + 1);
+  for (const [totalEntries, index] of [
+    [1, 0],
+    [2, 1],
+    [3, 0],
+    [13, 5],
+    [25_000, 7_201],
+  ]) {
+    assert.equal(client.getWinnerIndex({ randomness: sample, totalEntries }), index, `${totalEntries}`);
+  }
+  // The other 56 bytes don't count, nor does where the 64 sit in a buffer.
+  const other = new Uint8Array(64).fill(0xff);
+  other.set(sample.subarray(0, 8));
+  assert.equal(client.getWinnerIndex({ randomness: other, totalEntries: 25_000 }), 7_201);
+  const inAccount = new Uint8Array(137);
+  inAccount.set(sample, 73);
+  assert.equal(client.getWinnerIndex({ randomness: inAccount.subarray(73), totalEntries: 25_000 }), 7_201);
+  // The largest raffle there can be draws its last entry.
+  const highest = new Uint8Array(64);
+  new DataView(highest.buffer).setBigUint64(0, 2n ** 64n - 2n, true);
+  assert.equal(client.getWinnerIndex({ randomness: highest, totalEntries: 2 ** 32 - 1 }), 2 ** 32 - 2);
+  // A raffle without an entry has no draw.
+  assert.equal(client.getWinnerIndex({ randomness: sample, totalEntries: 0 }), null);
+});
+
+test("a draw's winning entry takes 64 bytes and a count of entries, and nothing else", () => {
+  for (const length of [0, 8, 63, 65]) {
+    assert.throws(() => client.getWinnerIndex({ randomness: new Uint8Array(length), totalEntries: 1 }), `${length}`);
+  }
+  for (const totalEntries of [-1, 1.5, 2 ** 32, Number.NaN]) {
+    assert.throws(
+      () => client.getWinnerIndex({ randomness: new Uint8Array(64), totalEntries }),
+      `${totalEntries}`,
+    );
+  }
 });

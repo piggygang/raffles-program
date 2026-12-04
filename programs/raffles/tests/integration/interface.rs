@@ -15,9 +15,9 @@ use {
         harness::{
             accept_authority, allowlist_add, allowlist_remove, claim_entries, create_core_raffle,
             create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
-            creator_remove, decode_event, label, piggy_rules, request_draw, request_draw_accounts,
-            set_authority, settings, terms, update_config, Emitted, Nft, Sent, Test, PIGGY_GANG,
-            SOL_GANG,
+            creator_remove, decode_event, fulfill_draw, fulfill_draw_accounts, label, piggy_rules,
+            request_draw, request_draw_accounts, set_authority, settings, terms, update_config,
+            Emitted, Nft, Sent, Test, PIGGY_GANG, SOL_GANG,
         },
         metaplex::{core_collection, core_collection_asset, give, piggy, token},
         orao::Orao,
@@ -33,7 +33,7 @@ use {
         events::{
             AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
             CreatorRemoved, DrawRequested, EntriesClaimed, EntryAccountsClosed, PrizeAllowlisted,
-            PrizeDelisted, RaffleClosed, RaffleCreated,
+            PrizeDelisted, RaffleClosed, RaffleCreated, WinnerDrawn,
         },
         state::{
             Config, ConfigSettings, ConfigUpdate, CreatorEntry, EntryPosition, EntryRange,
@@ -176,6 +176,39 @@ fn the_client_derives_every_address_as_the_program_does() {
     }
 }
 
+/// The client works out the winning entry as the program does, which a
+/// caller needs to find the winner's position for `fulfill_draw`: for
+/// randomness of every kind, and raffles of every size.
+#[test]
+fn the_client_draws_the_winning_entry_as_the_program_does() {
+    let samples: [[u8; 64]; 4] = [
+        [0; 64],
+        [0xff; 64],
+        core::array::from_fn(|place| u8::try_from(place + 1).unwrap()),
+        core::array::from_fn(|place| u8::try_from(place * 37 % 256).unwrap()),
+    ];
+    for randomness in &samples {
+        for total_entries in [
+            0,
+            1,
+            2,
+            3,
+            13,
+            1_000,
+            25_000,
+            1 << 24,
+            u32::MAX - 1,
+            u32::MAX,
+        ] {
+            assert_eq!(
+                raffles_client::winner_index(randomness, total_entries),
+                Raffle::winner_index(randomness, total_entries),
+                "{total_entries}"
+            );
+        }
+    }
+}
+
 /// The events with a string, a list or a nested record are the ones a
 /// decoder could misread; `RaffleClosed` stands for the fixed-size rest.
 #[test]
@@ -248,11 +281,12 @@ struct Ran {
     /// The transactions, in the order they ran: the config's init; the
     /// pause, with a wallet added and two prizes listed; the token's create;
     /// the asset's create; a claim in the token's raffle; the request for
-    /// that raffle's draw; the removes, with the authority handed on.
+    /// that raffle's draw; its winner, recorded once ORAO had answered; the
+    /// removes, with the authority handed on.
     sent: Vec<Sent>,
     /// The config, the wallet's entry, the token's, the two raffles and the
     /// claiming wallet's position as the program stored them: the token's
-    /// raffle once its draw is requested.
+    /// raffle once its winner is recorded.
     accounts: Vec<Vec<u8>>,
     /// The receipt of an NFT that the claim entered, as the program stored
     /// it: the one account of the program's that no IDL lists.
@@ -269,12 +303,13 @@ struct Ran {
     entered: [Pubkey; 2],
 }
 
-/// Each of the twelve instructions the program has so far: a config made and
-/// changed, a wallet added to the Creator Registry and a prize of each path
-/// to the Prize Allowlist, a raffle created for a token and one for a Core
-/// asset, a claim that enters two NFTs in the first of them, the request for
-/// that raffle's draw once it has ended, the registry's entries removed
-/// again, and the authority handed on.
+/// Each of the thirteen instructions the program has so far: a config made
+/// and changed, a wallet added to the Creator Registry and a prize of each
+/// path to the Prize Allowlist, a raffle created for a token and one for a
+/// Core asset, a claim that enters two NFTs in the first of them, the
+/// request for that raffle's draw once it has ended, its winner once ORAO has
+/// answered, the registry's entries removed again, and the authority handed
+/// on.
 fn every_instruction() -> Ran {
     let mut test = Test::new();
     // The draw's randomness is ORAO's to give, on a chain with blocks
@@ -352,6 +387,15 @@ fn every_instruction() -> Ran {
     let seed = Raffle::draw_seed(&create.raffle, 1, &test.slot_hash(slot).unwrap());
     let request = request_draw_accounts(create.raffle, orao.treasury, pda::vrf_request(&seed).0);
     sent.push(test.send(&[request_draw(&request, slot)], &[]));
+    // ORAO answers, and anyone records the winner: the claim's one wallet
+    // holds every entry.
+    orao.fulfill_by_quorum(&mut test, &seed);
+    let answer = fulfill_draw_accounts(
+        create.raffle,
+        pda::vrf_request(&seed).0,
+        pda::entry_position(&create.raffle, &holder.pubkey()).0,
+    );
+    sent.push(test.send(&[fulfill_draw(&answer)], &[]));
     let stored = |address: Pubkey| test.svm.get_account(&address).unwrap().data;
     let accounts = [
         pda::config().0,
@@ -407,7 +451,7 @@ fn the_client_reads_each_event_from_its_transaction() {
             sent.events().iter().map(kind).collect()
         })
         .collect();
-    let expected: [&[&[u8]]; 7] = [
+    let expected: [&[&[u8]]; 8] = [
         &[ConfigInitialized::DISCRIMINATOR],
         &[
             ConfigUpdated::DISCRIMINATOR,
@@ -419,6 +463,7 @@ fn the_client_reads_each_event_from_its_transaction() {
         &[RaffleCreated::DISCRIMINATOR],
         &[EntriesClaimed::DISCRIMINATOR],
         &[DrawRequested::DISCRIMINATOR],
+        &[WinnerDrawn::DISCRIMINATOR],
         &[
             CreatorRemoved::DISCRIMINATOR,
             PrizeDelisted::DISCRIMINATOR,
@@ -435,7 +480,7 @@ fn the_client_reads_each_event_from_its_transaction() {
     // Two events of one kind are told apart by what they name: each prize
     // has its own add and its own remove, and each raffle its own create.
     let events = |transaction: usize| ran.sent[transaction].events();
-    let (listed, delisted) = (events(1), events(6));
+    let (listed, delisted) = (events(1), events(7));
     for (place, (kind, address)) in ran.prizes.into_iter().enumerate() {
         assert_eq!(
             decode_event::<PrizeAllowlisted>(&listed[2 + place].data),
@@ -491,7 +536,20 @@ fn the_client_reads_each_event_from_its_transaction() {
         pda::vrf_request(&requested.vrf_seed).0
     );
 
-    // And the client reads each of them: the twelve instructions' eleven
+    // The winner is the wallet that claimed, with the entry that ORAO's
+    // answer to the request drew, which the client works out the same way.
+    let drawn = decode_event::<WinnerDrawn>(&events(6)[0].data);
+    assert_eq!(
+        (drawn.raffle, drawn.winner, drawn.total_entries),
+        (ran.raffles[0], ran.claimed_by, 2)
+    );
+    assert_eq!(drawn.vrf_request, requested.vrf_request);
+    assert_eq!(
+        raffles_client::winner_index(&drawn.vrf_randomness, drawn.total_entries),
+        Some(drawn.winner_index)
+    );
+
+    // And the client reads each of them: the thirteen instructions' twelve
     // kinds.
     for event in ran.sent.iter().flat_map(Sent::events) {
         let data = [EVENT_TAG, &event.data].concat();
@@ -521,12 +579,12 @@ fn the_client_reads_the_accounts_the_program_stores() {
         (position.wallet, position.entries_claimed),
         (ran.claimed_by, 2)
     );
-    // The token's raffle is Drawing, with its request: the client reads a
-    // raffle in whatever state.
-    let drawing = Raffle::try_deserialize(&mut accounts[3].as_slice()).unwrap();
+    // The token's raffle is Drawn, with its request and its winner: the
+    // client reads a raffle in whatever state.
+    let drawn = Raffle::try_deserialize(&mut accounts[3].as_slice()).unwrap();
     assert_eq!(
-        (drawing.state().unwrap(), drawing.vrf_requests),
-        (RaffleState::Drawing, 1)
+        (drawn.state().unwrap(), drawn.vrf_requests, drawn.winner),
+        (RaffleState::Drawn, 1, ran.claimed_by)
     );
     let receipt = EntryReceipt::try_deserialize(&mut ran.receipt.as_slice()).unwrap();
     assert_eq!(
