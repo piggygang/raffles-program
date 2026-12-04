@@ -5,20 +5,22 @@
 //! `anchor build` compiles this file in order to write the IDL. So nothing
 //! here may name what the client generates from the IDL's contents, such as
 //! an event's type: a test that needed the new IDL to compile could never get
-//! it. The tests use what the client writes by hand (`pda`, `read_event`,
-//! `EVENT_TAG`) and what any IDL gives it: `ID`, `IDL`, `VERSION`, and
-//! `parsers::Account`, the enum of whatever accounts the IDL has. They name
-//! none of its variants.
+//! it. The tests use what the client writes by hand (`pda`, `draw_seed`,
+//! `read_event`, `EVENT_TAG`) and what any IDL gives it: `ID`, `IDL`,
+//! `VERSION`, and `parsers::Account`, the enum of whatever accounts the IDL
+//! has. They name none of its variants.
 
 use {
     crate::{
         harness::{
             accept_authority, allowlist_add, allowlist_remove, claim_entries, create_core_raffle,
             create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
-            creator_remove, decode_event, label, piggy_rules, set_authority, settings, terms,
-            update_config, Emitted, Nft, Sent, Test, PIGGY_GANG, SOL_GANG,
+            creator_remove, decode_event, label, piggy_rules, request_draw, request_draw_accounts,
+            set_authority, settings, terms, update_config, Emitted, Nft, Sent, Test, PIGGY_GANG,
+            SOL_GANG,
         },
         metaplex::{core_collection, core_collection_asset, give, piggy, token},
+        orao::Orao,
     },
     anchor_lang::{
         prelude::Pubkey,
@@ -30,13 +32,14 @@ use {
         constants::PROGRAM_DATA,
         events::{
             AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
-            CreatorRemoved, EntriesClaimed, EntryAccountsClosed, PrizeAllowlisted, PrizeDelisted,
-            RaffleClosed, RaffleCreated,
+            CreatorRemoved, DrawRequested, EntriesClaimed, EntryAccountsClosed, PrizeAllowlisted,
+            PrizeDelisted, RaffleClosed, RaffleCreated,
         },
         state::{
             Config, ConfigSettings, ConfigUpdate, CreatorEntry, EntryPosition, EntryRange,
-            EntryReceipt, EscrowKind, MembershipRule, PrizeEntry, PrizeKind, Raffle,
+            EntryReceipt, EscrowKind, MembershipRule, PrizeEntry, PrizeKind, Raffle, RaffleState,
         },
+        vrf,
     },
     raffles_client::{parsers, pda, read_event, EVENT_TAG},
     solana_keypair::Keypair,
@@ -160,6 +163,17 @@ fn the_client_derives_every_address_as_the_program_does() {
         Pubkey::find_program_address(&[b"__event_authority"], &raffles::ID)
     );
     assert_eq!(pda::program_data().0, PROGRAM_DATA);
+    // The VRF provider's two, which `request_draw` takes: ORAO's network
+    // state, and its request account for a draw's seed.
+    assert_eq!(pda::vrf_network_state().0, vrf::NETWORK_STATE);
+    for (request, slot_hash) in [(1, [5; 32]), (2, [5; 32]), (1, [6; 32])] {
+        let seed = Raffle::draw_seed(&raffle, request, &slot_hash);
+        assert_eq!(
+            raffles_client::draw_seed(&raffle, request, &slot_hash),
+            seed
+        );
+        assert_eq!(pda::vrf_request(&seed), vrf::find_request_address(&seed));
+    }
 }
 
 /// The events with a string, a list or a nested record are the ones a
@@ -233,11 +247,12 @@ fn the_client_reads_the_events_the_program_emits() {
 struct Ran {
     /// The transactions, in the order they ran: the config's init; the
     /// pause, with a wallet added and two prizes listed; the token's create;
-    /// the asset's create; a claim in the token's raffle; the removes, with
-    /// the authority handed on.
+    /// the asset's create; a claim in the token's raffle; the request for
+    /// that raffle's draw; the removes, with the authority handed on.
     sent: Vec<Sent>,
     /// The config, the wallet's entry, the token's, the two raffles and the
-    /// claiming wallet's position as the program stored them.
+    /// claiming wallet's position as the program stored them: the token's
+    /// raffle once its draw is requested.
     accounts: Vec<Vec<u8>>,
     /// The receipt of an NFT that the claim entered, as the program stored
     /// it: the one account of the program's that no IDL lists.
@@ -254,13 +269,18 @@ struct Ran {
     entered: [Pubkey; 2],
 }
 
-/// Each of the eleven instructions the program has so far: a config made and
+/// Each of the twelve instructions the program has so far: a config made and
 /// changed, a wallet added to the Creator Registry and a prize of each path
 /// to the Prize Allowlist, a raffle created for a token and one for a Core
-/// asset, a claim that enters two NFTs in the first of them, the registry's
-/// entries removed again, and the authority handed on.
+/// asset, a claim that enters two NFTs in the first of them, the request for
+/// that raffle's draw once it has ended, the registry's entries removed
+/// again, and the authority handed on.
 fn every_instruction() -> Ran {
     let mut test = Test::new();
+    // The draw's randomness is ORAO's to give, on a chain with blocks
+    // behind it.
+    let orao = Orao::load(&mut test);
+    test.make_blocks(200);
     let deployer = test.deployer.insecure_clone();
     let heir = test.stranger();
     let creator = test.stranger();
@@ -325,6 +345,13 @@ fn every_instruction() -> Ran {
         &[claim_entries(holder.pubkey(), create.raffle, &claimed)],
         &[&holder],
     ));
+    // The raffle ends, and anyone requests its draw: the request names the
+    // newest slot with a hash, and nobody signs for it.
+    test.set_time(terms.end_ts);
+    let slot = test.hashed_slots()[0];
+    let seed = Raffle::draw_seed(&create.raffle, 1, &test.slot_hash(slot).unwrap());
+    let request = request_draw_accounts(create.raffle, orao.treasury, pda::vrf_request(&seed).0);
+    sent.push(test.send(&[request_draw(&request, slot)], &[]));
     let stored = |address: Pubkey| test.svm.get_account(&address).unwrap().data;
     let accounts = [
         pda::config().0,
@@ -380,7 +407,7 @@ fn the_client_reads_each_event_from_its_transaction() {
             sent.events().iter().map(kind).collect()
         })
         .collect();
-    let expected: [&[&[u8]]; 6] = [
+    let expected: [&[&[u8]]; 7] = [
         &[ConfigInitialized::DISCRIMINATOR],
         &[
             ConfigUpdated::DISCRIMINATOR,
@@ -391,6 +418,7 @@ fn the_client_reads_each_event_from_its_transaction() {
         &[RaffleCreated::DISCRIMINATOR],
         &[RaffleCreated::DISCRIMINATOR],
         &[EntriesClaimed::DISCRIMINATOR],
+        &[DrawRequested::DISCRIMINATOR],
         &[
             CreatorRemoved::DISCRIMINATOR,
             PrizeDelisted::DISCRIMINATOR,
@@ -407,7 +435,7 @@ fn the_client_reads_each_event_from_its_transaction() {
     // Two events of one kind are told apart by what they name: each prize
     // has its own add and its own remove, and each raffle its own create.
     let events = |transaction: usize| ran.sent[transaction].events();
-    let (listed, delisted) = (events(1), events(5));
+    let (listed, delisted) = (events(1), events(6));
     for (place, (kind, address)) in ran.prizes.into_iter().enumerate() {
         assert_eq!(
             decode_event::<PrizeAllowlisted>(&listed[2 + place].data),
@@ -447,7 +475,24 @@ fn the_client_reads_each_event_from_its_transaction() {
         (EntryRange { start: 0, count: 2 }, 2)
     );
 
-    // And the client reads each of them: the eleven instructions' ten kinds.
+    // The request names its raffle, what the draw picks from, and where
+    // ORAO's answer to its seed will be: the first request of the raffle.
+    let requested = decode_event::<DrawRequested>(&events(5)[0].data);
+    assert_eq!(
+        (
+            requested.raffle,
+            requested.total_entries,
+            requested.vrf_requests
+        ),
+        (ran.raffles[0], 2, 1)
+    );
+    assert_eq!(
+        requested.vrf_request,
+        pda::vrf_request(&requested.vrf_seed).0
+    );
+
+    // And the client reads each of them: the twelve instructions' eleven
+    // kinds.
     for event in ran.sent.iter().flat_map(Sent::events) {
         let data = [EVENT_TAG, &event.data].concat();
         assert!(matches!(read_event(&data), Some(Ok(_))));
@@ -475,6 +520,13 @@ fn the_client_reads_the_accounts_the_program_stores() {
     assert_eq!(
         (position.wallet, position.entries_claimed),
         (ran.claimed_by, 2)
+    );
+    // The token's raffle is Drawing, with its request: the client reads a
+    // raffle in whatever state.
+    let drawing = Raffle::try_deserialize(&mut accounts[3].as_slice()).unwrap();
+    assert_eq!(
+        (drawing.state().unwrap(), drawing.vrf_requests),
+        (RaffleState::Drawing, 1)
     );
     let receipt = EntryReceipt::try_deserialize(&mut ran.receipt.as_slice()).unwrap();
     assert_eq!(

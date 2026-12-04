@@ -14,11 +14,12 @@
 //!   of the IDL: [`accounts`], [`events`] and [`types`] with their Borsh
 //!   layouts, [`constants`], [`error`], the instruction builders in
 //!   [`client`], and [`parsers`] for accounts, events and instructions. It
-//!   also adds the program's addresses in [`pda`], and [`read_event`].
+//!   also adds the program's addresses in [`pda`], [`draw_seed`] and
+//!   [`read_event`].
 //!
-//! Nothing here is written by hand except [`pda`] and [`read_event`], and the
-//! program's tests hold those to the program. So the crate can't describe an
-//! interface other than the one its release has.
+//! Nothing here is written by hand except [`pda`], [`draw_seed`] and
+//! [`read_event`], and the program's tests hold those to the program. So the
+//! crate can't describe an interface other than the one its release has.
 
 /// The release this crate belongs to: its tag without the `v`, and the IDL's
 /// `metadata.version`.
@@ -45,6 +46,32 @@ pub use raffles::*;
 
 #[cfg(feature = "anchor")]
 pub mod pda;
+
+/// The seed of a raffle's `request`-th randomness request, counted from 1:
+/// what `request_draw` asks the VRF provider for, and what the request
+/// account's address derives from ([`pda::vrf_request`]).
+///
+/// It is `sha256(VRF_SEED_PREFIX, raffle, request, slot_hash)`, the number as
+/// a little-endian `u32`. `slot_hash` is the hash of the slot that the
+/// request names in its `slot` argument: one of the `VRF_SEED_SLOT_WINDOW`
+/// newest entries of the SlotHashes sysvar, each of which is a slot as a
+/// little-endian `u64` and then its 32-byte hash, after the sysvar's first 8
+/// bytes. A raffle's first request is number 1, and a later one is the
+/// raffle's `vrf_requests` plus 1 (docs/instructions.md).
+#[cfg(feature = "anchor")]
+pub fn draw_seed(
+    raffle: &anchor_lang::prelude::Pubkey,
+    request: u32,
+    slot_hash: &[u8; 32],
+) -> [u8; 32] {
+    solana_sha256_hasher::hashv(&[
+        constants::VRF_SEED_PREFIX,
+        raffle.as_ref(),
+        &request.to_le_bytes(),
+        slot_hash,
+    ])
+    .to_bytes()
+}
 
 /// The eight bytes an event instruction's data starts with: Anchor's tag
 /// (docs/events.md, section 1).

@@ -4,12 +4,13 @@ use {
         constants::{
             CLAIM_WINDOW_SECS, CLOSE_GRACE_SECS, DRAW_FEE_REQUESTS, MAX_DESCRIPTION_LEN,
             MAX_RULES_URI_LEN, MAX_TITLE_LEN, MEMBERSHIP_RULE_COUNT, RAFFLE_SEED, VAULT_SEED,
-            VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE,
+            VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE, VRF_SEED_PREFIX,
         },
         error::RaffleError,
     },
     anchor_lang::prelude::*,
     anchor_spl::associated_token::get_associated_token_address,
+    solana_sha256_hasher::hashv,
 };
 
 byte_enum! {
@@ -438,6 +439,87 @@ impl Raffle {
             .ok_or(RaffleError::RaffleFull)?;
         self.total_entries = total_entries;
         self.open_entry_accounts = open_entry_accounts;
+        Ok(())
+    }
+
+    /// The seed of the raffle's `request`-th randomness request, counted
+    /// from 1: what the VRF provider is asked for, and all that says which
+    /// request an answer is for. `raffle` is the raffle's address, and
+    /// `slot_hash` the hash of the recent slot that the request names.
+    ///
+    /// It is `sha256(VRF_SEED_PREFIX, raffle, request, slot_hash)`, the number
+    /// as a little-endian `u32`:
+    ///
+    /// - The prefix makes it this program's seed for a draw, and nothing
+    ///   else's.
+    /// - The raffle and the number make it this request's: no other raffle
+    ///   has it, and nor has this raffle's next request.
+    /// - The slot's hash makes it a seed that didn't exist until that slot
+    ///   ended. Nobody could ask the provider for it before, and nobody could
+    ///   work out what it will answer while the hash was still to come. It
+    ///   also keeps a later raffle at the same address, with the same
+    ///   numbers, on seeds of its own.
+    ///
+    /// The hash is no randomness, and nothing is drawn from it: the winner
+    /// comes from what the provider answers for the seed.
+    pub fn draw_seed(raffle: &Pubkey, request: u32, slot_hash: &[u8; 32]) -> [u8; 32] {
+        hashv(&[
+            VRF_SEED_PREFIX,
+            raffle.as_ref(),
+            &request.to_le_bytes(),
+            slot_hash,
+        ])
+        .to_bytes()
+    }
+
+    /// Opens the raffle's draw: it moves to Drawing, with the seed of the
+    /// randomness request that `request_draw` then makes. `address` is the
+    /// raffle's own, `clock` the cluster's, and `slot_hash` the hash of the
+    /// slot that the request names, or `None` when that slot is none of the
+    /// recent ones that have a hash.
+    ///
+    /// A draw is requested for a raffle that has ended and has an entry
+    /// (spec §7). It is checked in that order: the state, the end, the
+    /// entries, and then the slot. A raffle that fails one stays as it was.
+    ///
+    /// - Only an Active raffle moves to Drawing, so a raffle's draw opens
+    ///   once (spec E-D3). Asking again while the raffle is Drawing is
+    ///   PIG-152's, after the retry timeout.
+    /// - The end is `end_ts` to the second: where a claim is too late, a
+    ///   request is in time (spec E-E6). The entries are final from here on.
+    /// - A raffle without an entry has nobody to draw: its prize goes back
+    ///   to its creator instead (spec E-D1, R17).
+    ///
+    /// This is the one place a request is written. The request's number
+    /// counts from 1, its slot is the one it lands in, which the retry
+    /// timeout counts from, and `draw_requested_at` is the cluster time,
+    /// which the break-glass delay counts from: only the first request
+    /// writes it, and an Active raffle has had none.
+    pub fn request_draw(
+        &mut self,
+        address: &Pubkey,
+        clock: &Clock,
+        slot_hash: Option<[u8; 32]>,
+    ) -> Result<()> {
+        require!(
+            self.state()?.can_become(RaffleState::Drawing),
+            RaffleError::InvalidTransition
+        );
+        require!(
+            self.has_ended(clock.unix_timestamp),
+            RaffleError::RaffleNotEnded
+        );
+        require!(self.total_entries > 0, RaffleError::RaffleHasNoEntries);
+        let slot_hash = slot_hash.ok_or(RaffleError::SeedSlotNotRecent)?;
+
+        self.transition(RaffleState::Drawing)?;
+        // A count that stopped at its last value would repeat a number, and
+        // no seed: each request names a slot of its own time.
+        let request = self.vrf_requests.saturating_add(1);
+        self.draw_requested_at = clock.unix_timestamp;
+        self.vrf_requests = request;
+        self.vrf_requested_slot = clock.slot;
+        self.vrf_seed = Self::draw_seed(address, request, &slot_hash);
         Ok(())
     }
 
@@ -1483,6 +1565,269 @@ mod tests {
         let mut raffle = full(u32::MAX, u32::MAX);
         raffle.count_claim(0, 0).unwrap();
         assert_eq!(raffle, full(u32::MAX, u32::MAX));
+    }
+
+    // The draw's request.
+
+    /// The cluster's clock at `unix_timestamp`, in `slot`.
+    fn clock(unix_timestamp: i64, slot: u64) -> Clock {
+        Clock {
+            slot,
+            unix_timestamp,
+            ..Clock::default()
+        }
+    }
+
+    /// A raffle that ended at `NOW + 7 * DAY` with `total_entries` entries,
+    /// as its claims left it: Active, and nothing requested.
+    fn ended(total_entries: u32) -> Raffle {
+        Raffle {
+            total_entries,
+            open_entry_accounts: total_entries,
+            ..Raffle::new(creation(EscrowKind::Token), &settings(), &terms())
+        }
+    }
+
+    const END: i64 = NOW + 7 * DAY;
+    const SLOT_HASH: [u8; 32] = [2; 32];
+
+    /// The seed is the sha256 of its four parts, end to end: the prefix, the
+    /// raffle, the request's number as a little-endian `u32`, and the slot's
+    /// hash. The values are fixed here, so that a client can hold its own
+    /// derivation to the same ones (clients/rust).
+    #[test]
+    fn the_draw_seed_is_the_sha256_of_its_four_parts() {
+        let seed = Raffle::draw_seed(&key(1), 1, &SLOT_HASH);
+
+        let mut hashed = b"raffle-draw".to_vec();
+        hashed.extend_from_slice(&[1; 32]);
+        hashed.extend_from_slice(&[1, 0, 0, 0]);
+        hashed.extend_from_slice(&[2; 32]);
+        assert_eq!(hashed.len(), 11 + 32 + 4 + 32);
+        assert_eq!(seed, solana_sha256_hasher::hash(&hashed).to_bytes());
+        let hex: String = seed.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            hex,
+            "a4b005b44c38d3bf9ccae9cb234a7e45cf05c6535c5467e349c4a0095ac0dc33"
+        );
+        // Both documents give the recipe as the code has it.
+        let recipe = "`sha256(b\"raffle-draw\", raffle, vrf_requests, slot hash)`";
+        assert!(doc_says(recipe), "{recipe}");
+        assert!(INSTRUCTIONS.says(recipe), "{recipe}");
+    }
+
+    /// Each part makes the seed another one: no other raffle has a request's
+    /// seed, nor has the raffle's own next request, nor a request that names
+    /// another slot. A seed is never zero, which the provider refuses.
+    #[test]
+    fn each_part_of_the_draw_seed_makes_it_another_seed() {
+        let seed = Raffle::draw_seed(&key(1), 1, &SLOT_HASH);
+
+        let others = [
+            Raffle::draw_seed(&key(3), 1, &SLOT_HASH),
+            Raffle::draw_seed(&key(1), 2, &SLOT_HASH),
+            // The number is four bytes, and each of them counts.
+            Raffle::draw_seed(&key(1), 1 + (1 << 8), &SLOT_HASH),
+            Raffle::draw_seed(&key(1), 1 + (1 << 24), &SLOT_HASH),
+            Raffle::draw_seed(&key(1), 1, &[3; 32]),
+            // The raffle and the slot's hash don't stand in for each other.
+            Raffle::draw_seed(&Pubkey::new_from_array(SLOT_HASH), 1, &[1; 32]),
+        ];
+        for (index, other) in others.iter().enumerate() {
+            assert_ne!(*other, seed, "{index}");
+            assert_ne!(*other, [0; 32], "{index}");
+            assert!(!others[..index].contains(other), "{index}");
+        }
+        assert_ne!(seed, [0; 32]);
+    }
+
+    /// A request moves an ended raffle with an entry to Drawing, and writes
+    /// what the request is: when it came, in which slot, its number and its
+    /// seed. Nothing else of the raffle changes: its entries are final.
+    #[test]
+    fn a_request_moves_an_ended_raffle_to_drawing_with_its_seed() {
+        let mut raffle = ended(5);
+        let before = raffle.clone();
+        let address = key(11);
+
+        raffle
+            .request_draw(&address, &clock(END + 30, 512_345_678), Some(SLOT_HASH))
+            .unwrap();
+
+        assert_eq!(
+            raffle,
+            Raffle {
+                state: RaffleState::Drawing.into(),
+                draw_requested_at: END + 30,
+                vrf_requests: 1,
+                vrf_requested_slot: 512_345_678,
+                vrf_seed: Raffle::draw_seed(&address, 1, &SLOT_HASH),
+                ..before
+            }
+        );
+        assert_ne!(raffle.vrf_seed, [0; 32]);
+        // No winner yet, and no claim window.
+        assert_eq!((raffle.winner, raffle.drawn_at), (Pubkey::default(), 0));
+        assert_eq!(raffle.claim_expires_at(), None);
+        // The entries are final: the raffle is no longer live, at any time.
+        assert!(!raffle.is_live(END - 1) && !raffle.has_ended(END + 30));
+    }
+
+    /// Spec E-D3: a draw opens at `end_ts`, to the second, and not before.
+    /// It is the second at which a claim is too late (spec E-E6).
+    #[test]
+    fn a_draw_opens_at_the_end_and_not_before() {
+        for now in [NOW, END - DAY, END - 1] {
+            let mut raffle = ended(5);
+            assert!(raffle.is_live(now), "{now}");
+            assert_error(
+                raffle.request_draw(&key(11), &clock(now, 1), Some(SLOT_HASH)),
+                RaffleError::RaffleNotEnded,
+            );
+            assert_eq!(raffle, ended(5), "{now}");
+        }
+        for now in [END, END + 1, END + 365 * DAY, i64::MAX] {
+            let mut raffle = ended(5);
+            assert!(!raffle.is_live(now), "{now}");
+            raffle
+                .request_draw(&key(11), &clock(now, 1), Some(SLOT_HASH))
+                .unwrap();
+            assert_eq!(raffle.draw_requested_at, now);
+        }
+    }
+
+    /// Spec E-D1 and R17: a raffle without an entry has nobody to draw, and
+    /// one entry is enough.
+    #[test]
+    fn a_raffle_without_an_entry_has_no_draw() {
+        let mut raffle = ended(0);
+        assert_error(
+            raffle.request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH)),
+            RaffleError::RaffleHasNoEntries,
+        );
+        assert_eq!(raffle, ended(0));
+
+        for total_entries in [1, 2, 25_000, u32::MAX] {
+            let mut raffle = ended(total_entries);
+            raffle
+                .request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH))
+                .unwrap();
+            assert_eq!(raffle.total_entries, total_entries);
+        }
+    }
+
+    /// Spec E-D3: a raffle's draw opens once. A raffle that is Drawing takes
+    /// no second request here, and nor does one that is past its draw or
+    /// cancelled, whatever the clock says.
+    #[test]
+    fn only_an_active_raffle_takes_a_request() {
+        for &state in RaffleState::ALL {
+            let in_state = || Raffle {
+                state: state.into(),
+                ..ended(5)
+            };
+            let mut raffle = in_state();
+            let requested = raffle.request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH));
+
+            if state == RaffleState::Active {
+                requested.unwrap();
+                assert_eq!(raffle.state().unwrap(), RaffleState::Drawing);
+            } else {
+                assert_error(requested, RaffleError::InvalidTransition);
+                assert_eq!(raffle, in_state(), "{state:?}");
+            }
+        }
+
+        // The request it took was its one: the next finds it Drawing.
+        let mut raffle = ended(5);
+        raffle
+            .request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH))
+            .unwrap();
+        let drawing = raffle.clone();
+        assert_error(
+            raffle.request_draw(&key(11), &clock(END + 600, 1_500), Some([3; 32])),
+            RaffleError::InvalidTransition,
+        );
+        assert_eq!(raffle, drawing);
+
+        // A state byte the program doesn't know is no state to leave.
+        let mut raffle = Raffle {
+            state: 9,
+            ..ended(5)
+        };
+        assert_error(
+            raffle.request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH)),
+            RaffleError::InvalidRaffleState,
+        );
+    }
+
+    /// A request names a slot whose hash the chain still has among its
+    /// recent ones. Without one there is no seed, and no request.
+    #[test]
+    fn a_request_without_a_recent_slots_hash_is_refused() {
+        let mut raffle = ended(5);
+
+        assert_error(
+            raffle.request_draw(&key(11), &clock(END, 1), None),
+            RaffleError::SeedSlotNotRecent,
+        );
+        assert_eq!(raffle, ended(5));
+    }
+
+    /// The state, the end, the entries, and then the slot: a raffle with
+    /// several of them wrong gets the error of the first.
+    #[test]
+    fn a_requests_checks_come_in_their_order() {
+        // Cancelled, before its end, without an entry, and no slot's hash.
+        let mut raffle = Raffle {
+            state: RaffleState::Cancelled.into(),
+            ..ended(0)
+        };
+        let early = clock(END - 1, 1);
+        let on_time = clock(END, 1);
+
+        assert_error(
+            raffle.request_draw(&key(11), &early, None),
+            RaffleError::InvalidTransition,
+        );
+        raffle.state = RaffleState::Active.into();
+        assert_error(
+            raffle.request_draw(&key(11), &early, None),
+            RaffleError::RaffleNotEnded,
+        );
+        assert_error(
+            raffle.request_draw(&key(11), &on_time, None),
+            RaffleError::RaffleHasNoEntries,
+        );
+        raffle.total_entries = 1;
+        assert_error(
+            raffle.request_draw(&key(11), &on_time, None),
+            RaffleError::SeedSlotNotRecent,
+        );
+        raffle
+            .request_draw(&key(11), &on_time, Some(SLOT_HASH))
+            .unwrap();
+    }
+
+    /// The request's number only counts up. No raffle comes near its last
+    /// value: a count that stopped there would repeat the number, and a
+    /// request would still have a seed of its own slot.
+    #[test]
+    fn the_request_count_stops_at_its_last_value() {
+        let mut raffle = Raffle {
+            vrf_requests: u32::MAX,
+            ..ended(5)
+        };
+
+        raffle
+            .request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH))
+            .unwrap();
+
+        assert_eq!(raffle.vrf_requests, u32::MAX);
+        assert_eq!(
+            raffle.vrf_seed,
+            Raffle::draw_seed(&key(11), u32::MAX, &SLOT_HASH)
+        );
     }
 
     #[test]

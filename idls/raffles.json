@@ -4,7 +4,7 @@
     "name": "raffles",
     "version": "0.1.0",
     "spec": "0.1.0",
-    "description": "PiggyGang Raffles: escrowed prizes, free per-NFT entries and a Switchboard VRF draw",
+    "description": "PiggyGang Raffles: escrowed prizes, free per-NFT entries and an ORAO VRF draw",
     "repository": "https://github.com/piggygang/raffles-program"
   },
   "instructions": [
@@ -1336,6 +1336,175 @@
       ]
     },
     {
+      "name": "request_draw",
+      "docs": [
+        "Requests the randomness that a raffle's winner is drawn from, and",
+        "moves the raffle to Drawing: its entries are final. Anyone can send",
+        "it, once the raffle has ended with at least one entry. Nothing signs",
+        "but the transaction's fee payer, which pays that fee and nothing",
+        "else: the raffle's vault, which its creator funded, pays the VRF",
+        "provider's fee and the rent of the request account.",
+        "",
+        "The provider is ORAO VRF. The request is an account of ORAO's at the",
+        "address of a seed, and `slot` names the recent slot whose hash the",
+        "seed mixes in: one of the `VRF_SEED_SLOT_WINDOW` newest that the",
+        "SlotHashes sysvar has. The seed is the sha256 of `VRF_SEED_PREFIX`,",
+        "the raffle's address, the request's number as a little-endian `u32`,",
+        "which is 1, and that hash. The caller derives the request account",
+        "from it, and passes ORAO's treasury, which ORAO's network state names.",
+        "",
+        "The slot's hash is no randomness: the winner is drawn from what",
+        "ORAO's authorities answer for the seed. It keeps the seed from being",
+        "known before that slot ended, and a request account that exists is",
+        "refused, so a raffle is never bound to an answer that is already",
+        "out."
+      ],
+      "discriminator": [
+        22,
+        180,
+        8,
+        81,
+        47,
+        21,
+        86,
+        159
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "raffle",
+          "docs": [
+            "The raffle to draw. Its seeds are its own creator and nonce, so the",
+            "account is a raffle at the address its create gave it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  102,
+                  102,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle.creator",
+                "account": "Raffle"
+              },
+              {
+                "kind": "account",
+                "path": "raffle.nonce",
+                "account": "Raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "The raffle's draw-fee vault, which its creator funded at the create.",
+            "It pays the VRF provider's fee and the rent of the request account,",
+            "and is where the rent that a fulfilled request no longer needs comes",
+            "back to."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "slot_hashes",
+          "docs": [
+            "The SlotHashes sysvar, which has the hash of the slot that the",
+            "request names."
+          ],
+          "address": "SysvarS1otHashes111111111111111111111111111"
+        },
+        {
+          "name": "vrf_network_state",
+          "docs": [
+            "The VRF provider's network state: ORAO's settings, with its fee and",
+            "its treasury. ORAO counts the request in it."
+          ],
+          "writable": true,
+          "address": "5ER1oENnV4srxYdAynUfRzWeQCPQaqMiAp4VqyMbSqnK"
+        },
+        {
+          "name": "vrf_treasury",
+          "docs": [
+            "The VRF provider's treasury, which the fee goes to: the one that its",
+            "network state names."
+          ],
+          "writable": true
+        },
+        {
+          "name": "vrf_request",
+          "docs": [
+            "The VRF provider's request account for the request's seed: ORAO",
+            "creates it here, and its authorities put the randomness into it."
+          ],
+          "writable": true
+        },
+        {
+          "name": "vrf_program",
+          "address": "VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "slot",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "set_authority",
       "docs": [
         "Proposes `new_authority` as the config's authority, in place of any",
@@ -1997,6 +2166,26 @@
       "code": 6049,
       "name": "RaffleFull",
       "msg": "the raffle can't count another entry or entry account"
+    },
+    {
+      "code": 6050,
+      "name": "RaffleNotEnded",
+      "msg": "the raffle hasn't ended: its entries are still open"
+    },
+    {
+      "code": 6051,
+      "name": "RaffleHasNoEntries",
+      "msg": "the raffle has no entry to draw a winner from"
+    },
+    {
+      "code": 6052,
+      "name": "SeedSlotNotRecent",
+      "msg": "the slot named for the draw's seed isn't one of the most recent slots with a hash"
+    },
+    {
+      "code": 6053,
+      "name": "VrfRequestExists",
+      "msg": "the VRF request account for the draw's seed exists already"
     }
   ],
   "types": [
@@ -3737,6 +3926,39 @@
       ],
       "type": "u16",
       "value": "749"
+    },
+    {
+      "name": "VRF_SEED_PREFIX",
+      "docs": [
+        "What a draw's VRF seed starts with. The seed is the sha256 of this, the",
+        "raffle's address, the request's number and the hash of a recent slot, so",
+        "it is this program's seed for that request and nothing else's. It is the",
+        "start of a hash's input, and of no address."
+      ],
+      "type": "bytes",
+      "value": "[114, 97, 102, 102, 108, 101, 45, 100, 114, 97, 119]"
+    },
+    {
+      "name": "VRF_SEED_SLOT_WINDOW",
+      "docs": [
+        "How recent the slot is whose hash a request mixes into its seed: one of",
+        "this many newest entries of the SlotHashes sysvar, which has one for each",
+        "block. It is as long as the blockhash of the read that named the slot is",
+        "good for, so a request that names the newest slot of a read, with that",
+        "read's blockhash, lapses with its transaction, and not before:",
+        "",
+        "- A block takes a transaction while its blockhash is one of the 151",
+        "newest: of ages 0 to `MAX_PROCESSING_AGE`, which is 150, where 0 is the",
+        "block before it.",
+        "- A read of the chain gives the blockhash of the block it reads, and that",
+        "block's SlotHashes, whose newest entry is the block before.",
+        "",
+        "So the newest slot of a read is the 152nd newest entry in the last block",
+        "that takes the read's blockhash. Nobody knows a seed for longer than that",
+        "before its request lands."
+      ],
+      "type": "u8",
+      "value": "152"
     }
   ]
 }

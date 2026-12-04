@@ -20,8 +20,12 @@ use {
 
 /// Written by `anchor build`; the tests never build the program themselves.
 const VRF_SPIKE_SO: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/../deploy/vrf_spike.so");
-/// Written by `scripts/dump-vrf-spike-fixtures.sh`.
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+/// Written by `scripts/dump-orao-fixtures.sh`, among the fixtures of the
+/// raffles program, whose `draw` tests run the same ORAO.
+const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../raffles/tests/fixtures/orao"
+);
 
 const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
 /// Enough for a handful of requests' rent and fees.
@@ -58,7 +62,7 @@ impl Test {
         let mut state = NetworkState::try_deserialize(&mut account.data.as_slice()).unwrap();
         assert_eq!(
             state.config.treasury, treasury,
-            "the fixtures disagree; rerun scripts/dump-vrf-spike-fixtures.sh"
+            "the fixtures disagree; rerun scripts/dump-orao-fixtures.sh"
         );
         let authorities: Vec<Keypair> = state
             .config

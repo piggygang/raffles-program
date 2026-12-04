@@ -1,6 +1,6 @@
 //! PIG-114 spike: ORAO VRF on devnet, driven and measured by
-//! `spikes/vrf-driver`. Delete it once `request_draw` and `fulfill_draw` land
-//! in the raffles program (PIG-83).
+//! `spikes/vrf-driver`. `request_draw` has landed in the raffles program
+//! (PIG-83). Delete this once `fulfill_draw` has too (PIG-146).
 //!
 //! It has the shape those instructions will have. A data-less vault PDA per
 //! draw holds the creator's deposit and pays ORAO, so whoever cranks pays only

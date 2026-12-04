@@ -1,11 +1,12 @@
-//! PiggyGang Raffles: free holder-rewards raffles with escrowed prizes and a
-//! Switchboard On-Demand draw. All authoritative raffle state lives here.
+//! PiggyGang Raffles: free holder-rewards raffles with escrowed prizes and
+//! an ORAO VRF draw. All authoritative raffle state lives here.
 
 pub mod constants;
 pub mod error;
 pub mod events;
 pub mod instructions;
 pub mod state;
+pub mod vrf;
 
 use anchor_lang::prelude::*;
 
@@ -160,5 +161,29 @@ pub mod raffles {
         rule_indexes: Vec<u8>,
     ) -> Result<()> {
         instructions::claim_entries::handle_claim_entries(ctx, rule_indexes)
+    }
+
+    /// Requests the randomness that a raffle's winner is drawn from, and
+    /// moves the raffle to Drawing: its entries are final. Anyone can send
+    /// it, once the raffle has ended with at least one entry. Nothing signs
+    /// but the transaction's fee payer, which pays that fee and nothing
+    /// else: the raffle's vault, which its creator funded, pays the VRF
+    /// provider's fee and the rent of the request account.
+    ///
+    /// The provider is ORAO VRF. The request is an account of ORAO's at the
+    /// address of a seed, and `slot` names the recent slot whose hash the
+    /// seed mixes in: one of the `VRF_SEED_SLOT_WINDOW` newest that the
+    /// SlotHashes sysvar has. The seed is the sha256 of `VRF_SEED_PREFIX`,
+    /// the raffle's address, the request's number as a little-endian `u32`,
+    /// which is 1, and that hash. The caller derives the request account
+    /// from it, and passes ORAO's treasury, which ORAO's network state names.
+    ///
+    /// The slot's hash is no randomness: the winner is drawn from what
+    /// ORAO's authorities answer for the seed. It keeps the seed from being
+    /// known before that slot ended, and a request account that exists is
+    /// refused, so a raffle is never bound to an answer that is already
+    /// out.
+    pub fn request_draw(ctx: Context<RequestDraw>, slot: u64) -> Result<()> {
+        instructions::request_draw::handle_request_draw(ctx, slot)
     }
 }

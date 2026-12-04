@@ -79,9 +79,9 @@ jobs:
           git fetch --quiet --depth 1 origin "$BASE_SHA"
           scripts/deployments.sh check --base FETCH_HEAD
 
-      # Switchboard asks for `solana-program >=3`, which a plain `cargo update`
-      # resolves to the newest major: a second Solana SDK next to the 3.x that
-      # the Metaplex crates use. Cargo.lock pins it to the shared version.
+      # Anchor and the Metaplex crates are on the Solana 3 crates. A dependency
+      # that asked for another major of `solana-program` would bring a second
+      # Solana SDK next to them.
       - name: One Solana SDK in Cargo.lock
         run: test "$(grep -cxF 'name = "solana-program"' Cargo.lock)" = 1
 
@@ -126,8 +126,9 @@ jobs:
           if-no-files-found: error
 
       # LiteSVM, in-process: the programs from the build above plus the
-      # fixtures in programs/*/tests/fixtures. The `interface` tests hold the
-      # IDL of record, the event document and the Rust client to the program.
+      # fixtures in programs/raffles/tests/fixtures. The `interface` tests
+      # hold the IDL of record, the event document and the Rust client to the
+      # program.
       - run: cargo test --workspace
 
   # The PIG-114 spike's devnet driver. It is its own workspace (see its

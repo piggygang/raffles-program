@@ -24,3 +24,5 @@ And two that the PIG-133 claim spike's dump script read at slot 467373812, copie
 | `girl_gang_metadata.json` | `EeXZ1TeLuBTfDh3VA1uMx1b7WD13984Pf28xQ7fZE3gM` | Token Metadata's account for Girl Gang #1310, the mint `Dk1cJAAYPMa6Y39Qs31Jo8EofTJqJFFE62FXDdtyRQmN` |
 
 `stand-ins/` isn't written here: `scripts/fixtures/localnet.sh` dumps the fixture set's stand-ins and look-alikes into it, with a README of its own.
+
+Nor is `orao/`: `scripts/dump-orao-fixtures.sh` dumps devnet's ORAO VRF program and its accounts into it, with a README of its own.

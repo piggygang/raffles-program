@@ -94,6 +94,8 @@ trap 'rm -rf "$staging"' EXIT
   done
   echo
   echo "\`stand-ins/\` isn't written here: \`scripts/fixtures/localnet.sh\` dumps the fixture set's stand-ins and look-alikes into it, with a README of its own."
+  echo
+  echo "Nor is \`orao/\`: \`scripts/dump-orao-fixtures.sh\` dumps devnet's ORAO VRF program and its accounts into it, with a README of its own."
 } >"$staging/README.md"
 mv "$staging"/* "$dir"/
 echo "Wrote $dir:"

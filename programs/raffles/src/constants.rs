@@ -1,8 +1,8 @@
 //! PDA seed prefixes, the timers the spec fixes, the limits that size the
-//! accounts and the arguments, what the draw fee is made of, and the one
-//! address the program reads that isn't its own. `#[constant]` also publishes
-//! a value in the IDL, which knows no `usize`, so what clients need has a
-//! sized type.
+//! accounts and the arguments, what the draw fee and a draw's VRF seed are
+//! made of, and the one address the program reads that isn't its own or its
+//! VRF provider's. `#[constant]` also publishes a value in the IDL, which
+//! knows no `usize`, so what clients need has a sized type.
 
 use anchor_lang::{prelude::*, solana_program::bpf_loader_upgradeable};
 
@@ -126,11 +126,41 @@ pub const VRF_REQUEST_FEE_LAMPORTS: u64 = 500_000;
 #[constant]
 pub const VRF_REQUEST_SPACE: u16 = 749;
 
+// A draw's VRF seed: what `request_draw` asks the provider's randomness for
+// (`Raffle::draw_seed`).
+
+/// What a draw's VRF seed starts with. The seed is the sha256 of this, the
+/// raffle's address, the request's number and the hash of a recent slot, so
+/// it is this program's seed for that request and nothing else's. It is the
+/// start of a hash's input, and of no address.
+#[constant]
+pub const VRF_SEED_PREFIX: &[u8] = b"raffle-draw";
+
+/// How recent the slot is whose hash a request mixes into its seed: one of
+/// this many newest entries of the SlotHashes sysvar, which has one for each
+/// block. It is as long as the blockhash of the read that named the slot is
+/// good for, so a request that names the newest slot of a read, with that
+/// read's blockhash, lapses with its transaction, and not before:
+///
+/// - A block takes a transaction while its blockhash is one of the 151
+///   newest: of ages 0 to `MAX_PROCESSING_AGE`, which is 150, where 0 is the
+///   block before it.
+/// - A read of the chain gives the blockhash of the block it reads, and that
+///   block's SlotHashes, whose newest entry is the block before.
+///
+/// So the newest slot of a read is the 152nd newest entry in the last block
+/// that takes the read's blockhash. Nobody knows a seed for longer than that
+/// before its request lands.
+#[constant]
+pub const VRF_SEED_SLOT_WINDOW: u8 = 152;
+
 #[cfg(test)]
 mod tests {
     use {
         super::*,
-        crate::state::testing::{assert_table, grouped, INSTRUCTIONS},
+        crate::state::testing::{assert_table, doc_says, grouped, INSTRUCTIONS},
+        anchor_lang::solana_program::clock::MAX_PROCESSING_AGE,
+        solana_slot_hashes::MAX_ENTRIES,
     };
 
     const SEEDS: [&[u8]; 7] = [
@@ -218,23 +248,33 @@ mod tests {
             ("DRAW_FEE_REQUESTS", u64::from(DRAW_FEE_REQUESTS)),
             ("VRF_REQUEST_FEE_LAMPORTS", VRF_REQUEST_FEE_LAMPORTS),
             ("VRF_REQUEST_SPACE", u64::from(VRF_REQUEST_SPACE)),
+            ("VRF_SEED_SLOT_WINDOW", u64::from(VRF_SEED_SLOT_WINDOW)),
         ]
         .map(|(name, value)| format!("| `{name}` | {} |", grouped(value)));
 
         assert_table("## 6. Constants", "", &rows);
     }
 
-    /// The rent in the draw fee is of the account ORAO allocates for a
-    /// request before it is fulfilled, its discriminator included: ORAO's own
-    /// figure, which this build is held to. ORAO's fee is in its network
-    /// state, a cluster's account: 500,000 lamports on mainnet when PIG-114
-    /// read it.
+    /// A slot named for a seed is good for as long as the blockhash of the
+    /// read that named it: a blockhash's 151 ages, 0 to `MAX_PROCESSING_AGE`,
+    /// and one block more, between a read's blockhash and its newest slot.
+    /// `vrf.rs` compares the two block by block. The sysvar keeps more
+    /// entries than that.
     #[test]
-    fn a_requests_space_is_what_orao_allocates_for_a_pending_request() {
-        assert_eq!(
-            usize::from(VRF_REQUEST_SPACE),
-            8 + orao_solana_vrf::state::RandomnessV2::PENDING_SIZE
-        );
+    fn a_named_slot_is_good_for_as_long_as_the_blockhash_of_its_read() {
+        assert_eq!(usize::from(VRF_SEED_SLOT_WINDOW), MAX_PROCESSING_AGE + 2);
+        assert!(usize::from(VRF_SEED_SLOT_WINDOW) < MAX_ENTRIES);
+    }
+
+    /// The seed's prefix is in the IDL, and both documents spell it out. It
+    /// starts a hash's input and no address, so it isn't among `SEEDS`.
+    #[test]
+    fn the_documents_give_the_vrf_seeds_prefix() {
+        assert_eq!(VRF_SEED_PREFIX, b"raffle-draw");
+        let prefix = format!("`b\"{}\"`", std::str::from_utf8(VRF_SEED_PREFIX).unwrap());
+        assert!(doc_says(&prefix), "{prefix}");
+        assert!(INSTRUCTIONS.says(&prefix), "{prefix}");
+        assert!(!SEEDS.contains(&VRF_SEED_PREFIX));
     }
 
     #[test]

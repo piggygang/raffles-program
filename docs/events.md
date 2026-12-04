@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus (section 7). Every other one lands with its instruction's issue. |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request (section 7). Every other one lands with its instruction's issue. |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -231,9 +231,9 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 | 40 | `total_entries` | `u32` | 4 | What the draw picks from. The entries are final from the first request on. |
 | 44 | `draw_requested_at` | `i64` | 8 | Cluster time of the first request, the same in every later one. The break-glass delay counts from it. |
 | 52 | `vrf_requests` | `u32` | 4 | Requests so far, this one included: 1 for the first |
-| 56 | `vrf_requested_slot` | `u64` | 8 | Slot of this request |
-| 64 | `vrf_seed` | `[u8; 32]` | 32 | Seed of this request, the only one the draw accepts from here on |
-| 96 | `vrf_request` | `Pubkey` | 32 | The VRF provider's request account for `vrf_seed`: where the randomness and its proof will be |
+| 56 | `vrf_requested_slot` | `u64` | 8 | The slot this request ran in. The slot whose hash its seed mixes in is the instruction's argument, and an earlier one. |
+| 64 | `vrf_seed` | `[u8; 32]` | 32 | Seed of this request, the only one the draw accepts from here on: the sha256 of the raffle, `vrf_requests` and a recent slot's hash, after a prefix ([account model](account-model.md), section 6) |
+| 96 | `vrf_request` | `Pubkey` | 32 | The VRF provider's request account for `vrf_seed`: where the randomness and its proof will be. ORAO's, at `[b"orao-vrf-randomness-request", vrf_seed]` under ORAO's program. |
 | | **total** | | **128** | |
 
 ### WinnerDrawn
@@ -333,7 +333,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 - **A raffle, for good.** `RaffleCreated` has what the Raffle account holds from create and never changes, plus the description, which the account doesn't hold. The rules page reads `rules_uri`, `rules_hash`, `title` and `prize_amount` from it once the account is closed (rules §3).
 - **The same values in instruction data.** A create's arguments carry the title, the description, `rules_uri` and `rules_hash` too, so they can be read from either place. A reader that takes the events needs to decode no instruction.
 - **Entries.** Each `EntriesClaimed` gives the receipts (`raffle`, each of `nfts`, `wallet`), the range the position gained, and the position's and the raffle's totals after it. The wallet's ranges are every claim's `range` with a `count` above zero, and its entries what they count: its `entries_claimed`, and the raffle's bonus once `bonus_awarded` is set.
-- **The draw.** `DrawRequested` has every attempt, and `WinnerDrawn` the result. Anyone can check it: `winner_index` is the first 8 bytes of `vrf_randomness` as a little-endian `u64`, modulo `total_entries`, and one of the winner's ranges holds it.
+- **The draw.** `DrawRequested` has every attempt, and `WinnerDrawn` the result. Anyone can check it: `winner_index` is the first 8 bytes of `vrf_randomness` as a little-endian `u64`, modulo `total_entries`, and one of the winner's ranges holds it. The randomness is what ORAO's authorities answered for `vrf_seed`, in the account that `vrf_request` names: the program created that account with the request, so no answer existed before the raffle was bound to it ([instructions](instructions.md), section 3).
 - **Who took the prize.** `PrizeClaimed` is the winner's claim. `PrizeReclaimed` is one of three returns to the creator:
 
   | `state` | A `WinnerDrawn` came before | Why the prize went back |
@@ -396,8 +396,10 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - The claim's tests measure the real instruction, with the position, the receipts and the event: 400 bytes before the first NFT, 100 for each Token Metadata NFT and 67 for each Core asset, which is that rule to the byte ([instructions](instructions.md), section 3). They hold PIG-133's three batches to it: 8 Token Metadata NFTs, 12 Core assets, and its mix of 6 and 3.
   - With the receipts and the event, a claim of 8 Token Metadata NFTs used about 67,700 compute units in the tests, and one of 10 Core assets about 73,200: before the 1,500 units that each further try for a bump adds, which vary from one claim to the next (PIG-133 §4.4).
 - **The draw (PIG-83, PIG-146, PIG-152).**
-  - Every request emits `DrawRequested`, with the same `draw_requested_at`.
-  - `vrf_request` is the provider's request account in both events: ORAO's, derived from `vrf_seed`.
+  - Landed: `request_draw` emits `DrawRequested` for a raffle's first request, once ORAO has the request. Its `vrf_requests` is 1, and every field named like one of the Raffle's is read from the Raffle as the request left it ([instructions](instructions.md), section 3).
+  - Every request emits `DrawRequested`, with the same `draw_requested_at`: a later one is PIG-152's.
+  - `vrf_request` is the provider's request account in both events: ORAO's, derived from `vrf_seed`. The program derives the address itself, and takes no other account for it.
+  - A request that fails emits nothing: the raffle stays Active.
   - `WinnerDrawn` is emitted by the instruction that moves the raffle to Drawn. If PIG-146 splits `fulfill_draw` from finalize, the first of the two emits nothing.
 - **`cancel_raffle` (PIG-152).** One event for both edges. The break-glass cancel is the one whose raffle had a `DrawRequested`.
 - **`claim_prize` and `reclaim_prize` (PIG-82).** `amount` is what left the escrow, not `prize_amount`. For a Core prize it is 1.

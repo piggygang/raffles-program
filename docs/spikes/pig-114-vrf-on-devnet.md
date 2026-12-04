@@ -100,6 +100,13 @@ Measured on LiteSVM (Agave 4.2 runtime) for the spike's instructions. The real o
 
 The spike program, `programs/vrf-spike`, already has the shape of the two draw instructions.
 
+**What PIG-83 made of these notes (2026-12-04).** `request_draw` landed in the raffles program on them, with two changes ([instructions](../instructions.md), sections 3 and 8):
+
+- **The slot.** The seed mixes in the hash of a slot that the caller names, one of the 152 newest, and not the hash of the newest one. No client knows the newest hash of the slot its transaction lands in, so point 2 under "Entropy from after the close" can't be driven as it stands.
+- **A request that exists.** The program refuses it, where the notes adopt it. With a slot's hash in the seed, a seed that somebody asked ORAO for first is replaced by the next slot's. Adopting it would let whoever sends `request_draw` look at ORAO's answer before the raffle is bound to it. The second and third assumption of point 3 fall away with that.
+
+The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` and the re-request, which are PIG-146's and PIG-152's.
+
 - **Who pays.** Each raffle gets a vault: a PDA without data, funded with the creator's draw fee at `create_raffle`. The program signs for the vault in the `request_v2` CPI, so `request_draw` is permissionless and the crank pays only its transaction fee, as spec §8 wants. Fulfillment refunds come back to the vault, and `close_raffle` returns what is left.
 - **The draw fee.** Budget for the worst case, every attempt pending at once. A re-request happens because the previous request hasn't been fulfilled, so that request still holds its full pending rent.
   - Per attempt: ORAO's fee plus 4,455,160 lamports of pending rent.
@@ -120,7 +127,7 @@ The spike program, `programs/vrf-spike`, already has the shape of the two draw i
   - Then `winner_index = u64::from_le_bytes(randomness[..8]) % total_entries`, as spec §8 already says. The randomness is now 64 bytes, of which the first 8 are used.
 - **Re-request (E-D4).** After the retry timeout, `request_draw` moves to the next attempt's seed, but only while the current request is still unfulfilled. Once it is fulfilled, the draw has to settle with that result, or a crank could discard a winner it doesn't like by re-requesting. `fulfill_draw` accepts only the latest seed. The slowest observed fulfillment took 131 slots, under a minute, so a retry timeout of a few minutes leaves ample margin. The spike skips the fulfillment check and re-requests whenever asked.
 - **Compute limits.** About 23k CU for the spike's request and 7k for consume, before the real instructions' own work. Set the limits from measurements in PIG-83.
-- **Dependencies.** `programs/raffles` still depends on `switchboard-on-demand`. Replace it with `orao-solana-vrf` (`default-features = false, features = ["cpi"]`). That also removes the `getrandom` workaround, which only Switchboard needed.
+- **Dependencies.** `programs/raffles` still depends on `switchboard-on-demand`. Replace it with `orao-solana-vrf` (`default-features = false, features = ["cpi"]`). That also removes the `getrandom` workaround, which only Switchboard needed. PIG-83 did both.
 
 ## 4. What this means for the crank (PIG-160)
 
@@ -156,7 +163,7 @@ anchor build --ignore-keys
 cargo test -p vrf-spike
 ```
 
-They run against `programs/vrf-spike/tests/fixtures`, the devnet ORAO program and its network state, which `scripts/dump-vrf-spike-fixtures.sh` refreshes.
+They run against `programs/raffles/tests/fixtures/orao`, the devnet ORAO program and its network state, which `scripts/dump-orao-fixtures.sh` refreshes. The fixtures moved there with PIG-83: the raffles program's `draw` tests run the same ORAO.
 
 ### 6.2 Passive observation
 
