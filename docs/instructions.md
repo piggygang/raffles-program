@@ -1107,6 +1107,7 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - A position's eleventh range is for the claim that adds the bonus and no entry of an NFT's. `MAX_ENTRY_CAP` and `MAX_ENTRY_RANGES` move together: a higher cap needs larger positions ([account model](account-model.md), section 9).
   - `Config` keeps `entry_cap + full_gang_bonus` within a `u8`, which is what one range counts. A raffle's cap is at most its config's, and its bonus is its config's, so the same holds for every raffle.
   - The draw reads ranges, and nothing of the bonus: an entry of the bonus is an index like any other (PIG-83, PIG-146).
+  - No position has the full set without the bonus. The build before this one kept `collections_seen` and added nothing, and no cluster ran it: `deployments.json` records no deployment, so there is no position to reconcile. One that it had written would get the bonus with its wallet's next claim under the cap, and never at the cap, where no claim of its wallet's fits any more.
 - **The claim spike is gone (PIG-145).**
   - `programs/claim-spike` prototyped the claim for PIG-133, and stayed while it was the only `claim_entries` with the Full Gang bonus. The claim here is whole now, and stricter than the spike's in each of its parts (section 8).
   - Its findings stay: `docs/spikes/pig-133-claim-entries-budget.md`. The numbers there are the spike's. The `claim` tests measure the real claim's bytes and its compute (section 10).

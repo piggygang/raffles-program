@@ -1354,6 +1354,61 @@ mod tests {
         assert_eq!(entered.range.count, u8::MAX);
     }
 
+    /// The bonus is evaluated with every claim, against the set and the
+    /// flag (spec E-E7), so a position that has the set without the bonus
+    /// gets it with its wallet's next claim. No claim leaves a position that
+    /// way, and none could at the cap, where no claim fits: the build before
+    /// the bonus kept the set and added nothing, and no cluster ran it
+    /// (`deployments.json`).
+    #[test]
+    fn a_position_with_the_set_and_no_bonus_gets_it_with_its_next_claim() {
+        let without_the_bonus = |entries: usize| {
+            let mut position = opened();
+            position
+                .enter(&vec![SOL_GANG; entries], CAP, BONUS, 0)
+                .unwrap();
+            position.collections_seen = FULL_GANG;
+            assert!(!position.bonus_awarded);
+            position
+        };
+
+        let mut under_the_cap = without_the_bonus(3);
+        let entered = under_the_cap.enter(&[SOL_GANG], CAP, BONUS, 3).unwrap();
+        assert_eq!(
+            entered,
+            Entered {
+                range: EntryRange {
+                    start: 3,
+                    count: 1 + BONUS
+                },
+                bonus_entries: BONUS
+            }
+        );
+        assert!(under_the_cap.bonus_awarded);
+        // And once: the claim after it adds its entry alone.
+        let entered = under_the_cap.enter(&[GIRL_GANG], CAP, BONUS, 7).unwrap();
+        assert_eq!((entered.range.count, entered.bonus_entries), (1, 0));
+
+        let at_the_cap = without_the_bonus(10);
+        for claim in [
+            vec![],
+            vec![SOL_GANG],
+            vec![GIRL_GANG, PIGGY_GANG],
+            claim_of([1, 1, 1]),
+        ] {
+            let mut position = at_the_cap.clone();
+            let entered = position.enter(&claim, CAP, BONUS, 10);
+            if claim.is_empty() {
+                // The one claim that fits is the one without an NFT, which
+                // `claim_entries` refuses before it gets here.
+                assert_eq!(entered.unwrap().bonus_entries, BONUS);
+            } else {
+                assert_error(entered, RaffleError::EntryCapExceeded);
+                assert_eq!(position, at_the_cap);
+            }
+        }
+    }
+
     /// The rule of [`EntryPosition::admits`], as the claim spike had it
     /// (PIG-133 §6), NFT by NFT: an NFT is an entry while the allowance
     /// lasts, and past it an NFT has to be of a collection that nothing
