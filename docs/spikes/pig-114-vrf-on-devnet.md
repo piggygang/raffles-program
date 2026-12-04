@@ -102,7 +102,7 @@ The spike program, `programs/vrf-spike`, already has the shape of the two draw i
 
 **What PIG-83 made of these notes (2026-12-04).** `request_draw` landed in the raffles program on them, with two changes ([instructions](../instructions.md), sections 3 and 8):
 
-- **The slot.** The seed mixes in the hash of a slot that the caller names, one of the 150 newest, and not the hash of the newest one. No client knows the newest hash of the slot its transaction lands in, so point 2 under "Entropy from after the close" can't be driven as it stands.
+- **The slot.** The seed mixes in the hash of a slot that the caller names, one of the 152 newest, and not the hash of the newest one. No client knows the newest hash of the slot its transaction lands in, so point 2 under "Entropy from after the close" can't be driven as it stands.
 - **A request that exists.** The program refuses it, where the notes adopt it. With a slot's hash in the seed, a seed that somebody asked ORAO for first is replaced by the next slot's. Adopting it would let whoever sends `request_draw` look at ORAO's answer before the raffle is bound to it. The second and third assumption of point 3 fall away with that.
 
 The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` and the re-request, which are PIG-146's and PIG-152's.

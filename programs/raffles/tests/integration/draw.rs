@@ -682,14 +682,17 @@ fn a_requests_seed_is_the_raffles_own_for_the_slot_it_names() {
     }
 }
 
-/// A request names a slot whose hash the SlotHashes sysvar has among its 150
-/// newest entries, which is one for each of the last 150 blocks. That is how
-/// long a transaction's blockhash is good for: a request that names the
-/// newest slot its sender saw goes through 149 blocks later, when the slot is
-/// the last of the window, and no longer after one block more.
+/// A request names a slot whose hash the SlotHashes sysvar has among its 152
+/// newest entries, which is one for each of the last 152 blocks. That is as
+/// long as the blockhash of the read that named the slot is good for. A read
+/// at a block gives that block's blockhash, with the block's SlotHashes,
+/// whose newest entry is the block before. A block takes a transaction while
+/// its blockhash is one of the 151 newest, ages 0 to 150, so the read's
+/// blockhash is last taken 151 blocks after the read: then the slot it named
+/// is the last of the window, and one block later neither is taken.
 #[test]
-fn a_request_names_one_of_the_150_newest_slots_with_a_hash() {
-    assert_eq!(WINDOW, 150);
+fn a_request_names_one_of_the_152_newest_slots_with_a_hash() {
+    assert_eq!(WINDOW, 152);
     let mut draw = Draw::new();
     let other = draw.another_raffle(NONCE + 1);
     draw.enter(1);
@@ -699,17 +702,21 @@ fn a_request_names_one_of_the_150_newest_slots_with_a_hash() {
     let first = draw.instruction(named);
     let second = request_draw(&draw.accounts_of(other, named), named);
 
-    // 149 blocks on, the slot is the 150th newest.
-    draw.test.make_blocks(149);
+    // The read is of the block after the named slot, whose blockhash it
+    // gives. 151 blocks on, that blockhash is of age 150, the last that a
+    // block takes, and the named slot is the 152nd newest.
+    draw.test.make_blocks(151);
     let slots = draw.test.hashed_slots();
     assert_eq!(slots.len(), 512);
+    assert_eq!(slots[WINDOW - 2], named + 1);
     assert_eq!(slots[WINDOW - 1], named);
     let event: DrawRequested = draw.test.send(&[first], &[]).event();
     assert_eq!(event.vrf_seed, draw.seed(named));
-    assert_eq!(event.vrf_requested_slot, named + 150);
+    assert_eq!(event.vrf_requested_slot, named + 152);
 
-    // One block more, and it is the 151st: the same request, for the other
-    // raffle, has lapsed. The sysvar still has the slot's hash.
+    // One block more, and it is the 153rd: the same request, for the other
+    // raffle, has lapsed with the read's blockhash. The sysvar still has the
+    // slot's hash.
     draw.test.make_blocks(1);
     assert_eq!(draw.test.hashed_slots()[WINDOW], named);
     assert!(draw.test.slot_hash(named).is_some());
@@ -769,7 +776,7 @@ fn a_slot_outside_the_window_is_refused() {
 
 /// A slot in which no block was made has no hash, and can't be named. The
 /// window counts blocks, and not slot numbers: on a chain whose leaders miss
-/// three slots in four, the 150th newest block is 596 slots back, and
+/// three slots in four, the 152nd newest block is 604 slots back, and
 /// counts.
 #[test]
 fn the_window_counts_blocks_and_a_skipped_slot_has_no_hash() {
@@ -790,7 +797,7 @@ fn the_window_counts_blocks_and_a_skipped_slot_has_no_hash() {
     }
 
     let last = slots[WINDOW - 1];
-    assert_eq!(slots[0] - last, 4 * 149);
+    assert_eq!(slots[0] - last, 4 * 151);
     let event: DrawRequested = draw.request(last).event();
     assert_eq!(event.vrf_seed, draw.seed(last));
 }
@@ -1453,7 +1460,10 @@ fn orao_answers_a_request_and_returns_its_spare_rent_to_the_vault() {
     let drawing = draw.raffle_account();
     let vault = draw.vault();
     let quorum = draw.orao.quorum();
-    assert!(quorum >= 2, "the pending checks need at least one answer below quorum");
+    assert!(
+        quorum >= 2,
+        "the pending checks need at least one answer below quorum"
+    );
 
     // Below the quorum the request is pending, and holds the answers so far.
     for authority in 0..quorum - 1 {

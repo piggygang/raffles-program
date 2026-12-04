@@ -138,12 +138,21 @@ pub const VRF_SEED_PREFIX: &[u8] = b"raffle-draw";
 
 /// How recent the slot is whose hash a request mixes into its seed: one of
 /// this many newest entries of the SlotHashes sysvar, which has one for each
-/// block. It is how many blocks a transaction's blockhash is good for, so a
-/// request that names the newest slot its sender saw lapses with its
-/// transaction, and not before. Nobody knows a seed for longer than that
+/// block. It is as long as the blockhash of the read that named the slot is
+/// good for, so a request that names the newest slot of a read, with that
+/// read's blockhash, lapses with its transaction, and not before:
+///
+/// - A block takes a transaction while its blockhash is one of the 151
+///   newest: of ages 0 to `MAX_PROCESSING_AGE`, which is 150, where 0 is the
+///   block before it.
+/// - A read of the chain gives the blockhash of the block it reads, and that
+///   block's SlotHashes, whose newest entry is the block before.
+///
+/// So the newest slot of a read is the 152nd newest entry in the last block
+/// that takes the read's blockhash. Nobody knows a seed for longer than that
 /// before its request lands.
 #[constant]
-pub const VRF_SEED_SLOT_WINDOW: u8 = 150;
+pub const VRF_SEED_SLOT_WINDOW: u8 = 152;
 
 #[cfg(test)]
 mod tests {
@@ -246,12 +255,14 @@ mod tests {
         assert_table("## 6. Constants", "", &rows);
     }
 
-    /// A slot named for a seed is good for as long as a blockhash is: a
-    /// transaction that takes both from one read of the chain lapses as one.
-    /// The sysvar keeps more entries than that.
+    /// A slot named for a seed is good for as long as the blockhash of the
+    /// read that named it: a blockhash's 151 ages, 0 to `MAX_PROCESSING_AGE`,
+    /// and one block more, between a read's blockhash and its newest slot.
+    /// `vrf.rs` compares the two block by block. The sysvar keeps more
+    /// entries than that.
     #[test]
-    fn a_named_slot_is_good_for_as_long_as_a_blockhash() {
-        assert_eq!(usize::from(VRF_SEED_SLOT_WINDOW), MAX_PROCESSING_AGE);
+    fn a_named_slot_is_good_for_as_long_as_the_blockhash_of_its_read() {
+        assert_eq!(usize::from(VRF_SEED_SLOT_WINDOW), MAX_PROCESSING_AGE + 2);
         assert!(usize::from(VRF_SEED_SLOT_WINDOW) < MAX_ENTRIES);
     }
 

@@ -337,7 +337,7 @@ The seven seed prefixes of section 2 are constants too, `CONFIG_SEED` to `RECEIP
 | `DRAW_FEE_REQUESTS` | 3 | Randomness requests the draw fee pays for, all pending at once, at the rent of the create |
 | `VRF_REQUEST_FEE_LAMPORTS` | 500,000 | What the draw fee holds for the provider's fee, per request: ORAO's on mainnet (PIG-114 §2.3) |
 | `VRF_REQUEST_SPACE` | 749 | Bytes of the provider's request account while it is pending: the rent the vault pays per request |
-| `VRF_SEED_SLOT_WINDOW` | 150 | How recent the slot is whose hash a request's seed mixes in: one of this many newest entries of the SlotHashes sysvar. As many blocks as a blockhash is good for. |
+| `VRF_SEED_SLOT_WINDOW` | 152 | How recent the slot is whose hash a request's seed mixes in: one of this many newest entries of the SlotHashes sysvar. As long as the blockhash of the read that named the slot is good for. |
 
 The three timers are constants, not `Config` values, so none can change under a raffle that is already running (spec §15, "claim expiry").
 

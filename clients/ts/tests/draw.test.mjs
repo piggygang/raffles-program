@@ -85,5 +85,5 @@ test("a draw's request account is ORAO's for the seed", async () => {
   });
   assert.equal(request.accounts.find((account) => account.name === "vrf_network_state").address, networkState);
   // The window that a named slot has to be in is among the constants.
-  assert.equal(client.VRF_SEED_SLOT_WINDOW, 150);
+  assert.equal(client.VRF_SEED_SLOT_WINDOW, 152);
 });

@@ -48,7 +48,7 @@ A raffle's winner is drawn from randomness that [ORAO VRF](https://github.com/or
 | solana-verify (deploys only; needs Docker) | 0.5.2 | `.github/workflows/ci.yml` |
 | Node (the TypeScript client only) | 24.19.0 | `.github/workflows/ci.yml` |
 
-The scripts for versions, deployments and the drift check also need `jq`.
+The scripts for versions, deployments and the drift check also need `jq`, and `scripts/dump-orao-fixtures.sh` needs `jq` and `bc`.
 
 CI checks that the Anchor and Solana pins agree. To install:
 

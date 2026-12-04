@@ -3943,13 +3943,22 @@
       "docs": [
         "How recent the slot is whose hash a request mixes into its seed: one of",
         "this many newest entries of the SlotHashes sysvar, which has one for each",
-        "block. It is how many blocks a transaction's blockhash is good for, so a",
-        "request that names the newest slot its sender saw lapses with its",
-        "transaction, and not before. Nobody knows a seed for longer than that",
+        "block. It is as long as the blockhash of the read that named the slot is",
+        "good for, so a request that names the newest slot of a read, with that",
+        "read's blockhash, lapses with its transaction, and not before:",
+        "",
+        "- A block takes a transaction while its blockhash is one of the 151",
+        "newest: of ages 0 to `MAX_PROCESSING_AGE`, which is 150, where 0 is the",
+        "block before it.",
+        "- A read of the chain gives the blockhash of the block it reads, and that",
+        "block's SlotHashes, whose newest entry is the block before.",
+        "",
+        "So the newest slot of a read is the 152nd newest entry in the last block",
+        "that takes the read's blockhash. Nobody knows a seed for longer than that",
         "before its request lands."
       ],
       "type": "u8",
-      "value": "150"
+      "value": "152"
     }
   ]
 }

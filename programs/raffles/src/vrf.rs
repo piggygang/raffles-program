@@ -105,6 +105,7 @@ mod tests {
     use {
         super::*,
         crate::{constants::VRF_REQUEST_SPACE, state::testing::INSTRUCTIONS},
+        anchor_lang::solana_program::clock::MAX_PROCESSING_AGE,
         solana_sha256_hasher::hashv,
         solana_slot_hashes::MAX_ENTRIES,
     };
@@ -227,6 +228,51 @@ mod tests {
             assert_eq!(recent_slot_hash(&data, slot - 1), None, "{block}");
         }
         assert_eq!(recent_slot_hash(&data, newest - 2 * WINDOW), None);
+    }
+
+    /// The window against the age of a blockhash, block by block.
+    ///
+    /// A block takes a transaction while its blockhash is one of the 151
+    /// newest: of ages 0 to `MAX_PROCESSING_AGE`, where 0 is the block before
+    /// it. A read of the chain at a block gives that block's blockhash, and
+    /// its SlotHashes, whose newest entry is the block before: the slot that
+    /// a request names. In every block after the read, the request finds its
+    /// slot's hash exactly while the block takes the read's blockhash, also
+    /// on a chain that misses slots.
+    ///
+    /// The rule for a blockhash is Agave's, as a local validator of the
+    /// pinned version showed: a blockhash read at `processed` at block height
+    /// h was taken up to block height h + 151, one past the
+    /// `lastValidBlockHeight` that the RPC gave with it.
+    #[test]
+    fn a_named_slot_lapses_with_the_blockhash_of_its_read() {
+        let max_age = u64::try_from(MAX_PROCESSING_AGE).unwrap();
+        for skipped in [0, 1, 3] {
+            // The slot of the block at each height.
+            let slot_of = |height: u64| height * (skipped + 1);
+            let read = 600;
+            let named = slot_of(read - 1);
+            let mut last = None;
+            for landing in read + 1..read + max_age + 10 {
+                // The landing block's sysvar: an entry for each block before
+                // it, the newest first.
+                let data = sysvar((landing - 512..landing).map(slot_of));
+                // The age of the read's blockhash in the landing block.
+                let taken = landing - 1 - read <= max_age;
+                assert_eq!(
+                    recent_slot_hash(&data, named).is_some(),
+                    taken,
+                    "a block {} after the read, every {skipped} slots skipped",
+                    landing - read
+                );
+                if taken {
+                    last = Some(landing);
+                }
+            }
+            // The last block to take the read's blockhash is 151 after it,
+            // and there the named slot is the 152nd newest entry.
+            assert_eq!(last, Some(read + max_age + 1));
+        }
     }
 
     /// A young chain's sysvar has fewer entries than the window, and each of
