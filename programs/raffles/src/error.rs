@@ -99,6 +99,14 @@ pub enum RaffleError {
     InvalidCoreAsset,
     #[msg("the NFT's Core asset has a plugin the program doesn't know")]
     NftUnknownPlugin,
+    #[msg("a raffle's creator can't enter its own raffle")]
+    CreatorCannotEnter,
+    #[msg("the claim has more NFTs than the wallet can still enter under the raffle's entry cap")]
+    EntryCapExceeded,
+    #[msg("the NFT has already entered this raffle")]
+    NftAlreadyEntered,
+    #[msg("the raffle can't count another entry or entry account")]
+    RaffleFull,
 }
 
 #[cfg(test)]
@@ -156,6 +164,10 @@ mod tests {
         RaffleError::ClaimAccountsLeftOver,
         RaffleError::InvalidCoreAsset,
         RaffleError::NftUnknownPlugin,
+        RaffleError::CreatorCannotEnter,
+        RaffleError::EntryCapExceeded,
+        RaffleError::NftAlreadyEntered,
+        RaffleError::RaffleFull,
     ];
 
     #[test]
@@ -197,5 +209,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::ClaimAccountsLeftOver), 6043);
         assert_eq!(u32::from(RaffleError::InvalidCoreAsset), 6044);
         assert_eq!(u32::from(RaffleError::NftUnknownPlugin), 6045);
+        assert_eq!(u32::from(RaffleError::CreatorCannotEnter), 6046);
+        assert_eq!(u32::from(RaffleError::RaffleFull), 6049);
     }
 }

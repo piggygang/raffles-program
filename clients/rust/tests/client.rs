@@ -8,7 +8,10 @@
 use {
     anchor_lang::{
         prelude::Pubkey,
-        solana_program::instruction::{AccountMeta, Instruction},
+        solana_program::{
+            instruction::{AccountMeta, Instruction},
+            system_program,
+        },
         Discriminator, Event, InstructionData, ToAccountMetas,
     },
     raffles_client::{client, events, parsers, pda, read_event, types, EVENT_TAG, ID, IDL},
@@ -181,6 +184,7 @@ fn the_program_data_address_is_the_one_the_idl_gives_init_config() {
 fn the_seed_prefixes_are_the_idls_constants() {
     let raffle = Pubkey::new_from_array([7; 32]);
     let wallet = Pubkey::new_from_array([8; 32]);
+    let nft = Pubkey::new_from_array([9; 32]);
 
     assert_eq!(
         pda::config(),
@@ -189,6 +193,17 @@ fn the_seed_prefixes_are_the_idls_constants() {
     assert_eq!(
         pda::entry_position(&raffle, &wallet),
         Pubkey::find_program_address(&[b"position", raffle.as_ref(), wallet.as_ref()], &ID)
+    );
+    // No instruction names a receipt among its own accounts, so the IDL
+    // derives no address to hold this one to: its prefix is the IDL's
+    // constant.
+    assert_eq!(
+        pda::entry_receipt(&raffle, &nft),
+        Pubkey::find_program_address(&[b"receipt", raffle.as_ref(), nft.as_ref()], &ID)
+    );
+    assert_ne!(
+        pda::entry_receipt(&raffle, &nft),
+        pda::entry_receipt(&nft, &raffle)
     );
 }
 
@@ -365,24 +380,29 @@ fn the_accounts_of_create_core_raffle_are_where_the_idl_derives_them() {
 
 /// `claim_entries` takes `Config` at its one address, and the raffle at the
 /// address of the raffle's own creator and nonce: an address made of the
-/// account's own fields, as a prize's entry is, which the caller passes.
-/// Those are all the IDL knows. Each NFT of a claim brings its accounts after
-/// the instruction's own, and a caller appends them to what the client
-/// builds.
+/// account's own fields, as a prize's entry is, which the caller passes. The
+/// wallet's position derives from the raffle and the wallet, so a client
+/// places it. Those are all the IDL knows. Each NFT of a claim brings its
+/// accounts after the instruction's own, its receipt last, and a caller
+/// appends them to what the client builds.
 #[test]
 fn the_accounts_of_claim_entries_are_its_own_and_a_callers_nfts() {
     let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
     let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
-    let (creator, nonce) = (key(7), 0x0807_0605_0403_0201_u64);
+    let (creator, nonce, wallet) = (key(7), 0x0807_0605_0403_0201_u64, key(1));
+    let (raffle, _) = pda::raffle(&creator, nonce);
     let value = |path: &str| match path {
         "raffle.creator" => creator.to_bytes().to_vec(),
         "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        "raffle" => raffle.to_bytes().to_vec(),
+        "wallet" => wallet.to_bytes().to_vec(),
         other => panic!("no value for {other}"),
     };
     let at = |account: &str| derived(&idl, "claim_entries", account, &value);
 
     assert_eq!(at("config"), pda::config());
     assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+    assert_eq!(at("entry_position"), pda::entry_position(&raffle, &wallet));
 
     let listed: Vec<&str> = idl["instructions"]
         .as_array()
@@ -397,34 +417,52 @@ fn the_accounts_of_claim_entries_are_its_own_and_a_callers_nfts() {
         .collect();
     assert_eq!(
         listed,
-        ["wallet", "config", "raffle", "event_authority", "program"]
+        [
+            "wallet",
+            "config",
+            "raffle",
+            "entry_position",
+            "system_program",
+            "event_authority",
+            "program"
+        ]
     );
 
     // A claim with a Token Metadata NFT under the raffle's first rule, and a
     // Core asset under its third: the wallet's token account and the mint's
     // metadata, then the asset, which nobody writes and nobody signs for.
-    let (wallet, raffle, token_account, mint, asset) = (
-        key(1),
-        pda::raffle(&creator, nonce).0,
-        key(2),
-        key(3),
-        key(4),
-    );
+    // After each NFT's own accounts comes its receipt, which the claim
+    // creates: writable, at the address of the raffle and the NFT.
+    let (token_account, mint, asset) = (key(2), key(3), key(4));
     let mut accounts = client::accounts::ClaimEntries {
         wallet,
         config: pda::config().0,
         raffle,
+        entry_position: pda::entry_position(&raffle, &wallet).0,
+        system_program: system_program::ID,
         event_authority: pda::event_authority().0,
         program: ID,
     }
     .to_account_metas(None);
     assert_eq!(accounts.len(), listed.len());
+    // What the claim writes of its own: the wallet, which pays, the raffle
+    // and the position.
+    let written: Vec<bool> = accounts.iter().map(|meta| meta.is_writable).collect();
+    assert_eq!(written, [true, false, true, true, false, false, false]);
     accounts.push(AccountMeta::new_readonly(token_account, false));
     accounts.push(AccountMeta::new_readonly(
         pda::token_metadata(&mint).0,
         false,
     ));
+    accounts.push(AccountMeta::new(
+        pda::entry_receipt(&raffle, &mint).0,
+        false,
+    ));
     accounts.push(AccountMeta::new_readonly(asset, false));
+    accounts.push(AccountMeta::new(
+        pda::entry_receipt(&raffle, &asset).0,
+        false,
+    ));
     let instruction = Instruction::new_with_bytes(
         ID,
         &client::args::ClaimEntries {
@@ -441,6 +479,10 @@ fn the_accounts_of_claim_entries_are_its_own_and_a_callers_nfts() {
     match parsers::Instruction::parse(&instruction) {
         Ok(parsers::Instruction::ClaimEntries { accounts, args }) => {
             assert_eq!((accounts.wallet, accounts.raffle), (wallet, raffle));
+            assert_eq!(
+                accounts.entry_position,
+                pda::entry_position(&raffle, &wallet).0
+            );
             assert_eq!(args.rule_indexes, vec![0, 2]);
         }
         _ => panic!("not read as a ClaimEntries"),

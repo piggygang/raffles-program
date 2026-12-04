@@ -236,9 +236,12 @@ struct Ran {
     /// the asset's create; a claim in the token's raffle; the removes, with
     /// the authority handed on.
     sent: Vec<Sent>,
-    /// The config, the wallet's entry, the token's and the two raffles as
-    /// the program stored them.
+    /// The config, the wallet's entry, the token's, the two raffles and the
+    /// claiming wallet's position as the program stored them.
     accounts: Vec<Vec<u8>>,
+    /// The receipt of an NFT that the claim entered, as the program stored
+    /// it: the one account of the program's that no IDL lists.
+    receipt: Vec<u8>,
     /// The two prizes that were listed and delisted, in that order: the
     /// token's mint, and the Core collection.
     prizes: [(PrizeKind, Pubkey); 2],
@@ -246,13 +249,16 @@ struct Ran {
     raffles: [Pubkey; 2],
     /// The wallet that claimed in the token's raffle.
     claimed_by: Pubkey,
+    /// The NFTs it entered, in the claim's order: a Token Metadata NFT's
+    /// mint, and a Core asset.
+    entered: [Pubkey; 2],
 }
 
 /// Each of the eleven instructions the program has so far: a config made and
 /// changed, a wallet added to the Creator Registry and a prize of each path
 /// to the Prize Allowlist, a raffle created for a token and one for a Core
-/// asset, a claim in the first of them, the entries removed again, and the
-/// authority handed on.
+/// asset, a claim that enters two NFTs in the first of them, the registry's
+/// entries removed again, and the authority handed on.
 fn every_instruction() -> Ran {
     let mut test = Test::new();
     let deployer = test.deployer.insecure_clone();
@@ -319,15 +325,18 @@ fn every_instruction() -> Ran {
         &[claim_entries(holder.pubkey(), create.raffle, &claimed)],
         &[&holder],
     ));
+    let stored = |address: Pubkey| test.svm.get_account(&address).unwrap().data;
     let accounts = [
         pda::config().0,
         pda::creator_entry(&wallet).0,
         pda::prize_entry(PrizeKind::Mint.into(), &mint).0,
         create.raffle,
         create_core.raffle,
+        pda::entry_position(&create.raffle, &holder.pubkey()).0,
     ]
-    .map(|address| test.svm.get_account(&address).unwrap().data)
+    .map(stored)
     .to_vec();
+    let receipt = stored(pda::entry_receipt(&create.raffle, &nft).0);
     sent.push(test.send(
         &[
             creator_remove(deployer.pubkey(), wallet),
@@ -341,12 +350,14 @@ fn every_instruction() -> Ran {
     Ran {
         sent,
         accounts,
+        receipt,
         prizes: [
             (PrizeKind::Mint, mint),
             (PrizeKind::CoreCollection, collection),
         ],
         raffles: [create.raffle, create_core.raffle],
         claimed_by: holder.pubkey(),
+        entered: [nft, pig],
     }
 }
 
@@ -424,12 +435,16 @@ fn the_client_reads_each_event_from_its_transaction() {
         );
     }
 
-    // The claim names its raffle and its wallet. It entered nothing yet, so
-    // it names no NFT.
+    // The claim names its raffle, its wallet and the NFTs it entered, in
+    // its own order: the raffle's first two entries.
     let claimed = decode_event::<EntriesClaimed>(&events(4)[0].data);
     assert_eq!(
         (claimed.raffle, claimed.wallet, claimed.nfts),
-        (ran.raffles[0], ran.claimed_by, Vec::new())
+        (ran.raffles[0], ran.claimed_by, ran.entered.to_vec())
+    );
+    assert_eq!(
+        (claimed.range, claimed.total_entries),
+        (EntryRange { start: 0, count: 2 }, 2)
     );
 
     // And the client reads each of them: the eleven instructions' ten kinds.
@@ -440,12 +455,33 @@ fn the_client_reads_each_event_from_its_transaction() {
     }
 }
 
-/// And for the accounts: the client reads `Config`, both kinds of entry and
-/// a `Raffle` of each escrow kind as the program stores them.
+/// And for the accounts: the client reads `Config`, both kinds of entry, a
+/// `Raffle` of each escrow kind and an `EntryPosition` as the program stores
+/// them.
+///
+/// It doesn't read an `EntryReceipt`. Anchor lists an account in the IDL
+/// once an instruction's accounts struct names it, and a claim takes its
+/// receipts after its own accounts, which no IDL lists. A reader takes the
+/// receipt's layout from docs/account-model.md, or its type from the
+/// program's crate (docs/releases.md, section 2).
 #[test]
 fn the_client_reads_the_accounts_the_program_stores() {
-    let accounts = every_instruction().accounts;
-    assert_eq!(accounts.len(), 5);
+    let ran = every_instruction();
+    let accounts = ran.accounts;
+    assert_eq!(accounts.len(), 6);
+    // The last of them is the position of the wallet that claimed, with the
+    // two entries of its claim.
+    let position = EntryPosition::try_deserialize(&mut accounts[5].as_slice()).unwrap();
+    assert_eq!(
+        (position.wallet, position.entries_claimed),
+        (ran.claimed_by, 2)
+    );
+    let receipt = EntryReceipt::try_deserialize(&mut ran.receipt.as_slice()).unwrap();
+    assert_eq!(
+        (receipt.raffle, receipt.wallet, receipt.nft),
+        (ran.raffles[0], ran.claimed_by, ran.entered[0])
+    );
+    assert!(parsers::Account::parse(&ran.receipt).is_err());
 
     for data in accounts {
         assert!(parsers::Account::parse(&data).is_ok());

@@ -416,6 +416,31 @@ impl Raffle {
         Ok(())
     }
 
+    /// Counts what a claim added: `entries` at the end of the raffle's
+    /// entries, which are the range its wallet gained, and the
+    /// `entry_accounts` it created, a receipt for each NFT and the wallet's
+    /// position when the claim opened it.
+    ///
+    /// Both counts are checked (spec E-D9). `total_entries` is what the draw
+    /// picks below, and the next range starts there: a count that wrapped
+    /// would hand out indexes twice. `close_raffle` waits for
+    /// `open_entry_accounts` to come back to zero, so every account counted
+    /// here has to be one that a close then finds. A raffle whose counts are
+    /// full takes no further claim, and stays as it was.
+    pub fn count_claim(&mut self, entries: u8, entry_accounts: u32) -> Result<()> {
+        let total_entries = self
+            .total_entries
+            .checked_add(u32::from(entries))
+            .ok_or(RaffleError::RaffleFull)?;
+        let open_entry_accounts = self
+            .open_entry_accounts
+            .checked_add(entry_accounts)
+            .ok_or(RaffleError::RaffleFull)?;
+        self.total_entries = total_entries;
+        self.open_entry_accounts = open_entry_accounts;
+        Ok(())
+    }
+
     /// Entries can be claimed: the raffle is Active and `now` is before
     /// `end_ts`.
     pub fn is_live(&self, now: i64) -> bool {
@@ -1387,6 +1412,77 @@ mod tests {
             RaffleError::InvalidRaffleState,
         );
         assert_eq!(raffle.state, 9);
+    }
+
+    // What a claim counts.
+
+    /// A claim's entries come after the raffle's, and its accounts on top of
+    /// the ones that are open: a position and three receipts, then two
+    /// receipts for a wallet whose position exists.
+    #[test]
+    fn a_claim_adds_its_entries_and_its_entry_accounts() {
+        let mut raffle = Raffle::new(creation(EscrowKind::Token), &settings(), &terms());
+        let created = raffle.clone();
+
+        raffle.count_claim(3, 4).unwrap();
+        assert_eq!((raffle.total_entries, raffle.open_entry_accounts), (3, 4));
+        raffle.count_claim(2, 2).unwrap();
+        assert_eq!((raffle.total_entries, raffle.open_entry_accounts), (5, 6));
+
+        // Nothing else about the raffle moves.
+        assert_eq!(
+            raffle,
+            Raffle {
+                total_entries: 5,
+                open_entry_accounts: 6,
+                ..created
+            }
+        );
+    }
+
+    /// Spec E-D9: the counts are checked. A raffle whose entries, or whose
+    /// entry accounts, wouldn't fit their `u32` refuses the claim and keeps
+    /// both counts, where a count that wrapped would start again at zero:
+    /// the next range would be one that a wallet already holds.
+    #[test]
+    fn a_count_that_would_not_fit_refuses_the_claim() {
+        let full = |total_entries, open_entry_accounts| Raffle {
+            total_entries,
+            open_entry_accounts,
+            ..raffle()
+        };
+
+        // The last entry there is, and the last account.
+        let mut raffle = full(u32::MAX - 1, u32::MAX - 2);
+        raffle.count_claim(1, 2).unwrap();
+        assert_eq!(
+            (raffle.total_entries, raffle.open_entry_accounts),
+            (u32::MAX, u32::MAX)
+        );
+
+        for (total_entries, open_entry_accounts, entries, entry_accounts) in [
+            // One entry too many, with room for the accounts.
+            (u32::MAX, 0, 1, 1),
+            (u32::MAX - 9, 0, 10, 11),
+            (u32::MAX - 12, 0, 13, 13),
+            // One account too many, with room for the entries.
+            (0, u32::MAX, 1, 1),
+            (0, u32::MAX - 10, 10, 11),
+            // Both.
+            (u32::MAX, u32::MAX, u8::MAX, u32::MAX),
+        ] {
+            let mut raffle = full(total_entries, open_entry_accounts);
+            assert_error(
+                raffle.count_claim(entries, entry_accounts),
+                RaffleError::RaffleFull,
+            );
+            assert_eq!(raffle, full(total_entries, open_entry_accounts));
+        }
+
+        // A claim that adds nothing fits a raffle that is full.
+        let mut raffle = full(u32::MAX, u32::MAX);
+        raffle.count_claim(0, 0).unwrap();
+        assert_eq!(raffle, full(u32::MAX, u32::MAX));
     }
 
     #[test]

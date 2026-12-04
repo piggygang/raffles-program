@@ -118,11 +118,13 @@ pub mod raffles {
     }
 
     /// Claims entries in a raffle with a batch of the signer's NFTs, while
-    /// the raffle is live. `rule_indexes` names, for each NFT, the raffle's
-    /// membership rule that it is claimed under, and the NFTs' accounts
-    /// follow the instruction's own in that order: for a Token Metadata NFT,
-    /// the signer's token account and the NFT's metadata account, and for a
-    /// Metaplex Core asset, the asset. Every NFT has to be the signer's, and
+    /// the raffle is live: one entry for each. `rule_indexes` names, for
+    /// each NFT, the raffle's membership rule that it is claimed under, and
+    /// the NFTs' accounts follow the instruction's own in that order: for a
+    /// Token Metadata NFT, the signer's token account and the NFT's metadata
+    /// account, and for a Metaplex Core asset, the asset. After them each NFT
+    /// brings its receipt, writable: the account at `[b"receipt", raffle,
+    /// nft]`, which the claim creates. Every NFT has to be the signer's, and
     /// a Piggy by its rule. A Token Metadata NFT is one with the rule's
     /// creator verified, under the rule's update authority and symbol, and
     /// as no print of another NFT. A Core asset is one of the rule's
@@ -134,9 +136,15 @@ pub mod raffles {
     /// read: whoever names a collection in a membership rule vouches for
     /// what the collection's own plugins do to its assets.
     ///
-    /// The instruction isn't complete: it proves the NFTs, and enters none.
-    /// The entries themselves, each NFT's receipt and the signer's position
-    /// with its cap are still to come.
+    /// An NFT enters a raffle once, whoever holds it afterwards: one that
+    /// has its receipt fails the claim. The signer's position in the raffle
+    /// counts its entries against the raffle's entry cap, and holds the
+    /// entry indexes it gained, a range for each claim. A claim with more
+    /// NFTs than the signer has left under the cap fails whole. The raffle's
+    /// creator can't enter it. The signer pays the rent of the position and
+    /// of the receipts, which returns to it when they are closed.
+    ///
+    /// The Full Gang bonus isn't awarded yet.
     pub fn claim_entries<'info>(
         ctx: Context<'info, ClaimEntries<'info>>,
         rule_indexes: Vec<u8>,

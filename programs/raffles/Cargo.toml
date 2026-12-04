@@ -25,7 +25,8 @@ custom-panic = []
 # Exact pins: the crates move in lockstep with the CLI version in Anchor.toml.
 # `event-cpi`: events are inner instructions, not log lines (docs/events.md).
 # `init-if-needed`: `create_raffle` takes a prize escrow that someone created
-# before the raffle (docs/instructions.md).
+# before the raffle, and `claim_entries` the position that a wallet's earlier
+# claim opened (docs/instructions.md).
 anchor-lang = { version = "=1.2.2", features = ["event-cpi", "init-if-needed"] }
 # `metadata` brings mpl-token-metadata, pinned by anchor-spl to the build on
 # Solana 3 crates (5.1.1, the latest stable, is still Solana 2). Import it as
