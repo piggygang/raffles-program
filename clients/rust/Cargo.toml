@@ -20,9 +20,10 @@ name = "raffles_client"
 
 [features]
 default = ["anchor"]
-# The typed client: accounts, events, instruction builders, parsers and
-# addresses. Without it the crate is the IDL alone, with no dependency.
-anchor = ["dep:anchor-lang"]
+# The typed client: accounts, events, instruction builders, parsers,
+# addresses and a draw's seed. Without it the crate is the IDL alone, with no
+# dependency.
+anchor = ["dep:anchor-lang", "dep:solana-sha256-hasher"]
 # `declare_program!` names this feature in the code it generates. Nothing
 # turns it on.
 idl-build = []
@@ -31,6 +32,9 @@ idl-build = []
 # The exact Anchor of the program: `declare_program!` reads the IDL that
 # version wrote.
 anchor-lang = { version = "=1.2.2", optional = true }
+# sha256, for `draw_seed`: Anchor's own `solana_program` has no hash. The
+# crate is among Anchor's own dependencies already.
+solana-sha256-hasher = { version = "3", features = ["sha2"], optional = true }
 
 [dev-dependencies]
 serde_json = "1"

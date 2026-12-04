@@ -107,6 +107,14 @@ pub enum RaffleError {
     NftAlreadyEntered,
     #[msg("the raffle can't count another entry or entry account")]
     RaffleFull,
+    #[msg("the raffle hasn't ended: its entries are still open")]
+    RaffleNotEnded,
+    #[msg("the raffle has no entry to draw a winner from")]
+    RaffleHasNoEntries,
+    #[msg("the slot named for the draw's seed isn't one of the most recent slots with a hash")]
+    SeedSlotNotRecent,
+    #[msg("the VRF request account for the draw's seed exists already")]
+    VrfRequestExists,
 }
 
 #[cfg(test)]
@@ -168,6 +176,10 @@ mod tests {
         RaffleError::EntryCapExceeded,
         RaffleError::NftAlreadyEntered,
         RaffleError::RaffleFull,
+        RaffleError::RaffleNotEnded,
+        RaffleError::RaffleHasNoEntries,
+        RaffleError::SeedSlotNotRecent,
+        RaffleError::VrfRequestExists,
     ];
 
     #[test]
@@ -211,5 +223,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::NftUnknownPlugin), 6045);
         assert_eq!(u32::from(RaffleError::CreatorCannotEnter), 6046);
         assert_eq!(u32::from(RaffleError::RaffleFull), 6049);
+        assert_eq!(u32::from(RaffleError::RaffleNotEnded), 6050);
+        assert_eq!(u32::from(RaffleError::VrfRequestExists), 6053);
     }
 }

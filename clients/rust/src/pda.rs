@@ -1,8 +1,9 @@
 //! The program's addresses: section 2 of docs/account-model.md, the event
-//! authority of docs/events.md, and the two accounts of other programs that
-//! an instruction reads: the ProgramData account for `init_config`, and a
-//! mint's Token Metadata account, for `create_raffle`'s prize and for an NFT
-//! of a claim. Each returns the address with its bump.
+//! authority of docs/events.md, and the accounts of other programs that an
+//! instruction takes at a derived address: the ProgramData account for
+//! `init_config`, a mint's Token Metadata account, for `create_raffle`'s
+//! prize and for an NFT of a claim, and the VRF provider's two for
+//! `request_draw`. Each returns the address with its bump.
 //!
 //! The seed prefixes are the IDL's constants. The program's tests check every
 //! function here against the program's own.
@@ -22,6 +23,9 @@ const UPGRADEABLE_LOADER: Pubkey =
 /// Metaplex Token Metadata, which keeps a mint's metadata account.
 const TOKEN_METADATA_PROGRAM: Pubkey =
     Pubkey::from_str_const("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
+/// ORAO VRF, which a draw's randomness comes from: at the same address on
+/// devnet and on mainnet.
+const VRF_PROGRAM: Pubkey = Pubkey::from_str_const("VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y");
 
 /// `Config`, the singleton.
 pub fn config() -> (Pubkey, u8) {
@@ -96,6 +100,21 @@ pub fn token_metadata(mint: &Pubkey) -> (Pubkey, u8) {
         &[b"metadata", TOKEN_METADATA_PROGRAM.as_ref(), mint.as_ref()],
         &TOKEN_METADATA_PROGRAM,
     )
+}
+
+/// The VRF provider's network state, ORAO's settings: `request_draw` takes
+/// it as `vrf_network_state`. Its data names ORAO's treasury, which the
+/// instruction takes as `vrf_treasury`: the 32 bytes from offset 40.
+pub fn vrf_network_state() -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[b"orao-vrf-network-configuration"], &VRF_PROGRAM)
+}
+
+/// The VRF provider's request account for `seed`, a draw's seed as
+/// [`crate::draw_seed`] makes it: `request_draw` takes it as `vrf_request`,
+/// writable, and ORAO creates it there. The randomness is in it once ORAO's
+/// authorities have answered (docs/instructions.md).
+pub fn vrf_request(seed: &[u8; 32]) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[b"orao-vrf-randomness-request", seed], &VRF_PROGRAM)
 }
 
 /// The event authority: the one account of every event instruction.

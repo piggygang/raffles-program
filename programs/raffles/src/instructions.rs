@@ -12,13 +12,14 @@ pub mod create_raffle;
 pub mod creator_add;
 pub mod creator_remove;
 pub mod init_config;
+pub mod request_draw;
 pub mod set_authority;
 pub mod update_config;
 
 pub use {
     accept_authority::*, allowlist_add::*, allowlist_remove::*, claim_entries::*,
     create_core_raffle::*, create_raffle::*, creator_add::*, creator_remove::*, init_config::*,
-    set_authority::*, update_config::*,
+    request_draw::*, set_authority::*, update_config::*,
 };
 
 #[cfg(test)]
@@ -57,6 +58,7 @@ mod tests {
             "create_raffle" => CreateRaffle,
             "create_core_raffle" => CreateCoreRaffle,
             "claim_entries" => ClaimEntries,
+            "request_draw" => RequestDraw,
         ];
 
         INSTRUCTIONS.assert_table("## 2. The instructions", "", &rows);

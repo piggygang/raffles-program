@@ -2,10 +2,10 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, PIG-142 for a Core prize, PIG-84 and PIG-143 for what a claim reads, PIG-144 for what it writes, and PIG-145 for the Full Gang bonus |
+| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, PIG-142 for a Core prize, PIG-84 and PIG-143 for what a claim reads, PIG-144 for what it writes, PIG-145 for the Full Gang bonus, and PIG-83 for what a draw's request writes |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/state`, `constants.rs` and `error.rs` |
-| Status | The accounts, their constants and the state machine's edges. All six accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. `claim_entries` reads a raffle's membership rules, its state, its end and its cap. It creates an `EntryReceipt` for each NFT it enters and the wallet's `EntryPosition`, and counts both in the Raffle. The claim that completes a wallet's Full Gang set adds the raffle's bonus to the position's entries. Nothing closes an entry account yet. Every other instruction named below lands with its own issue. |
+| Status | The accounts, their constants and the state machine's edges. All six accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. `claim_entries` reads a raffle's membership rules, its state, its end and its cap. It creates an `EntryReceipt` for each NFT it enters and the wallet's `EntryPosition`, and counts both in the Raffle. The claim that completes a wallet's Full Gang set adds the raffle's bonus to the position's entries. `request_draw` moves an ended raffle with entries to Drawing, and writes its randomness request: when it came, in which slot, its number and its seed. Nothing reads the randomness yet, and nothing closes an entry account. Every other instruction named below lands with its own issue. |
 | Built on | Spec 1.6 §7, holder-proof §5, registries §3, prize escrow §4 and §6, rules §3 to §7, and the PIG-114 and PIG-133 spikes |
 | Rent | 5,080 lamports per byte, plus 128 bytes of overhead per account: devnet and mainnet on 2026-11-15 |
 
@@ -185,8 +185,8 @@ One raffle. The creator pays its rent and `close_raffle` returns it. The Raffle 
 | 118 | `draw_fee_lamports` | `u64` | 8 | What the creator put into the vault at create (spec R14): `Raffle::draw_fee` at that moment's rent |
 | 126 | `draw_requested_at` | `i64` | 8 | Cluster time of the first `request_draw`; zero before. The break-glass cancel counts from it. |
 | 134 | `vrf_requests` | `u32` | 4 | Randomness requests so far, re-requests included |
-| 138 | `vrf_requested_slot` | `u64` | 8 | Slot of the latest request. The retry timeout counts from it. |
-| 146 | `vrf_seed` | `[u8; 32]` | 32 | Seed of the latest request, the only one the draw accepts |
+| 138 | `vrf_requested_slot` | `u64` | 8 | Slot that the latest request ran in. The retry timeout counts from it. |
+| 146 | `vrf_seed` | `[u8; 32]` | 32 | Seed of the latest request, the only one the draw accepts: `Raffle::draw_seed` (section 6). Zero before the first. |
 | 178 | `vrf_randomness` | `[u8; 64]` | 64 | The randomness the winner was drawn from; zero until Drawn |
 | 242 | `winner_index` | `u32` | 4 | The winning entry, below `total_entries`. Set when Drawn. |
 | 246 | `winner` | `Pubkey` | 32 | The wallet of the position that holds `winner_index`. Zero until Drawn, and for good without a draw. |
@@ -320,7 +320,7 @@ A Piggy counts for the wallet that holds it and controls it alone. A token that 
 
 ## 6. Constants
 
-The seven seed prefixes of section 2 are constants too, `CONFIG_SEED` to `RECEIPT_SEED`. All of them are in the IDL's `constants`, except the two marked.
+The seven seed prefixes of section 2 are constants too, `CONFIG_SEED` to `RECEIPT_SEED`, and so is `VRF_SEED_PREFIX`, `b"raffle-draw"`: what a draw's VRF seed starts with, and no seed of an address. All of them are in the IDL's `constants`, except the two marked.
 
 | Constant | Value | Meaning |
 | --- | ---: | --- |
@@ -337,10 +337,13 @@ The seven seed prefixes of section 2 are constants too, `CONFIG_SEED` to `RECEIP
 | `DRAW_FEE_REQUESTS` | 3 | Randomness requests the draw fee pays for, all pending at once, at the rent of the create |
 | `VRF_REQUEST_FEE_LAMPORTS` | 500,000 | What the draw fee holds for the provider's fee, per request: ORAO's on mainnet (PIG-114 §2.3) |
 | `VRF_REQUEST_SPACE` | 749 | Bytes of the provider's request account while it is pending: the rent the vault pays per request |
+| `VRF_SEED_SLOT_WINDOW` | 150 | How recent the slot is whose hash a request's seed mixes in: one of this many newest entries of the SlotHashes sysvar. As many blocks as a blockhash is good for. |
 
 The three timers are constants, not `Config` values, so none can change under a raffle that is already running (spec §15, "claim expiry").
 
 The last three make the draw fee, with the Rent sysvar: `DRAW_FEE_REQUESTS × (VRF_REQUEST_FEE_LAMPORTS + rent of VRF_REQUEST_SPACE bytes) + rent of an account without data`. That is `Raffle::draw_fee`, which a create moves into the vault (section 3). They are constants for the reason the timers are: what a creator pays doesn't change with a setting. The fee is counted once, at the rent of the create. The provider's own fee is its to set, and a later request pays the rent of its own moment, so the draw fee is a budget, and not a quote ([instructions](instructions.md), section 3).
+
+A draw's VRF seed is `sha256(b"raffle-draw", raffle, vrf_requests, slot hash)`: the prefix, the raffle's address, the request's number as a little-endian `u32`, counted from 1, and the hash of the slot that the request names. That is `Raffle::draw_seed`, which `request_draw` writes to `vrf_seed`. The slot is one of the `VRF_SEED_SLOT_WINDOW` newest that the SlotHashes sysvar has a hash for, so a seed exists for about a minute at the most before its request lands. The hash is no randomness, and nothing is drawn from it ([instructions](instructions.md), section 3).
 
 `PROGRAM_DATA` is a constant too: the address of the program's ProgramData account, which `init_config` reads the upgrade authority from. It isn't among the IDL's constants: the IDL gives it as that account's address ([instructions](instructions.md), section 3).
 
@@ -374,13 +377,14 @@ stateDiagram-v2
 
 | Edge | Instruction | Caller | Guard, on the Raffle and the clock | Also writes |
 | --- | --- | --- | --- | --- |
-| Active → Drawing | `request_draw` | Anyone | `now ≥ end_ts` · `total_entries ≥ 1` · not paused | `draw_requested_at` · `vrf_requests` · `vrf_requested_slot` · `vrf_seed` |
+| Active → Drawing | `request_draw` | Anyone | `now ≥ end_ts` · `total_entries ≥ 1` · not paused. The request names a recent slot, and the provider has no request for its seed. | `draw_requested_at` · `vrf_requests` · `vrf_requested_slot` · `vrf_seed` |
 | Active → Settled | `reclaim_prize` | Anyone | `now ≥ end_ts` · `total_entries = 0` | `prize_out` |
 | Active → Cancelled | `cancel_raffle` | The authority | Before the draw is requested | `cancel_reason` |
 | Drawing → Drawn | `fulfill_draw` and finalize | Anyone | The latest request is fulfilled · the position passed holds `winner_index` | `vrf_randomness` · `winner_index` · `winner` · `drawn_at` |
 | Drawing → Cancelled | `cancel_raffle` | The authority | `now ≥ draw_requested_at + 7 d` | `cancel_reason` |
 | Drawn → Settled | `claim_prize` by the winner, or `reclaim_prize` by anyone | See left | Claim: `now` before claim expiry. Reclaim: from claim expiry on. | `prize_out` |
 
+- **The first edge has landed (PIG-83).** `Raffle::request_draw` checks its guard and writes its four fields. `request_draw` again, for a raffle that is Drawing, is PIG-152's: until it lands, a raffle's draw is requested once.
 - **The state changes where the winner is written.** PIG-146 decides whether `fulfill_draw` and finalize are one instruction; either way `winner`, `drawn_at` and Drawn land together (spec §8).
 - **A raffle that settles without a draw keeps `winner` at zero.**
 
@@ -425,6 +429,7 @@ Choices the designs left to this issue, and places where a later finding replace
 | Duration bounds | Unspecified; the claim spike used `i64` | `u32` seconds | They can't be negative, and a `u32` is a plain number in a TypeScript client |
 | Draw fee | "Deposited into the raffle" (spec §8) | In a vault PDA; the Raffle records the amount. The program sets it, from the Rent sysvar and three constants. | The request is paid through the system program, where only an account without data can pay (PIG-114 §3). No raffle can fund less than the program asks ([instructions](instructions.md), section 8). |
 | VRF state | Switchboard On-Demand (spec D3) | A seed, a request count, the latest request's slot and 64 bytes of randomness | Switchboard shut down; ORAO is the provider (PIG-114). The fields are what its request and result are. |
+| The VRF seed | `sha256` of a tag, the draw and the attempt, with the newest slot's hash mixed in (PIG-114 §3) | `sha256(b"raffle-draw", raffle, vrf_requests, slot hash)`, with a recent slot that the caller names | No client knows the newest slot's hash when it builds its transaction ([instructions](instructions.md), section 8) |
 | Break-glass clock | "7 d stuck in Drawing" (spec E-D5) | `draw_requested_at`, written by the first request only | Section 7 |
 | Winning index | Recomputable (spec §8) | `winner_index` on the Raffle too | The draw's result can be read without redoing the modulo |
 | Cancel reason | "Reason recorded" (spec E-A1) | A `CancelReason` byte | Section 5 |
@@ -469,12 +474,14 @@ Choices the designs left to this issue, and places where a later finding replace
   - The claim that completes the Full Gang set sets `bonus_awarded`, and its range counts the raffle's `full_gang_bonus` on top of its entries (PIG-145). No layout changed for it. Nothing clears the flag, or a bit of `collections_seen`, while the position exists.
   - A range's count isn't its claim's NFTs: it has the bonus in it, and none of the NFTs that completed the set past the cap. The draw needs neither: it reads ranges.
 - **The draw (PIG-83, PIG-146, PIG-152).**
+  - Landed: a raffle's first request ([instructions](instructions.md), section 3). `Raffle::request_draw` is the one place a request is written: it moves an Active raffle that has ended with an entry to Drawing, and writes `draw_requested_at`, `vrf_requests`, `vrf_requested_slot` and `vrf_seed`.
   - A request is paid from the vault, which the program signs for with the vault's seeds and `vault_bump`. The draw fee is sized for `DRAW_FEE_REQUESTS` of them pending at once, at the rent of the create (section 6). A request that the vault can't pay fails whole ([instructions](instructions.md), section 9).
   - Only the first request writes `draw_requested_at`.
+  - `vrf_requests` counts from 1, and a request's number is in its seed. `vrf_requested_slot` is the slot the request ran in, and not the one whose hash its seed mixes in: that one is the instruction's argument.
   - A pause blocks `request_draw` whole, the re-request included (spec §10).
   - The position passed as the winner's belongs to this raffle and holds `winner_index`.
   - PIG-152 sets the retry timeout, in slots from `vrf_requested_slot`.
-  - The VRF seed never repeats for a later raffle at the same address (PIG-114 §3). A reused nonce gives one; mixing the slot hash into the seed already covers it.
+  - The VRF seed never repeats for a later raffle at the same address (PIG-114 §3). A reused nonce numbers its requests from 1 again, and the hash of a slot of its own time gives each a seed of its own. A seed that the provider has a request for is refused in any case.
 - **`cancel_raffle` (PIG-152).**
   - It writes a `cancel_reason` other than `NotCancelled`.
   - The break-glass edge counts from `draw_requested_at`.
@@ -493,7 +500,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - It empties the token escrow before closing it. Tokens can arrive after the payout too, and a token account with a balance doesn't close: one base unit would hold the creator's rent for good.
   - A request that the provider fulfils after the close refunds its rent to the vault's address (PIG-114 §2.1), which nothing empties by then. `creator` and `nonce` still derive that address, so an instruction can return those lamports to the creator later. PIG-153 decides whether to add one.
 - **The IDL (PIG-117).**
-  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), eleven instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and five accounts: `Config`, `CreatorEntry`, `PrizeEntry`, `Raffle` and `EntryPosition`, which `claim_entries` names.
+  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), twelve instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and five accounts: `Config`, `CreatorEntry`, `PrizeEntry`, `Raffle` and `EntryPosition`, which `claim_entries` names. `request_draw` names no account of the program's but `Config` and the `Raffle`: the VRF provider's it takes untyped.
   - `EntryReceipt` will never be listed: claims and closes pass receipts as remaining accounts. A decoder takes the receipt from this document or from the program's crate, and its address from either client ([releases](releases.md), section 2).
   - The IDL shows the enums as `u8`. Their values are in section 5.
   - The released clients are generated from the IDL, so each gains an account with the instruction that names it. The Rust client already derives every address of section 2 ([releases](releases.md)).
@@ -521,6 +528,7 @@ cargo test -p raffles
 - **Addresses and constants.** The tables of sections 2 and 6 are rebuilt from the constants.
 - **Sizes and rent.** Section 3's tables are recomputed from the account sizes at 5,080 lamports per byte. That rate is the one read from devnet and mainnet, and the only number here that the tests take on trust. The `claim` tests set that rate, and hold what an entrant fronts to its table, row by row.
 - **Entries.** The tests in `state/entry_position.rs` enter claims into a position, from every allowance under every cap, and hold its ranges to the indexes it then holds. They hold the bonus to the one claim that completes the set, at the cap and under it, on every position that claims can reach. The ones in `state/raffle.rs` take a raffle's two counts to the last value each can hold.
+- **The draw's request.** The tests in `state/raffle.rs` take a raffle through `Raffle::request_draw`: the four fields it writes, each part of its guard, and a refused request, which leaves the raffle as it was. They hold the seed to section 6's recipe, with fixed values.
 
 Each table is compared whole, up to its last column: a row the code doesn't back fails as surely as a missing one. The last column and the text around the tables are prose, which no test reads.
 

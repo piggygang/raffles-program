@@ -1,10 +1,11 @@
 use {
     anchor_lang::{
-        prelude::{Clock, ProgramData, Pubkey},
+        prelude::{Clock, ProgramData, Pubkey, SlotHashes},
         solana_program::{
             instruction::{error::InstructionError, AccountMeta, Instruction},
             program_pack::Pack,
             system_program,
+            sysvar::SysvarId,
         },
         AccountDeserialize, AccountSerialize, AnchorDeserialize, Discriminator, Event,
         InstructionData, ToAccountMetas,
@@ -288,6 +289,58 @@ impl Test {
     /// The cluster time: zero until a test sets it.
     pub fn now(&self) -> i64 {
         self.svm.get_sysvar::<Clock>().unix_timestamp
+    }
+
+    /// The slot that a transaction sent now runs in.
+    pub fn slot(&self) -> u64 {
+        self.svm.get_sysvar::<Clock>().slot
+    }
+
+    /// Runs the chain on by `blocks` blocks, as a cluster makes them: each
+    /// ends its slot with a hash, which the SlotHashes sysvar has from the
+    /// next slot on, for as long as it is one of the 512 newest. The cluster
+    /// time stays where it is: a test sets that by itself.
+    ///
+    /// LiteSVM makes no blocks. Its sysvar starts with one entry, for the
+    /// very slot a transaction runs in, which no cluster's has: the first
+    /// block here replaces it.
+    pub fn make_blocks(&mut self, blocks: u64) {
+        self.make_blocks_with_skips(blocks, 0);
+    }
+
+    /// `make_blocks`, on a chain whose leaders miss slots: after each block
+    /// `skipped` slots pass in which none is made, and which have no hash.
+    pub fn make_blocks_with_skips(&mut self, blocks: u64, skipped: u64) {
+        let mut slot_hashes: SlotHashes = self.svm.get_sysvar();
+        let mut clock: Clock = self.svm.get_sysvar();
+        for _ in 0..blocks {
+            // A hash of its own for every block.
+            let hash = solana_sha256_hasher::hashv(&[b"block", &clock.slot.to_le_bytes()]);
+            slot_hashes.add(clock.slot, hash);
+            clock.slot += 1 + skipped;
+        }
+        self.svm.set_sysvar(&slot_hashes);
+        self.svm.set_sysvar(&clock);
+    }
+
+    /// The slots that have a hash, from the newest down: what a client reads
+    /// from the SlotHashes sysvar before it names one in `request_draw`.
+    pub fn hashed_slots(&self) -> Vec<u64> {
+        self.svm
+            .get_sysvar::<SlotHashes>()
+            .slot_hashes()
+            .iter()
+            .map(|(slot, _)| *slot)
+            .collect()
+    }
+
+    /// The hash of `slot` as the SlotHashes sysvar has it, or `None` when it
+    /// has none: the slot is too old, hasn't ended, or had no block.
+    pub fn slot_hash(&self, slot: u64) -> Option<[u8; 32]> {
+        self.svm
+            .get_sysvar::<SlotHashes>()
+            .get(&slot)
+            .map(|hash| hash.to_bytes())
     }
 
     /// The draw fee a create moves into its raffle's vault at this VM's rent
@@ -901,5 +954,41 @@ pub fn claim_entries(wallet: Pubkey, raffle: Pubkey, nfts: &[Nft]) -> Instructio
         }
         .data(),
         accounts,
+    )
+}
+
+/// The accounts of a `request_draw` for `raffle`, as a client that follows
+/// the IDL places them: the raffle's own vault, the SlotHashes sysvar, and
+/// ORAO's network state and program at their fixed addresses. The caller
+/// gives the two that the IDL doesn't place: ORAO's treasury, which its
+/// network state names, and the request account, at ORAO's address for the
+/// request's seed. A test changes what it is about.
+pub fn request_draw_accounts(
+    raffle: Pubkey,
+    vrf_treasury: Pubkey,
+    vrf_request: Pubkey,
+) -> raffles::accounts::RequestDraw {
+    raffles::accounts::RequestDraw {
+        config: pda::config().0,
+        raffle,
+        vault: pda::vault(&raffle).0,
+        slot_hashes: SlotHashes::id(),
+        vrf_network_state: raffles::vrf::NETWORK_STATE,
+        vrf_treasury,
+        vrf_request,
+        vrf_program: orao_solana_vrf::ID,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `slot` is the recent slot whose hash the request's seed mixes in: the
+/// one that `accounts.vrf_request` was derived with.
+pub fn request_draw(accounts: &raffles::accounts::RequestDraw, slot: u64) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::RequestDraw { slot }.data(),
+        accounts.to_account_metas(None),
     )
 }

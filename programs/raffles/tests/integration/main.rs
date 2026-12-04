@@ -1,6 +1,6 @@
 //! Integration tests on LiteSVM: the program `anchor build` produced, next to
 //! Token Metadata, mpl-core and Squads v4 dumped from mainnet into
-//! `tests/fixtures`.
+//! `tests/fixtures`, and ORAO VRF dumped from devnet.
 //!
 //! One test binary with modules, so the suite links LiteSVM once.
 
@@ -12,9 +12,11 @@ mod claim;
 mod config;
 mod create;
 mod create_core;
+mod draw;
 mod harness;
 mod interface;
 mod metaplex;
+mod orao;
 mod registry;
 mod squads;
 mod vault;

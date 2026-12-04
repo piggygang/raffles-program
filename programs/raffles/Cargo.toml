@@ -1,7 +1,7 @@
 [package]
 name = "raffles"
 version = "0.1.0"
-description = "PiggyGang Raffles: escrowed prizes, free per-NFT entries and a Switchboard VRF draw"
+description = "PiggyGang Raffles: escrowed prizes, free per-NFT entries and an ORAO VRF draw"
 repository = "https://github.com/piggygang/raffles-program"
 edition.workspace = true
 rust-version.workspace = true
@@ -35,24 +35,30 @@ anchor-spl = { version = "=1.2.2", features = ["metadata"] }
 # mpl-core's `anchor` features target Anchor 0.31/0.32, so use its plain
 # Solana 3 client.
 mpl-core = "0.12.1"
-# The default `solana-v2` feature would pull in a second Solana SDK.
-switchboard-on-demand = { version = "0.13.0", default-features = false, features = ["solana-v3"] }
+# ORAO VRF, which `request_draw` asks for a raffle's randomness (PIG-114).
+# `cpi` alone: the client half (`sdk`) needs solana-rpc-client 4.3, which needs
+# Rust 1.97. Without a `solana-v*` feature the crate follows the Solana crates
+# that anchor-lang is on.
+orao-solana-vrf = { version = "=0.8.1", default-features = false, features = ["cpi"] }
+# sha256, for a draw's VRF seed (`Raffle::draw_seed`): Anchor's own
+# `solana_program` has no hash. On-chain it is the syscall.
+solana-sha256-hasher = "3"
 
-# switchboard-on-demand -> libsecp256k1 -> rand pulls in getrandom 0.2, which
-# has no Solana backend. `custom` lets it compile; nothing on-chain calls it.
-[target.'cfg(target_os = "solana")'.dependencies]
-getrandom = { version = "0.2", features = ["custom"] }
+# Off-chain, in the tests and the IDL build, sha256 needs the `sha2` backend.
+[target.'cfg(not(target_os = "solana"))'.dependencies]
+solana-sha256-hasher = { version = "3", features = ["sha2"] }
 
 # LiteSVM 0.16 runs the Agave 4.2 runtime, the newest that builds on Rust 1.95
 # (0.15 breaks against it; 0.17+ needs the 4.3 runtime, which needs Rust 1.97).
 [dev-dependencies]
 # The Squads fixture account is in `solana account --output json` form.
 base64 = "0.22"
-litesvm = "0.16.0"
-# ORAO's own size of a pending request: a test holds the draw fee's rent to
-# it (src/constants.rs). `cpi` alone, as in programs/vrf-spike. The program
-# itself calls ORAO once PIG-83 lands.
-orao-solana-vrf = { version = "=0.8.1", default-features = false, features = ["cpi"] }
+# The SlotHashes sysvar as the SDK's own type writes it, which a unit test
+# holds the program's reading of it to (src/vrf.rs).
+bincode = "1.3"
+# `precompiles`: ORAO's authorities fulfill a request through the Ed25519
+# precompile, and the `draw` tests run that fulfillment.
+litesvm = { version = "0.16.0", features = ["precompiles"] }
 # The released client, which the tests hold to the program
 # (tests/integration/interface.rs).
 raffles-client = { path = "../../clients/rust" }
@@ -63,6 +69,9 @@ solana-message = "4"
 # LiteSVM's Rent sysvar, which a test sets to today's rate.
 solana-rent = "4"
 solana-signer = "3"
+# LiteSVM's SlotHashes sysvar, which a `draw` test fills as a cluster's
+# blocks do.
+solana-slot-hashes = "3"
 solana-transaction = "4"
 
 [lints]

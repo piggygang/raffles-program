@@ -527,3 +527,136 @@ fn an_optional_account_that_is_not_passed_is_the_programs_address() {
     }
     assert_eq!((with[2].pubkey, with[7].pubkey), (key(10), key(11)));
 }
+
+/// `request_draw` takes `Config` at its one address, the raffle at the
+/// address of its own creator and nonce, and the raffle's vault, which the
+/// IDL derives from the raffle. The SlotHashes sysvar, the VRF provider's
+/// network state and its program are at fixed addresses, which the IDL
+/// gives. The provider's treasury and the request account are the caller's:
+/// the first is named in the network state's data, and the second derives
+/// from the request's seed, which the IDL can't make. Nothing signs.
+#[test]
+fn the_accounts_of_request_draw_are_where_the_idl_places_them() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let (creator, nonce) = (key(7), 0x0807_0605_0403_0201_u64);
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    let value = |path: &str| match path {
+        "raffle.creator" => creator.to_bytes().to_vec(),
+        "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        "raffle" => raffle.to_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+    let at = |account: &str| derived(&idl, "request_draw", account, &value);
+
+    assert_eq!(at("config"), pda::config());
+    assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+    assert_eq!(at("vault"), pda::vault(&raffle));
+
+    let accounts = idl["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["name"] == "request_draw")
+        .unwrap()["accounts"]
+        .as_array()
+        .unwrap();
+    let account = |name: &str| accounts.iter().find(|each| each["name"] == name).unwrap();
+    assert_eq!(
+        account("slot_hashes")["address"],
+        "SysvarS1otHashes111111111111111111111111111"
+    );
+    assert_eq!(
+        account("vrf_network_state")["address"],
+        pda::vrf_network_state().0.to_string()
+    );
+    assert_eq!(
+        account("vrf_program")["address"],
+        "VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y"
+    );
+    for name in ["vrf_treasury", "vrf_request"] {
+        assert!(account(name)["address"].is_null(), "{name}");
+        assert!(account(name)["pda"].is_null(), "{name}");
+    }
+    assert!(accounts.iter().all(|each| each["signer"].is_null()));
+
+    // A request that names a slot: its seed, the request account at ORAO's
+    // address for it, and the treasury that the caller read from ORAO's
+    // network state.
+    let (slot, slot_hash, treasury) = (512_345_678_u64, [2; 32], key(9));
+    let seed = raffles_client::draw_seed(&raffle, 1, &slot_hash);
+    let metas = client::accounts::RequestDraw {
+        config: pda::config().0,
+        raffle,
+        vault: pda::vault(&raffle).0,
+        slot_hashes: Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111"),
+        vrf_network_state: pda::vrf_network_state().0,
+        vrf_treasury: treasury,
+        vrf_request: pda::vrf_request(&seed).0,
+        vrf_program: Pubkey::from_str_const("VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y"),
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    }
+    .to_account_metas(None);
+    assert_eq!(metas.len(), accounts.len());
+    assert!(metas.iter().all(|meta| !meta.is_signer));
+    // What it writes: the raffle, the vault, and the provider's three.
+    let written: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+    assert_eq!(
+        written,
+        [false, true, true, false, true, true, true, false, false, false, false]
+    );
+    let instruction =
+        Instruction::new_with_bytes(ID, &client::args::RequestDraw { slot }.data(), metas);
+
+    // The discriminator and the slot.
+    assert_eq!(instruction.data.len(), 8 + 8);
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::RequestDraw { accounts, args }) => {
+            assert_eq!(
+                (accounts.raffle, accounts.vault),
+                (raffle, pda::vault(&raffle).0)
+            );
+            assert_eq!(accounts.vrf_request, pda::vrf_request(&seed).0);
+            assert_eq!(args.slot, slot);
+        }
+        _ => panic!("not read as a RequestDraw"),
+    }
+}
+
+/// A draw's seed is the sha256 of the IDL's prefix, the raffle, the
+/// request's number as a little-endian `u32`, and the hash of the slot that
+/// the request names. The values are the ones that the program's own test
+/// holds its derivation to, and the request account is at ORAO's address for
+/// the seed.
+#[test]
+fn a_draws_seed_and_its_request_account_are_the_programs() {
+    let raffle = Pubkey::new_from_array([1; 32]);
+    let seed = raffles_client::draw_seed(&raffle, 1, &[2; 32]);
+
+    let hex: String = seed.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        hex,
+        "a4b005b44c38d3bf9ccae9cb234a7e45cf05c6535c5467e349c4a0095ac0dc33"
+    );
+    assert_eq!(raffles_client::constants::VRF_SEED_PREFIX, b"raffle-draw");
+    // The raffle's next request, and a request that names another slot,
+    // have other seeds.
+    assert_ne!(raffles_client::draw_seed(&raffle, 2, &[2; 32]), seed);
+    assert_ne!(raffles_client::draw_seed(&raffle, 1, &[3; 32]), seed);
+
+    let vrf_program = Pubkey::from_str_const("VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y");
+    assert_eq!(
+        pda::vrf_request(&seed),
+        Pubkey::find_program_address(&[b"orao-vrf-randomness-request", &seed], &vrf_program)
+    );
+    assert_eq!(
+        pda::vrf_network_state(),
+        Pubkey::find_program_address(&[b"orao-vrf-network-configuration"], &vrf_program)
+    );
+    assert_eq!(
+        pda::vrf_network_state().0.to_string(),
+        "5ER1oENnV4srxYdAynUfRzWeQCPQaqMiAp4VqyMbSqnK"
+    );
+}
