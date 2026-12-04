@@ -1191,3 +1191,40 @@ pub fn reclaim_core_prize(accounts: &raffles::accounts::ReclaimCorePrize) -> Ins
         accounts.to_account_metas(None),
     )
 }
+
+/// How many accounts `close_entry_accounts` has of its own: the raffle, the
+/// event authority and the program. The entry accounts follow them.
+pub const CLOSE_ACCOUNTS: usize = 3;
+
+/// `close_entry_accounts` of `raffle`, for `closes`: each an entry account
+/// and the wallet it names, after the instruction's own accounts, the entry
+/// account writable and its wallet right after it, writable too. The IDL
+/// lists neither, and nothing signs. It has no argument: its data is its
+/// discriminator.
+pub fn close_entry_accounts(raffle: Pubkey, closes: &[(Pubkey, Pubkey)]) -> Instruction {
+    let mut accounts = raffles::accounts::CloseEntryAccounts {
+        raffle,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+    .to_account_metas(None);
+    assert_eq!(accounts.len(), CLOSE_ACCOUNTS);
+    for &(entry, wallet) in closes {
+        accounts.push(AccountMeta::new(entry, false));
+        accounts.push(AccountMeta::new(wallet, false));
+    }
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::CloseEntryAccounts {}.data(),
+        accounts,
+    )
+}
+
+/// The entry accounts of `wallet` in `raffle`, as a close takes them: its
+/// position, then the receipt of each of `nfts`, each with the wallet.
+pub fn entry_accounts(raffle: &Pubkey, wallet: &Pubkey, nfts: &[Pubkey]) -> Vec<(Pubkey, Pubkey)> {
+    std::iter::once(pda::entry_position(raffle, wallet).0)
+        .chain(nfts.iter().map(|nft| pda::entry_receipt(raffle, nft).0))
+        .map(|entry| (entry, *wallet))
+        .collect()
+}

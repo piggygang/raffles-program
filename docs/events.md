@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request and for each later one, `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner, and `RaffleCancelled` by `cancel_raffle`. `PrizeClaimed` is emitted by the two claims of a prize, and `PrizeReclaimed` by the two reclaims (section 7). The two closes' events land with their instructions' issues. |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request and for each later one, `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner, and `RaffleCancelled` by `cancel_raffle`. `PrizeClaimed` is emitted by the two claims of a prize, and `PrizeReclaimed` by the two reclaims, and `EntryAccountsClosed` by `close_entry_accounts`, with the positions and the receipts it closed (section 7). `RaffleClosed` lands with `close_raffle` (PIG-153). |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -409,7 +409,11 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - `PrizeClaimed.winner` is the signer, the raffle's `winner`, and the prize went to its associated token account, or to it as the asset's owner.
   - `PrizeReclaimed.creator` is the raffle's `creator`, where the prize went, and `caller` the signer, who may be anyone (spec D21). Its `state` is the raffle's after the reclaim: Settled, or Cancelled for a cancelled raffle, which stays so.
   - A raffle has one of the two at the most: a prize leaves escrow once, and a second claim or reclaim fails. One that fails emits nothing: the prize stays in escrow.
-- **`close_entry_accounts` (PIG-147).** `wallets` and `nfts` list what this instruction closed, each once.
+- **`close_entry_accounts` (PIG-147).** Landed. One event for a close of any mix of positions and receipts, emitted once they are closed and the raffle has counted them ([instructions](instructions.md), section 3).
+  - `wallets` are the wallets of the positions it closed, and `nfts` the NFTs of the receipts, each in the close's order and each once: an account closes once, and a close that names one twice fails.
+  - `open_entry_accounts` is the raffle's count after the close: what `close_raffle` waits to see at zero. Each account's rent went to the wallet that it named (section 5).
+  - The raffle is as before: Settled, Cancelled, or Drawn past its backstop. No field of the event says which, and none needs to: a close changes no state.
+  - A close that fails emits nothing: every account it named stays open, with its rent.
 - **`close_raffle` (PIG-153).** If it gets a way to return lamports that reach the vault after the close, that instruction needs an event of its own.
 - **The indexer (PIG-119, PIG-78).** Section 1 for finding an event, section 5 for folding them, and the layouts here or the release's Rust client ([releases](releases.md)).
 - **The IDL (PIG-117).** An event is in the IDL from the moment it is declared, whether or not an instruction emits it. An account is there only once an instruction names it ([account model](account-model.md), section 9).
