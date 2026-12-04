@@ -43,6 +43,11 @@ pub struct RequestDraw<'info> {
     /// CHECK: ORAO checks it against its network state.
     #[account(mut)]
     pub vrf_treasury: UncheckedAccount<'info>,
+    /// The VRF provider's request account for the raffle's latest seed, for
+    /// a raffle that is Drawing: the request that this one replaces, which
+    /// has to be unanswered. A first request needs none.
+    /// CHECK: For a raffle that is Drawing, the handler checks its address and reads it with ORAO's own type.
+    pub vrf_previous_request: Option<UncheckedAccount<'info>>,
     /// The VRF provider's request account for the request's seed: ORAO
     /// creates it here, and its authorities put the randomness into it.
     /// CHECK: The handler checks its address and that nothing is there yet.
@@ -56,10 +61,14 @@ pub struct RequestDraw<'info> {
 /// account signs. Whoever sends it pays its transaction's fee and nothing
 /// else (spec R14, E-D2).
 ///
-/// It requests the randomness that a raffle's winner is drawn from, and moves
-/// the raffle to Drawing: its entries are final (spec §8, E-D3). The raffle
-/// has ended and has an entry, which `Raffle::request_draw` checks, with
-/// everything else that a request asks of the raffle.
+/// It requests the randomness that a raffle's winner is drawn from (spec §8).
+/// The first request moves the raffle to Drawing: the raffle has ended and
+/// has an entry, and its entries are final (spec E-D3). A later one asks
+/// again for a raffle that is Drawing, once the retry timeout has passed
+/// since the latest request and while ORAO hasn't answered that one (spec
+/// E-D4): it takes that request's account, `vrf_previous_request`, to see
+/// that. `Raffle::request_draw` checks everything that a request asks of the
+/// raffle.
 ///
 /// The request is ORAO's (PIG-114): an account at the address of a seed,
 /// which ORAO's authorities answer. The seed is the raffle's own for this
@@ -77,6 +86,9 @@ pub struct RequestDraw<'info> {
 ///   first is refused: what ORAO answered there may be known, and a caller
 ///   who knew it could choose between this seed and the next slot's. The
 ///   next request names another slot, and has another seed.
+/// - A request that replaces an unanswered one leaves it with ORAO. An answer
+///   that comes to it later is never read: the draw takes the latest seed's
+///   and no other.
 ///
 /// The raffle's vault pays: ORAO's fee, and the rent of the request account.
 /// The program signs for it. A vault that can't pay fails the request whole,
@@ -88,20 +100,22 @@ pub fn handle_request_draw(ctx: Context<RequestDraw>, slot: u64) -> Result<()> {
 
     let raffle_key = accounts.raffle.key();
     let raffle = &mut accounts.raffle;
+    let clock = Clock::get()?;
+    // A request that replaces another asks ORAO's account whether that one
+    // is answered. A first request replaces none, and reads nothing there.
+    let answered = match raffle.replaced_seed(clock.slot)? {
+        None => false,
+        Some(seed) => latest_request_answered(
+            accounts.vrf_previous_request.as_ref(),
+            &seed,
+            "vrf_previous_request",
+        )?,
+    };
     let slot_hash = vrf::recent_slot_hash(&accounts.slot_hashes.try_borrow_data()?, slot);
-    raffle.request_draw(&raffle_key, &Clock::get()?, slot_hash)?;
+    raffle.request_draw(&raffle_key, &clock, answered, slot_hash)?;
 
-    // The request account is the seed's, and nothing else: an account at
-    // another address is a malformed instruction, like one of the
-    // instruction's own accounts that isn't where its seeds put it, and gets
-    // Anchor's error for that, which names the account.
     let request = &accounts.vrf_request;
-    let (address, _) = vrf::find_request_address(&raffle.vrf_seed);
-    if request.key() != address {
-        return Err(Error::from(ErrorCode::ConstraintSeeds)
-            .with_account_name("vrf_request")
-            .with_pubkeys((request.key(), address)));
-    }
+    let address = check_request_address(request, &raffle.vrf_seed, "vrf_request")?;
     // Only ORAO signs for the address, so nothing but a request can have
     // become of it. Lamports that someone sent there are no request.
     require!(
@@ -132,4 +146,47 @@ pub fn handle_request_draw(ctx: Context<RequestDraw>, slot: u64) -> Result<()> {
     };
     emit_cpi!(requested);
     Ok(())
+}
+
+/// That `request` is the VRF provider's request account for `seed`: at the
+/// address that `vrf::find_request_address` gives, which the program derives
+/// itself, and nowhere else. The address.
+///
+/// An account at another address is a malformed instruction, like one of the
+/// instruction's own accounts that isn't where its seeds put it, and gets
+/// Anchor's error for that, which names it as `name`. `request_draw`,
+/// `fulfill_draw` and `cancel_raffle` take every request account through
+/// here.
+pub(crate) fn check_request_address(
+    request: &AccountInfo,
+    seed: &[u8; 32],
+    name: &str,
+) -> Result<Pubkey> {
+    let (address, _) = vrf::find_request_address(seed);
+    if request.key() != address {
+        return Err(Error::from(ErrorCode::ConstraintSeeds)
+            .with_account_name(name)
+            .with_pubkeys((request.key(), address)));
+    }
+    Ok(address)
+}
+
+/// Whether the VRF provider has answered the raffle's latest request, whose
+/// seed is `seed`: read from `request`, the provider's account for the seed,
+/// which an instruction takes as the optional account `name` for a raffle
+/// that is Drawing. It is unanswered while the account is no fulfilled
+/// request of ORAO's (`vrf::fulfilled_randomness`).
+///
+/// An instruction that needs the account and isn't passed it is malformed,
+/// like one without an account that its row requires, and gets Anchor's
+/// error for a missing optional account, which names it.
+pub(crate) fn latest_request_answered(
+    request: Option<&UncheckedAccount>,
+    seed: &[u8; 32],
+    name: &str,
+) -> Result<bool> {
+    let request = request
+        .ok_or_else(|| Error::from(ErrorCode::ConstraintAccountIsNone).with_account_name(name))?;
+    check_request_address(request, seed, name)?;
+    Ok(vrf::fulfilled_randomness(request.owner, &request.try_borrow_data()?).is_some())
 }

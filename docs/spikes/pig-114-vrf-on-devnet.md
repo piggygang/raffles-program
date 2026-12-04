@@ -112,6 +112,12 @@ The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` 
 - **The request account is untyped.** The instruction takes it as an account of no type, checks its address itself, as `request_draw` does, and reads it with ORAO's type in the program. Anchor's `Account<RandomnessV2>` would bring ORAO's types into the IDL, and the clients with it.
 - **It takes the winner's position too.** The spec's finalize is the same instruction: it reads ORAO's answer and takes the position whose ranges hold the winning entry, so the winner, `drawn_at` and Drawn land together.
 
+**What PIG-152 made of them (2026-12-04).** The re-request landed as the notes have it below, and the break-glass cancel follows the same rule ([instructions](../instructions.md), sections 3 and 8):
+
+- **The retry timeout is 750 slots,** about five minutes, from the slot the latest request ran in: "a few minutes", for an answer that came within 131 slots at the slowest.
+- **A re-request reads the latest request's account,** and asks again only while it is unanswered. The spike skipped that check.
+- **The break-glass cancel reads it too.** Seven days after the first request the authority cancels a raffle whose latest request is unanswered, and no other: a result that is already public stands there as well.
+
 - **Who pays.** Each raffle gets a vault: a PDA without data, funded with the creator's draw fee at `create_raffle`. The program signs for the vault in the `request_v2` CPI, so `request_draw` is permissionless and the crank pays only its transaction fee, as spec §8 wants. Fulfillment refunds come back to the vault, and `close_raffle` returns what is left.
 - **The draw fee.** Budget for the worst case, every attempt pending at once. A re-request happens because the previous request hasn't been fulfilled, so that request still holds its full pending rent.
   - Per attempt: ORAO's fee plus 4,455,160 lamports of pending rent.

@@ -175,14 +175,22 @@ pub mod raffles {
     /// seed mixes in: one of the `VRF_SEED_SLOT_WINDOW` newest that the
     /// SlotHashes sysvar has. The seed is the sha256 of `VRF_SEED_PREFIX`,
     /// the raffle's address, the request's number as a little-endian `u32`,
-    /// which is 1, and that hash. The caller derives the request account
-    /// from it, and passes ORAO's treasury, which ORAO's network state names.
+    /// and that hash. The caller derives the request account from it, and
+    /// passes ORAO's treasury, which ORAO's network state names.
     ///
     /// The slot's hash is no randomness: the winner is drawn from what
     /// ORAO's authorities answer for the seed. It keeps the seed from being
     /// known before that slot ended, and a request account that exists is
     /// refused, so a raffle is never bound to an answer that is already
     /// out.
+    ///
+    /// A raffle that is Drawing is asked for again once
+    /// `VRF_RETRY_TIMEOUT_SLOTS` have passed since its latest request, and
+    /// only while ORAO hasn't answered that one: the caller passes its
+    /// request account, the one of the raffle's `vrf_seed`, as
+    /// `vrf_previous_request`. The new request's number is the raffle's
+    /// `vrf_requests` plus 1, and the draw takes its answer and no earlier
+    /// one. A first request passes no previous one.
     pub fn request_draw(ctx: Context<RequestDraw>, slot: u64) -> Result<()> {
         instructions::request_draw::handle_request_draw(ctx, slot)
     }
@@ -201,5 +209,19 @@ pub mod raffles {
     /// randomness's to pick, and nobody else's.
     pub fn fulfill_draw(ctx: Context<FulfillDraw>) -> Result<()> {
         instructions::fulfill_draw::handle_fulfill_draw(ctx)
+    }
+
+    /// Cancels a raffle for `reason`, a `CancelReason`, which the raffle
+    /// keeps: its entries are void, and it is never drawn. Only the
+    /// authority can, also while the program is paused.
+    ///
+    /// A raffle is cancelled before its draw is requested, for any reason
+    /// but `DrawStuck` (1, 2, 3 or 255). Once its draw is requested it is
+    /// cancelled only as stuck, for the reason `DrawStuck` (4):
+    /// `BREAK_GLASS_DELAY_SECS` after its first request, and while ORAO
+    /// hasn't answered its latest one. The caller then passes that request's
+    /// account, the one of the raffle's `vrf_seed`, as `vrf_request`.
+    pub fn cancel_raffle(ctx: Context<CancelRaffle>, reason: u8) -> Result<()> {
+        instructions::cancel_raffle::handle_cancel_raffle(ctx, reason)
     }
 }

@@ -491,7 +491,7 @@ fn the_accounts_of_claim_entries_are_its_own_and_a_callers_nfts() {
 
 /// An optional account that isn't there is the program's own address in its
 /// place: Anchor's convention, which the client follows for `create_raffle`'s
-/// two.
+/// two, and for `request_draw`'s and `cancel_raffle`'s one each below.
 #[test]
 fn an_optional_account_that_is_not_passed_is_the_programs_address() {
     let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
@@ -534,7 +534,9 @@ fn an_optional_account_that_is_not_passed_is_the_programs_address() {
 /// network state and its program are at fixed addresses, which the IDL
 /// gives. The provider's treasury and the request account are the caller's:
 /// the first is named in the network state's data, and the second derives
-/// from the request's seed, which the IDL can't make. Nothing signs.
+/// from the request's seed, which the IDL can't make. So is the previous
+/// request of a later one, which derives from the raffle's `vrf_seed`, and
+/// is the program's address for a first request. Nothing signs.
 #[test]
 fn the_accounts_of_request_draw_are_where_the_idl_places_them() {
     let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
@@ -574,41 +576,56 @@ fn the_accounts_of_request_draw_are_where_the_idl_places_them() {
         account("vrf_program")["address"],
         "VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y"
     );
-    for name in ["vrf_treasury", "vrf_request"] {
+    for name in ["vrf_treasury", "vrf_previous_request", "vrf_request"] {
         assert!(account(name)["address"].is_null(), "{name}");
         assert!(account(name)["pda"].is_null(), "{name}");
     }
+    assert_eq!(account("vrf_previous_request")["optional"], true);
     assert!(accounts.iter().all(|each| each["signer"].is_null()));
 
     // A request that names a slot: its seed, the request account at ORAO's
     // address for it, and the treasury that the caller read from ORAO's
     // network state.
     let (slot, slot_hash, treasury) = (512_345_678_u64, [2; 32], key(9));
+    let accounts_of = |request: u32, vrf_previous_request: Option<Pubkey>| {
+        client::accounts::RequestDraw {
+            config: pda::config().0,
+            raffle,
+            vault: pda::vault(&raffle).0,
+            slot_hashes: Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111"),
+            vrf_network_state: pda::vrf_network_state().0,
+            vrf_treasury: treasury,
+            vrf_previous_request,
+            vrf_request: pda::vrf_request(&raffles_client::draw_seed(&raffle, request, &slot_hash))
+                .0,
+            vrf_program: Pubkey::from_str_const("VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y"),
+            system_program: system_program::ID,
+            event_authority: pda::event_authority().0,
+            program: ID,
+        }
+        .to_account_metas(None)
+    };
+    // A first request, and the second, which replaces it.
     let seed = raffles_client::draw_seed(&raffle, 1, &slot_hash);
-    let metas = client::accounts::RequestDraw {
-        config: pda::config().0,
-        raffle,
-        vault: pda::vault(&raffle).0,
-        slot_hashes: Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111"),
-        vrf_network_state: pda::vrf_network_state().0,
-        vrf_treasury: treasury,
-        vrf_request: pda::vrf_request(&seed).0,
-        vrf_program: Pubkey::from_str_const("VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y"),
-        system_program: system_program::ID,
-        event_authority: pda::event_authority().0,
-        program: ID,
+    let first = accounts_of(1, None);
+    let second = accounts_of(2, Some(pda::vrf_request(&seed).0));
+    for metas in [&first, &second] {
+        assert_eq!(metas.len(), accounts.len());
+        assert!(metas.iter().all(|meta| !meta.is_signer));
+        // What it writes: the raffle, the vault, and the provider's three.
+        let written: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+        assert_eq!(
+            written,
+            [false, true, true, false, true, true, false, true, false, false, false, false]
+        );
     }
-    .to_account_metas(None);
-    assert_eq!(metas.len(), accounts.len());
-    assert!(metas.iter().all(|meta| !meta.is_signer));
-    // What it writes: the raffle, the vault, and the provider's three.
-    let written: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+    // The previous request's place: the program's address for a first.
     assert_eq!(
-        written,
-        [false, true, true, false, true, true, true, false, false, false, false]
+        (first[6].pubkey, second[6].pubkey),
+        (ID, pda::vrf_request(&seed).0)
     );
     let instruction =
-        Instruction::new_with_bytes(ID, &client::args::RequestDraw { slot }.data(), metas);
+        Instruction::new_with_bytes(ID, &client::args::RequestDraw { slot }.data(), second);
 
     // The discriminator and the slot.
     assert_eq!(instruction.data.len(), 8 + 8);
@@ -618,10 +635,97 @@ fn the_accounts_of_request_draw_are_where_the_idl_places_them() {
                 (accounts.raffle, accounts.vault),
                 (raffle, pda::vault(&raffle).0)
             );
-            assert_eq!(accounts.vrf_request, pda::vrf_request(&seed).0);
+            assert_eq!(
+                accounts.vrf_previous_request,
+                Some(pda::vrf_request(&seed).0)
+            );
+            assert_eq!(
+                accounts.vrf_request,
+                pda::vrf_request(&raffles_client::draw_seed(&raffle, 2, &slot_hash)).0
+            );
             assert_eq!(args.slot, slot);
         }
         _ => panic!("not read as a RequestDraw"),
+    }
+}
+
+/// `cancel_raffle` takes the authority, which signs, `Config` at its one
+/// address, and the raffle where the IDL derives it from its own fields, its
+/// creator and its nonce: the caller reads the raffle for them. The
+/// break-glass cancel takes ORAO's request account for the raffle's
+/// `vrf_seed`, which the IDL can't derive, and a cancel before the request
+/// the program's address in its place. Only the raffle is written.
+#[test]
+fn the_accounts_of_cancel_raffle_are_where_the_idl_places_them() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let (authority, creator, nonce) = (key(1), key(7), 0x0807_0605_0403_0201_u64);
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    let value = |path: &str| match path {
+        "raffle.creator" => creator.to_bytes().to_vec(),
+        "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+    let at = |account: &str| derived(&idl, "cancel_raffle", account, &value);
+
+    assert_eq!(at("config"), pda::config());
+    assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+    let accounts = idl["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["name"] == "cancel_raffle")
+        .unwrap()["accounts"]
+        .as_array()
+        .unwrap();
+    let request = accounts
+        .iter()
+        .find(|each| each["name"] == "vrf_request")
+        .unwrap();
+    assert!(request["address"].is_null() && request["pda"].is_null());
+    assert_eq!(request["optional"], true);
+
+    let seed = raffles_client::draw_seed(&raffle, 1, &[2; 32]);
+    let accounts_of = |vrf_request: Option<Pubkey>| {
+        client::accounts::CancelRaffle {
+            authority,
+            config: pda::config().0,
+            raffle,
+            vrf_request,
+            event_authority: pda::event_authority().0,
+            program: ID,
+        }
+        .to_account_metas(None)
+    };
+    let before_the_request = accounts_of(None);
+    let break_glass = accounts_of(Some(pda::vrf_request(&seed).0));
+    for metas in [&before_the_request, &break_glass] {
+        assert_eq!(metas.len(), accounts.len());
+        let signed: Vec<bool> = metas.iter().map(|meta| meta.is_signer).collect();
+        assert_eq!(signed, [true, false, false, false, false, false]);
+        let written: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+        assert_eq!(written, [false, false, true, false, false, false]);
+    }
+    assert_eq!(
+        (before_the_request[3].pubkey, break_glass[3].pubkey),
+        (ID, pda::vrf_request(&seed).0)
+    );
+    // `DrawStuck`, a `CancelReason`'s byte.
+    let instruction = Instruction::new_with_bytes(
+        ID,
+        &client::args::CancelRaffle { reason: 4 }.data(),
+        break_glass,
+    );
+
+    // The discriminator and the reason.
+    assert_eq!(instruction.data.len(), 8 + 1);
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::CancelRaffle { accounts, args }) => {
+            assert_eq!((accounts.authority, accounts.raffle), (authority, raffle));
+            assert_eq!(accounts.vrf_request, Some(pda::vrf_request(&seed).0));
+            assert_eq!(args.reason, 4);
+        }
+        _ => panic!("not read as a CancelRaffle"),
     }
 }
 

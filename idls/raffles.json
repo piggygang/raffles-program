@@ -264,6 +264,112 @@
       ]
     },
     {
+      "name": "cancel_raffle",
+      "docs": [
+        "Cancels a raffle for `reason`, a `CancelReason`, which the raffle",
+        "keeps: its entries are void, and it is never drawn. Only the",
+        "authority can, also while the program is paused.",
+        "",
+        "A raffle is cancelled before its draw is requested, for any reason",
+        "but `DrawStuck` (1, 2, 3 or 255). Once its draw is requested it is",
+        "cancelled only as stuck, for the reason `DrawStuck` (4):",
+        "`BREAK_GLASS_DELAY_SECS` after its first request, and while ORAO",
+        "hasn't answered its latest one. The caller then passes that request's",
+        "account, the one of the raffle's `vrf_seed`, as `vrf_request`."
+      ],
+      "discriminator": [
+        135,
+        191,
+        223,
+        141,
+        192,
+        186,
+        234,
+        254
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "raffle",
+          "docs": [
+            "The raffle to cancel. Its seeds are its own creator and nonce, so the",
+            "account is a raffle at the address its create gave it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  102,
+                  102,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle.creator",
+                "account": "Raffle"
+              },
+              {
+                "kind": "account",
+                "path": "raffle.nonce",
+                "account": "Raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vrf_request",
+          "docs": [
+            "The VRF provider's request account for the raffle's latest seed, for",
+            "a raffle that is Drawing: the break-glass cancel finds it unanswered.",
+            "A raffle whose draw isn't requested yet needs none."
+          ],
+          "optional": true
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "reason",
+          "type": "u8"
+        }
+      ]
+    },
+    {
       "name": "claim_entries",
       "docs": [
         "Claims entries in a raffle with a batch of the signer's NFTs, while",
@@ -1461,14 +1567,22 @@
         "seed mixes in: one of the `VRF_SEED_SLOT_WINDOW` newest that the",
         "SlotHashes sysvar has. The seed is the sha256 of `VRF_SEED_PREFIX`,",
         "the raffle's address, the request's number as a little-endian `u32`,",
-        "which is 1, and that hash. The caller derives the request account",
-        "from it, and passes ORAO's treasury, which ORAO's network state names.",
+        "and that hash. The caller derives the request account from it, and",
+        "passes ORAO's treasury, which ORAO's network state names.",
         "",
         "The slot's hash is no randomness: the winner is drawn from what",
         "ORAO's authorities answer for the seed. It keeps the seed from being",
         "known before that slot ended, and a request account that exists is",
         "refused, so a raffle is never bound to an answer that is already",
-        "out."
+        "out.",
+        "",
+        "A raffle that is Drawing is asked for again once",
+        "`VRF_RETRY_TIMEOUT_SLOTS` have passed since its latest request, and",
+        "only while ORAO hasn't answered that one: the caller passes its",
+        "request account, the one of the raffle's `vrf_seed`, as",
+        "`vrf_previous_request`. The new request's number is the raffle's",
+        "`vrf_requests` plus 1, and the draw takes its answer and no earlier",
+        "one. A first request passes no previous one."
       ],
       "discriminator": [
         22,
@@ -1584,6 +1698,15 @@
             "network state names."
           ],
           "writable": true
+        },
+        {
+          "name": "vrf_previous_request",
+          "docs": [
+            "The VRF provider's request account for the raffle's latest seed, for",
+            "a raffle that is Drawing: the request that this one replaces, which",
+            "has to be unanswered. A first request needs none."
+          ],
+          "optional": true
         },
         {
           "name": "vrf_request",
@@ -2307,6 +2430,26 @@
       "code": 6055,
       "name": "NotWinningPosition",
       "msg": "the entry position doesn't hold the winning entry"
+    },
+    {
+      "code": 6056,
+      "name": "VrfRequestTooRecent",
+      "msg": "the draw's latest VRF request was made less than the retry timeout ago"
+    },
+    {
+      "code": 6057,
+      "name": "VrfRequestFulfilled",
+      "msg": "the VRF request for the draw's latest seed is answered already"
+    },
+    {
+      "code": 6058,
+      "name": "DrawNotStuck",
+      "msg": "the raffle's draw was requested less than the break-glass delay ago"
+    },
+    {
+      "code": 6059,
+      "name": "CancelReasonMismatch",
+      "msg": "the cancel reason isn't one for the raffle's state"
     }
   ],
   "types": [
@@ -4048,6 +4191,18 @@
       ],
       "type": "u16",
       "value": "749"
+    },
+    {
+      "name": "VRF_RETRY_TIMEOUT_SLOTS",
+      "docs": [
+        "How many slots a raffle's latest randomness request waits for its answer",
+        "before `request_draw` may ask again, counted from",
+        "`Raffle::vrf_requested_slot` (spec E-D4). In slots, as the provider's",
+        "answer comes: five minutes at 400 ms a slot, and more than five times the",
+        "slowest answer that PIG-114 saw on devnet, 131 slots."
+      ],
+      "type": "u64",
+      "value": "750"
     },
     {
       "name": "VRF_SEED_PREFIX",

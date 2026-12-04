@@ -2,9 +2,10 @@ use {
     super::{ConfigSettings, EntryPosition, MembershipRule},
     crate::{
         constants::{
-            CLAIM_WINDOW_SECS, CLOSE_GRACE_SECS, DRAW_FEE_REQUESTS, MAX_DESCRIPTION_LEN,
-            MAX_RULES_URI_LEN, MAX_TITLE_LEN, MEMBERSHIP_RULE_COUNT, RAFFLE_SEED, VAULT_SEED,
-            VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE, VRF_SEED_PREFIX,
+            BREAK_GLASS_DELAY_SECS, CLAIM_WINDOW_SECS, CLOSE_GRACE_SECS, DRAW_FEE_REQUESTS,
+            MAX_DESCRIPTION_LEN, MAX_RULES_URI_LEN, MAX_TITLE_LEN, MEMBERSHIP_RULE_COUNT,
+            RAFFLE_SEED, VAULT_SEED, VRF_REQUEST_FEE_LAMPORTS, VRF_REQUEST_SPACE,
+            VRF_RETRY_TIMEOUT_SLOTS, VRF_SEED_PREFIX,
         },
         error::RaffleError,
     },
@@ -90,6 +91,23 @@ byte_enum! {
         DrawStuck = 4,
         /// None of the above.
         Other = 255,
+    }
+}
+
+impl CancelReason {
+    /// Whether the authority may give this reason for cancelling a raffle in
+    /// `state`. `DrawStuck` is the break-glass cancel's, of a raffle that is
+    /// Drawing (spec E-D5), and each of the others but `NotCancelled` is a
+    /// cancel's before the draw is requested (spec E-A1). `NotCancelled` is
+    /// no reason, and a raffle in another state isn't cancelled at all.
+    pub fn cancels(self, state: RaffleState) -> bool {
+        match self {
+            Self::NotCancelled => false,
+            Self::DrawStuck => state == RaffleState::Drawing,
+            Self::PrizeDefect | Self::RulesDefect | Self::EntriesCompromised | Self::Other => {
+                state == RaffleState::Active
+            }
+        }
     }
 }
 
@@ -473,51 +491,87 @@ impl Raffle {
         .to_bytes()
     }
 
-    /// Opens the raffle's draw: it moves to Drawing, with the seed of the
-    /// randomness request that `request_draw` then makes. `address` is the
-    /// raffle's own, `clock` the cluster's, and `slot_hash` the hash of the
-    /// slot that the request names, or `None` when that slot is none of the
+    /// The seed of the request that a request in `slot` replaces: `None` for
+    /// a raffle whose draw isn't requested yet, and the latest request's for
+    /// a raffle that is Drawing, once the retry timeout has passed since it
+    /// (spec E-D4). Before that a raffle that is Drawing takes no request
+    /// (spec E-D3), and one past its draw, or cancelled, takes none at all.
+    ///
+    /// `request_draw` reads the provider's account for that seed, to see that
+    /// the request is unanswered, before it asks again.
+    pub fn replaced_seed(&self, slot: u64) -> Result<Option<[u8; 32]>> {
+        let state = self.state()?;
+        if state == RaffleState::Drawing {
+            require!(
+                self.retry_slot().is_some_and(|retry| slot >= retry),
+                RaffleError::VrfRequestTooRecent
+            );
+            return Ok(Some(self.vrf_seed));
+        }
+        require!(
+            state.can_become(RaffleState::Drawing),
+            RaffleError::InvalidTransition
+        );
+        Ok(None)
+    }
+
+    /// Writes the raffle's next randomness request, which `request_draw`
+    /// then makes: its first, which moves the raffle to Drawing, or a later
+    /// one, while it is Drawing. `address` is the raffle's own, `clock` the
+    /// cluster's, `answered` whether the VRF provider has answered the
+    /// request that this one replaces, and `slot_hash` the hash of the slot
+    /// that the request names, or `None` when that slot is none of the
     /// recent ones that have a hash.
     ///
-    /// A draw is requested for a raffle that has ended and has an entry
-    /// (spec §7). It is checked in that order: the state, the end, the
-    /// entries, and then the slot. A raffle that fails one stays as it was.
+    /// The first request is for a raffle that has ended and has an entry
+    /// (spec §7): it is checked in that order, the state, the end, the
+    /// entries, and then the slot. A later one is for a raffle that is
+    /// Drawing (spec E-D4): the state, the retry timeout, the answer, and
+    /// then the slot. A raffle that fails one stays as it was.
     ///
     /// - Only an Active raffle moves to Drawing, so a raffle's draw opens
-    ///   once (spec E-D3). Asking again while the raffle is Drawing is
-    ///   PIG-152's, after the retry timeout.
+    ///   once (spec E-D3).
     /// - The end is `end_ts` to the second: where a claim is too late, a
     ///   request is in time (spec E-E6). The entries are final from here on.
     /// - A raffle without an entry has nobody to draw: its prize goes back
     ///   to its creator instead (spec E-D1, R17).
+    /// - A raffle that is Drawing asks again once the retry timeout has
+    ///   passed since its latest request (`retry_slot`), and only while the
+    ///   provider hasn't answered that request. An answer that is out
+    ///   stands: nobody drops a winner by asking again (PIG-114 §3).
     ///
-    /// This is the one place a request is written. The request's number
-    /// counts from 1, its slot is the one it lands in, which the retry
-    /// timeout counts from, and `draw_requested_at` is the cluster time,
-    /// which the break-glass delay counts from: only the first request
-    /// writes it, and an Active raffle has had none.
+    /// This is the one place a request is written. Each has the next number,
+    /// counted from 1, its slot is the one it lands in, which the retry
+    /// timeout counts from, and its seed is the only one the draw takes from
+    /// then on. `draw_requested_at` is the cluster time of the first, which
+    /// the break-glass delay counts from: a later request leaves it alone, so
+    /// asking again, which anyone can, never holds the delay back.
     pub fn request_draw(
         &mut self,
         address: &Pubkey,
         clock: &Clock,
+        answered: bool,
         slot_hash: Option<[u8; 32]>,
     ) -> Result<()> {
-        require!(
-            self.state()?.can_become(RaffleState::Drawing),
-            RaffleError::InvalidTransition
-        );
-        require!(
-            self.has_ended(clock.unix_timestamp),
-            RaffleError::RaffleNotEnded
-        );
-        require!(self.total_entries > 0, RaffleError::RaffleHasNoEntries);
+        let again = self.replaced_seed(clock.slot)?.is_some();
+        if again {
+            require!(!answered, RaffleError::VrfRequestFulfilled);
+        } else {
+            require!(
+                self.has_ended(clock.unix_timestamp),
+                RaffleError::RaffleNotEnded
+            );
+            require!(self.total_entries > 0, RaffleError::RaffleHasNoEntries);
+        }
         let slot_hash = slot_hash.ok_or(RaffleError::SeedSlotNotRecent)?;
 
-        self.transition(RaffleState::Drawing)?;
+        if !again {
+            self.transition(RaffleState::Drawing)?;
+            self.draw_requested_at = clock.unix_timestamp;
+        }
         // A count that stopped at its last value would repeat a number, and
         // no seed: each request names a slot of its own time.
         let request = self.vrf_requests.saturating_add(1);
-        self.draw_requested_at = clock.unix_timestamp;
         self.vrf_requests = request;
         self.vrf_requested_slot = clock.slot;
         self.vrf_seed = Self::draw_seed(address, request, &slot_hash);
@@ -601,6 +655,69 @@ impl Raffle {
         Ok(())
     }
 
+    /// The seed of the request that a cancel at `now` has to find
+    /// unanswered: `None` for a raffle whose draw isn't requested yet, which
+    /// the authority cancels without one, and the latest request's for a
+    /// raffle that is Drawing, once the break-glass delay has passed since
+    /// its first (spec E-D5). Before that a raffle that is Drawing can't be
+    /// cancelled (spec E-D7), and one past its draw, or cancelled, can't be
+    /// at all.
+    ///
+    /// `cancel_raffle` reads the provider's account for that seed, to see
+    /// that the request is unanswered, before it cancels.
+    pub fn stuck_seed(&self, now: i64) -> Result<Option<[u8; 32]>> {
+        let state = self.state()?;
+        if state == RaffleState::Drawing {
+            require!(
+                self.break_glass_at().is_some_and(|at| now >= at),
+                RaffleError::DrawNotStuck
+            );
+            return Ok(Some(self.vrf_seed));
+        }
+        require!(
+            state.can_become(RaffleState::Cancelled),
+            RaffleError::InvalidTransition
+        );
+        Ok(None)
+    }
+
+    /// Cancels the raffle for `reason`, a `CancelReason`'s byte: it moves to
+    /// Cancelled, and its entries are void (spec E-A1). `now` is the cluster
+    /// time, and `answered` whether the VRF provider has answered the
+    /// raffle's latest request, for a raffle that is Drawing.
+    ///
+    /// It is checked in that order: the state, then for a raffle that is
+    /// Drawing the break-glass delay and the answer, and then the reason. A
+    /// raffle that fails one stays as it was.
+    ///
+    /// - A raffle is cancelled before its draw is requested, live or ended
+    ///   (spec E-A1), or once its draw has been stuck for the break-glass
+    ///   delay (spec E-D5). That is the whole cancel window (spec E-D7).
+    /// - The break-glass cancel finds the latest request unanswered. An
+    ///   answer that is out stands: anyone can record its winner, the pause
+    ///   or not, and nobody, the authority included, drops a winner that it
+    ///   has seen.
+    /// - The reason is the cancel's own (`CancelReason::cancels`): `DrawStuck`
+    ///   is the break-glass cancel's and no other's.
+    ///
+    /// This is the one place a raffle is cancelled. It writes the state and
+    /// `cancel_reason`, and nothing else: the prize stays in escrow and the
+    /// entries in their accounts, for the reclaim and the closes.
+    pub fn cancel(&mut self, reason: u8, now: i64, answered: bool) -> Result<()> {
+        if self.stuck_seed(now)?.is_some() {
+            require!(!answered, RaffleError::VrfRequestFulfilled);
+        }
+        let reason = CancelReason::try_from(reason)?;
+        require!(
+            reason.cancels(self.state()?),
+            RaffleError::CancelReasonMismatch
+        );
+
+        self.transition(RaffleState::Cancelled)?;
+        self.cancel_reason = reason.into();
+        Ok(())
+    }
+
     /// Entries can be claimed: the raffle is Active and `now` is before
     /// `end_ts`.
     pub fn is_live(&self, now: i64) -> bool {
@@ -630,6 +747,30 @@ impl Raffle {
     pub fn backstop_at(&self) -> Option<i64> {
         self.claim_expires_at()
             .map(|expiry| expiry.saturating_add(CLOSE_GRACE_SECS))
+    }
+
+    /// The first slot in which a raffle that is Drawing may ask again for its
+    /// randomness: `VRF_RETRY_TIMEOUT_SLOTS` after its latest request (spec
+    /// E-D4). `None` unless the raffle is Drawing, like `claim_expires_at`:
+    /// before the first request `vrf_requested_slot` is zero, and after the
+    /// draw nothing asks again.
+    pub fn retry_slot(&self) -> Option<u64> {
+        (self.state == u8::from(RaffleState::Drawing)).then(|| {
+            self.vrf_requested_slot
+                .saturating_add(VRF_RETRY_TIMEOUT_SLOTS)
+        })
+    }
+
+    /// When the authority may cancel a raffle that is still Drawing:
+    /// `BREAK_GLASS_DELAY_SECS` after its first request (spec D15, E-D5).
+    /// `None` unless the raffle is Drawing. The delay counts from the first
+    /// request, and not from the latest: anyone can ask again, and a clock
+    /// that started over with each request could be held back for good.
+    pub fn break_glass_at(&self) -> Option<i64> {
+        (self.state == u8::from(RaffleState::Drawing)).then(|| {
+            self.draw_requested_at
+                .saturating_add(BREAK_GLASS_DELAY_SECS)
+        })
     }
 }
 
@@ -1729,7 +1870,12 @@ mod tests {
         let address = key(11);
 
         raffle
-            .request_draw(&address, &clock(END + 30, 512_345_678), Some(SLOT_HASH))
+            .request_draw(
+                &address,
+                &clock(END + 30, 512_345_678),
+                false,
+                Some(SLOT_HASH),
+            )
             .unwrap();
 
         assert_eq!(
@@ -1759,7 +1905,7 @@ mod tests {
             let mut raffle = ended(5);
             assert!(raffle.is_live(now), "{now}");
             assert_error(
-                raffle.request_draw(&key(11), &clock(now, 1), Some(SLOT_HASH)),
+                raffle.request_draw(&key(11), &clock(now, 1), false, Some(SLOT_HASH)),
                 RaffleError::RaffleNotEnded,
             );
             assert_eq!(raffle, ended(5), "{now}");
@@ -1768,7 +1914,7 @@ mod tests {
             let mut raffle = ended(5);
             assert!(!raffle.is_live(now), "{now}");
             raffle
-                .request_draw(&key(11), &clock(now, 1), Some(SLOT_HASH))
+                .request_draw(&key(11), &clock(now, 1), false, Some(SLOT_HASH))
                 .unwrap();
             assert_eq!(raffle.draw_requested_at, now);
         }
@@ -1780,7 +1926,7 @@ mod tests {
     fn a_raffle_without_an_entry_has_no_draw() {
         let mut raffle = ended(0);
         assert_error(
-            raffle.request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH)),
+            raffle.request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH)),
             RaffleError::RaffleHasNoEntries,
         );
         assert_eq!(raffle, ended(0));
@@ -1788,45 +1934,56 @@ mod tests {
         for total_entries in [1, 2, 25_000, u32::MAX] {
             let mut raffle = ended(total_entries);
             raffle
-                .request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH))
+                .request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH))
                 .unwrap();
             assert_eq!(raffle.total_entries, total_entries);
         }
     }
 
-    /// Spec E-D3: a raffle's draw opens once. A raffle that is Drawing takes
-    /// no second request here, and nor does one that is past its draw or
-    /// cancelled, whatever the clock says.
+    /// Spec E-D3: a raffle's draw opens once. Only an Active raffle moves to
+    /// Drawing. One that is Drawing takes no request before the retry
+    /// timeout, and one past its draw or cancelled takes none, whatever the
+    /// clock says.
     #[test]
-    fn only_an_active_raffle_takes_a_request() {
+    fn only_an_active_raffle_opens_its_draw() {
         for &state in RaffleState::ALL {
             let in_state = || Raffle {
                 state: state.into(),
                 ..ended(5)
             };
             let mut raffle = in_state();
-            let requested = raffle.request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH));
+            let requested = raffle.request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH));
 
-            if state == RaffleState::Active {
-                requested.unwrap();
-                assert_eq!(raffle.state().unwrap(), RaffleState::Drawing);
-            } else {
-                assert_error(requested, RaffleError::InvalidTransition);
-                assert_eq!(raffle, in_state(), "{state:?}");
+            match state {
+                RaffleState::Active => {
+                    requested.unwrap();
+                    assert_eq!(raffle.state().unwrap(), RaffleState::Drawing);
+                }
+                RaffleState::Drawing => {
+                    assert_error(requested, RaffleError::VrfRequestTooRecent);
+                    assert_eq!(raffle, in_state());
+                }
+                _ => {
+                    assert_error(requested, RaffleError::InvalidTransition);
+                    assert_eq!(raffle, in_state(), "{state:?}");
+                }
             }
         }
 
-        // The request it took was its one: the next finds it Drawing.
+        // The request it took moved it to Drawing: a second one, in the same
+        // slot or in any other before the retry timeout, is refused.
         let mut raffle = ended(5);
         raffle
-            .request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH))
+            .request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH))
             .unwrap();
         let drawing = raffle.clone();
-        assert_error(
-            raffle.request_draw(&key(11), &clock(END + 600, 1_500), Some([3; 32])),
-            RaffleError::InvalidTransition,
-        );
-        assert_eq!(raffle, drawing);
+        for slot in [1, 2, VRF_RETRY_TIMEOUT_SLOTS] {
+            assert_error(
+                raffle.request_draw(&key(11), &clock(END + 600, slot), false, Some([3; 32])),
+                RaffleError::VrfRequestTooRecent,
+            );
+            assert_eq!(raffle, drawing, "{slot}");
+        }
 
         // A state byte the program doesn't know is no state to leave.
         let mut raffle = Raffle {
@@ -1834,7 +1991,7 @@ mod tests {
             ..ended(5)
         };
         assert_error(
-            raffle.request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH)),
+            raffle.request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH)),
             RaffleError::InvalidRaffleState,
         );
     }
@@ -1846,7 +2003,7 @@ mod tests {
         let mut raffle = ended(5);
 
         assert_error(
-            raffle.request_draw(&key(11), &clock(END, 1), None),
+            raffle.request_draw(&key(11), &clock(END, 1), false, None),
             RaffleError::SeedSlotNotRecent,
         );
         assert_eq!(raffle, ended(5));
@@ -1865,25 +2022,25 @@ mod tests {
         let on_time = clock(END, 1);
 
         assert_error(
-            raffle.request_draw(&key(11), &early, None),
+            raffle.request_draw(&key(11), &early, false, None),
             RaffleError::InvalidTransition,
         );
         raffle.state = RaffleState::Active.into();
         assert_error(
-            raffle.request_draw(&key(11), &early, None),
+            raffle.request_draw(&key(11), &early, false, None),
             RaffleError::RaffleNotEnded,
         );
         assert_error(
-            raffle.request_draw(&key(11), &on_time, None),
+            raffle.request_draw(&key(11), &on_time, false, None),
             RaffleError::RaffleHasNoEntries,
         );
         raffle.total_entries = 1;
         assert_error(
-            raffle.request_draw(&key(11), &on_time, None),
+            raffle.request_draw(&key(11), &on_time, false, None),
             RaffleError::SeedSlotNotRecent,
         );
         raffle
-            .request_draw(&key(11), &on_time, Some(SLOT_HASH))
+            .request_draw(&key(11), &on_time, false, Some(SLOT_HASH))
             .unwrap();
     }
 
@@ -1898,7 +2055,7 @@ mod tests {
         };
 
         raffle
-            .request_draw(&key(11), &clock(END, 1), Some(SLOT_HASH))
+            .request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH))
             .unwrap();
 
         assert_eq!(raffle.vrf_requests, u32::MAX);
@@ -1906,6 +2063,228 @@ mod tests {
             raffle.vrf_seed,
             Raffle::draw_seed(&key(11), u32::MAX, &SLOT_HASH)
         );
+    }
+
+    // Asking again.
+
+    /// Spec E-D4: a raffle whose latest request goes unanswered asks again
+    /// once `VRF_RETRY_TIMEOUT_SLOTS` have passed since the slot that request
+    /// ran in, and not a slot before. The request is the next one: its
+    /// number, the slot it runs in and its seed, which the draw takes from
+    /// then on. The raffle stays Drawing, and `draw_requested_at` stays the
+    /// first request's, which the break-glass delay counts from.
+    #[test]
+    fn a_drawing_raffle_asks_again_once_the_retry_timeout_has_passed() {
+        let first = drawing(5);
+        let requested_in = first.vrf_requested_slot;
+        let retry = requested_in + VRF_RETRY_TIMEOUT_SLOTS;
+        assert_eq!(first.retry_slot(), Some(retry));
+        let later = END + 10 * 60;
+
+        for slot in [requested_in, requested_in + 1, retry - 1] {
+            let mut raffle = first.clone();
+            assert_error(
+                raffle.request_draw(&address(), &clock(later, slot), false, Some([3; 32])),
+                RaffleError::VrfRequestTooRecent,
+            );
+            assert_eq!(raffle, first, "{slot}");
+        }
+        for slot in [retry, retry + 1, u64::MAX] {
+            let mut raffle = first.clone();
+            raffle
+                .request_draw(&address(), &clock(later, slot), false, Some([3; 32]))
+                .unwrap();
+
+            assert_eq!(
+                raffle,
+                Raffle {
+                    vrf_requests: 2,
+                    vrf_requested_slot: slot,
+                    vrf_seed: Raffle::draw_seed(&address(), 2, &[3; 32]),
+                    ..first.clone()
+                },
+                "{slot}"
+            );
+            assert_eq!(raffle.state().unwrap(), RaffleState::Drawing);
+            assert_eq!(raffle.draw_requested_at, END);
+            // The draw waits for the new request's answer, and no other.
+            assert_eq!(raffle.awaited_seed().unwrap(), raffle.vrf_seed);
+            assert_ne!(raffle.vrf_seed, first.vrf_seed);
+        }
+    }
+
+    /// The retry timeout counts from the latest request, so a third request
+    /// waits for it after the second. The break-glass delay counts from the
+    /// first, however many came after it.
+    #[test]
+    fn each_request_starts_the_retry_timeout_again() {
+        let mut raffle = drawing(5);
+        let second_in = raffle.vrf_requested_slot + VRF_RETRY_TIMEOUT_SLOTS;
+        raffle
+            .request_draw(
+                &address(),
+                &clock(END + 300, second_in),
+                false,
+                Some([3; 32]),
+            )
+            .unwrap();
+        let third_in = second_in + VRF_RETRY_TIMEOUT_SLOTS;
+        assert_eq!(raffle.retry_slot(), Some(third_in));
+        let second = raffle.clone();
+
+        assert_error(
+            raffle.request_draw(
+                &address(),
+                &clock(END + 600, third_in - 1),
+                false,
+                Some([4; 32]),
+            ),
+            RaffleError::VrfRequestTooRecent,
+        );
+        assert_eq!(raffle, second);
+        raffle
+            .request_draw(
+                &address(),
+                &clock(END + 600, third_in),
+                false,
+                Some([4; 32]),
+            )
+            .unwrap();
+
+        assert_eq!(
+            (raffle.vrf_requests, raffle.vrf_requested_slot),
+            (3, third_in)
+        );
+        assert_eq!(raffle.vrf_seed, Raffle::draw_seed(&address(), 3, &[4; 32]));
+        assert_eq!(raffle.draw_requested_at, END);
+        assert_eq!(raffle.break_glass_at(), Some(END + BREAK_GLASS_DELAY_SECS));
+    }
+
+    /// An answer that is out stands (PIG-114 §3): a raffle whose latest
+    /// request the provider has answered asks no more, however long ago the
+    /// request was, and stays as it was for its winner. A first request
+    /// replaces nothing, so no answer comes into it.
+    #[test]
+    fn an_answered_request_is_not_asked_again() {
+        let first = drawing(5);
+        for slot in [first.retry_slot().unwrap(), u64::MAX] {
+            let mut raffle = first.clone();
+            assert_error(
+                raffle.request_draw(&address(), &clock(END + DAY, slot), true, Some([3; 32])),
+                RaffleError::VrfRequestFulfilled,
+            );
+            assert_eq!(raffle, first, "{slot}");
+        }
+
+        let mut raffle = ended(5);
+        raffle
+            .request_draw(&address(), &clock(END, 1), true, Some(SLOT_HASH))
+            .unwrap();
+        assert_eq!(raffle.vrf_requests, 1);
+    }
+
+    /// The state, the retry timeout, the answer, and then the slot: a raffle
+    /// asked again with several of them wrong gets the error of the first.
+    #[test]
+    fn a_later_requests_checks_come_in_their_order() {
+        let first = drawing(5);
+        let too_early = clock(END + 60, first.vrf_requested_slot + 1);
+        let in_time = clock(END + 600, first.retry_slot().unwrap());
+        let mut raffle = Raffle {
+            state: RaffleState::Drawn.into(),
+            ..first.clone()
+        };
+
+        assert_error(
+            raffle.request_draw(&address(), &too_early, true, None),
+            RaffleError::InvalidTransition,
+        );
+        raffle.state = RaffleState::Drawing.into();
+        assert_error(
+            raffle.request_draw(&address(), &too_early, true, None),
+            RaffleError::VrfRequestTooRecent,
+        );
+        assert_error(
+            raffle.request_draw(&address(), &in_time, true, None),
+            RaffleError::VrfRequestFulfilled,
+        );
+        assert_error(
+            raffle.request_draw(&address(), &in_time, false, None),
+            RaffleError::SeedSlotNotRecent,
+        );
+        assert_eq!(raffle, first);
+        raffle
+            .request_draw(&address(), &in_time, false, Some([3; 32]))
+            .unwrap();
+    }
+
+    /// The seed that a request replaces, which `request_draw` reads the
+    /// provider's answer to: none for a first request, live or ended, and
+    /// the latest for a raffle that is Drawing, from its retry slot on.
+    #[test]
+    fn a_later_request_replaces_the_latest_seed_and_a_first_one_none() {
+        let live = Raffle::new(creation(EscrowKind::Token), &settings(), &terms());
+        for slot in [0, 1, u64::MAX] {
+            assert_eq!(live.replaced_seed(slot).unwrap(), None);
+            assert_eq!(ended(5).replaced_seed(slot).unwrap(), None);
+        }
+
+        let raffle = drawing(5);
+        let retry = raffle.retry_slot().unwrap();
+        assert_error(
+            raffle.replaced_seed(retry - 1),
+            RaffleError::VrfRequestTooRecent,
+        );
+        assert_eq!(raffle.replaced_seed(retry).unwrap(), Some(raffle.vrf_seed));
+
+        for state in [
+            RaffleState::Drawn,
+            RaffleState::Settled,
+            RaffleState::Cancelled,
+        ] {
+            let past = Raffle {
+                state: state.into(),
+                ..raffle.clone()
+            };
+            assert_error(past.replaced_seed(u64::MAX), RaffleError::InvalidTransition);
+        }
+        let unknown = Raffle { state: 9, ..raffle };
+        assert_error(
+            unknown.replaced_seed(u64::MAX),
+            RaffleError::InvalidRaffleState,
+        );
+    }
+
+    /// The retry slot and the break-glass time exist only while a raffle is
+    /// Drawing, as the claim window exists only while it is Drawn. Before
+    /// the first request both counts are zero: a time computed from them
+    /// anyway would be one that every clock is past.
+    #[test]
+    fn only_a_drawing_raffle_has_a_retry_slot_or_a_break_glass_time() {
+        for &state in RaffleState::ALL {
+            let raffle = Raffle {
+                state: state.into(),
+                ..drawing(5)
+            };
+            let is_drawing = state == RaffleState::Drawing;
+            assert_eq!(raffle.retry_slot().is_some(), is_drawing, "{state:?}");
+            assert_eq!(raffle.break_glass_at().is_some(), is_drawing, "{state:?}");
+        }
+        let raffle = drawing(5);
+        assert_eq!(raffle.retry_slot(), Some(512_345_678 + 750));
+        assert_eq!(raffle.break_glass_at(), Some(END + 7 * DAY));
+    }
+
+    #[test]
+    fn the_retry_slot_and_the_break_glass_time_saturate_instead_of_overflowing() {
+        let raffle = Raffle {
+            vrf_requested_slot: u64::MAX - 1,
+            draw_requested_at: i64::MAX - 1,
+            ..drawing(5)
+        };
+
+        assert_eq!(raffle.retry_slot(), Some(u64::MAX));
+        assert_eq!(raffle.break_glass_at(), Some(i64::MAX));
     }
 
     // The draw's answer.
@@ -1920,7 +2299,7 @@ mod tests {
     fn drawing(total_entries: u32) -> Raffle {
         let mut raffle = ended(total_entries);
         raffle
-            .request_draw(&address(), &clock(END, 512_345_678), Some(SLOT_HASH))
+            .request_draw(&address(), &clock(END, 512_345_678), false, Some(SLOT_HASH))
             .unwrap();
         raffle
     }
@@ -2262,6 +2641,301 @@ mod tests {
         raffle
             .draw_winner(&address(), Some(randomness(3, 0)), &winner, DRAWN_AT)
             .unwrap();
+    }
+
+    // The cancel.
+
+    /// When the break-glass cancel is first allowed: the delay after the
+    /// request that `drawing` made at `END`.
+    const STUCK_AT: i64 = END + BREAK_GLASS_DELAY_SECS;
+
+    /// Which reason cancels which state (spec E-A1, E-D5): `DrawStuck` is
+    /// the break-glass cancel's, of a raffle that is Drawing, and every other
+    /// reason but `NotCancelled` is a cancel's before the draw is requested.
+    /// No reason cancels a raffle in another state.
+    #[test]
+    fn a_reason_is_the_one_of_its_cancel() {
+        use {
+            CancelReason::{
+                DrawStuck, EntriesCompromised, NotCancelled, Other, PrizeDefect, RulesDefect,
+            },
+            RaffleState::{Active, Drawing},
+        };
+        let cancels: [(CancelReason, &[RaffleState]); 6] = [
+            (NotCancelled, &[]),
+            (PrizeDefect, &[Active]),
+            (RulesDefect, &[Active]),
+            (EntriesCompromised, &[Active]),
+            (DrawStuck, &[Drawing]),
+            (Other, &[Active]),
+        ];
+        assert_eq!(cancels.map(|(reason, _)| reason), CancelReason::ALL);
+
+        for (reason, states) in cancels {
+            for &state in RaffleState::ALL {
+                assert_eq!(
+                    reason.cancels(state),
+                    states.contains(&state),
+                    "{reason:?} in {state:?}"
+                );
+            }
+        }
+    }
+
+    /// Spec E-A1: the authority cancels a raffle before its draw is
+    /// requested, live or ended, with its entries in it, for any reason but
+    /// a stuck draw. The raffle is Cancelled with the reason, and nothing
+    /// else of it changes: its entries are void, and stay counted for the
+    /// closes of their accounts.
+    #[test]
+    fn an_active_raffle_is_cancelled_before_its_draw_is_requested() {
+        let reasons = [
+            CancelReason::PrizeDefect,
+            CancelReason::RulesDefect,
+            CancelReason::EntriesCompromised,
+            CancelReason::Other,
+        ];
+        for now in [NOW, END - 1, END, END + 365 * DAY] {
+            for reason in reasons {
+                let mut raffle = ended(5);
+                raffle.cancel(reason.into(), now, false).unwrap();
+
+                assert_eq!(
+                    raffle,
+                    Raffle {
+                        state: RaffleState::Cancelled.into(),
+                        cancel_reason: reason.into(),
+                        ..ended(5)
+                    },
+                    "{now}: {reason:?}"
+                );
+                assert_eq!(raffle.cancel_reason().unwrap(), reason);
+                // Void: no claim, no draw, and no answer.
+                assert!(!raffle.is_live(now) && !raffle.has_ended(now));
+                assert_error(raffle.awaited_seed(), RaffleError::InvalidTransition);
+            }
+        }
+
+        // Nothing is requested, so no answer comes into it.
+        let mut raffle = ended(5);
+        raffle
+            .cancel(CancelReason::Other.into(), END, true)
+            .unwrap();
+        assert_eq!(raffle.state().unwrap(), RaffleState::Cancelled);
+    }
+
+    /// Spec E-D7: once its draw is requested, a raffle has randomness in
+    /// flight, and isn't cancelled: not a second after the request, and not
+    /// a second before the break-glass delay has passed. Spec E-D5: from
+    /// then on it is, as stuck, and the raffle keeps everything of its draw
+    /// but its state.
+    #[test]
+    fn a_drawing_raffle_is_cancelled_only_once_its_draw_is_stuck() {
+        let first = drawing(5);
+        assert_eq!(first.break_glass_at(), Some(STUCK_AT));
+        let stuck = CancelReason::DrawStuck.into();
+
+        for now in [END, END + 1, END + 6 * DAY, STUCK_AT - 1] {
+            let mut raffle = first.clone();
+            assert_error(raffle.cancel(stuck, now, false), RaffleError::DrawNotStuck);
+            assert_eq!(raffle, first, "{now}");
+        }
+        for now in [STUCK_AT, STUCK_AT + 1, STUCK_AT + 365 * DAY, i64::MAX] {
+            let mut raffle = first.clone();
+            raffle.cancel(stuck, now, false).unwrap();
+
+            assert_eq!(
+                raffle,
+                Raffle {
+                    state: RaffleState::Cancelled.into(),
+                    cancel_reason: stuck,
+                    ..first.clone()
+                },
+                "{now}"
+            );
+            assert_eq!(raffle.cancel_reason().unwrap(), CancelReason::DrawStuck);
+        }
+    }
+
+    /// The break-glass cancel finds the latest request unanswered. A raffle
+    /// whose answer is out has a winner that anyone can record, and the
+    /// authority doesn't drop it, however long the raffle has waited.
+    #[test]
+    fn a_raffle_whose_latest_request_is_answered_is_not_cancelled() {
+        let first = drawing(5);
+
+        for now in [STUCK_AT, i64::MAX] {
+            let mut raffle = first.clone();
+            assert_error(
+                raffle.cancel(CancelReason::DrawStuck.into(), now, true),
+                RaffleError::VrfRequestFulfilled,
+            );
+            assert_eq!(raffle, first, "{now}");
+        }
+    }
+
+    /// The break-glass delay counts from the first request: a raffle asked
+    /// for again the day before the delay is up is cancelled when it would
+    /// have been without that, and the same request's answer would still
+    /// stand.
+    #[test]
+    fn the_break_glass_delay_counts_from_the_first_request() {
+        let mut raffle = drawing(5);
+        let asked_in = raffle.retry_slot().unwrap() + 1_000_000;
+        raffle
+            .request_draw(
+                &address(),
+                &clock(STUCK_AT - DAY, asked_in),
+                false,
+                Some([3; 32]),
+            )
+            .unwrap();
+        assert_eq!(raffle.vrf_requests, 2);
+        assert_eq!(raffle.break_glass_at(), Some(STUCK_AT));
+        let asked_again = raffle.clone();
+
+        assert_error(
+            raffle.cancel(CancelReason::DrawStuck.into(), STUCK_AT - 1, false),
+            RaffleError::DrawNotStuck,
+        );
+        assert_eq!(raffle, asked_again);
+        assert_eq!(raffle.stuck_seed(STUCK_AT).unwrap(), Some(raffle.vrf_seed));
+        raffle
+            .cancel(CancelReason::DrawStuck.into(), STUCK_AT, false)
+            .unwrap();
+    }
+
+    /// The reason is the cancel's own. No raffle is cancelled as stuck
+    /// before its draw is requested, and one that is Drawing is cancelled as
+    /// stuck and for no other reason. `NotCancelled` cancels nothing, and a
+    /// byte that is no reason at all is refused as that.
+    #[test]
+    fn a_cancel_takes_only_the_reasons_of_its_edge() {
+        let not_cancelled = CancelReason::NotCancelled.into();
+        for (raffle, now, refused) in [
+            (
+                ended(5),
+                END,
+                vec![not_cancelled, CancelReason::DrawStuck.into()],
+            ),
+            (
+                drawing(5),
+                STUCK_AT,
+                vec![
+                    not_cancelled,
+                    CancelReason::PrizeDefect.into(),
+                    CancelReason::RulesDefect.into(),
+                    CancelReason::EntriesCompromised.into(),
+                    CancelReason::Other.into(),
+                ],
+            ),
+        ] {
+            for reason in refused {
+                let mut cancelled = raffle.clone();
+                assert_error(
+                    cancelled.cancel(reason, now, false),
+                    RaffleError::CancelReasonMismatch,
+                );
+                assert_eq!(cancelled, raffle, "{reason}");
+            }
+            for byte in [5, 6, 128, 254] {
+                let mut cancelled = raffle.clone();
+                assert_error(
+                    cancelled.cancel(byte, now, false),
+                    RaffleError::InvalidCancelReason,
+                );
+                assert_eq!(cancelled, raffle, "{byte}");
+            }
+        }
+    }
+
+    /// Only a raffle that is Active or Drawing is cancelled. One that is
+    /// Drawn has its winner, and one that is Settled or Cancelled is past
+    /// that, whatever the reason and the clock.
+    #[test]
+    fn a_raffle_past_its_draw_is_not_cancelled() {
+        for state in [
+            RaffleState::Drawn,
+            RaffleState::Settled,
+            RaffleState::Cancelled,
+        ] {
+            for &reason in CancelReason::ALL {
+                let past = Raffle {
+                    state: state.into(),
+                    ..drawing(5)
+                };
+                let mut raffle = past.clone();
+                assert_error(
+                    raffle.cancel(reason.into(), i64::MAX, false),
+                    RaffleError::InvalidTransition,
+                );
+                assert_eq!(raffle, past, "{state:?}: {reason:?}");
+            }
+        }
+        // A state byte the program doesn't know is no state to leave.
+        let mut raffle = Raffle {
+            state: 9,
+            ..drawing(5)
+        };
+        assert_error(
+            raffle.cancel(CancelReason::DrawStuck.into(), i64::MAX, false),
+            RaffleError::InvalidRaffleState,
+        );
+    }
+
+    /// The state, then the break-glass delay and the answer, and then the
+    /// reason: a cancel with several of them wrong gets the error of the
+    /// first.
+    #[test]
+    fn a_cancels_checks_come_in_their_order() {
+        let first = drawing(5);
+        let mut raffle = Raffle {
+            state: RaffleState::Settled.into(),
+            ..first.clone()
+        };
+
+        assert_error(raffle.cancel(9, END, true), RaffleError::InvalidTransition);
+        raffle.state = RaffleState::Drawing.into();
+        assert_error(raffle.cancel(9, END, true), RaffleError::DrawNotStuck);
+        assert_error(
+            raffle.cancel(9, STUCK_AT, true),
+            RaffleError::VrfRequestFulfilled,
+        );
+        assert_error(
+            raffle.cancel(9, STUCK_AT, false),
+            RaffleError::InvalidCancelReason,
+        );
+        assert_error(
+            raffle.cancel(CancelReason::Other.into(), STUCK_AT, false),
+            RaffleError::CancelReasonMismatch,
+        );
+        assert_eq!(raffle, first);
+        raffle
+            .cancel(CancelReason::DrawStuck.into(), STUCK_AT, false)
+            .unwrap();
+    }
+
+    /// The seed that a cancel has to find unanswered: none before the draw
+    /// is requested, and the latest for a raffle that is Drawing, from the
+    /// break-glass time on.
+    #[test]
+    fn a_break_glass_cancel_reads_the_latest_seed_and_an_early_one_none() {
+        let live = Raffle::new(creation(EscrowKind::Token), &settings(), &terms());
+        for now in [NOW, END, i64::MAX] {
+            assert_eq!(live.stuck_seed(now).unwrap(), None);
+        }
+
+        let raffle = drawing(5);
+        assert_error(raffle.stuck_seed(STUCK_AT - 1), RaffleError::DrawNotStuck);
+        assert_eq!(raffle.stuck_seed(STUCK_AT).unwrap(), Some(raffle.vrf_seed));
+
+        for state in [RaffleState::Drawn, RaffleState::Cancelled] {
+            let past = Raffle {
+                state: state.into(),
+                ..raffle.clone()
+            };
+            assert_error(past.stuck_seed(i64::MAX), RaffleError::InvalidTransition);
+        }
     }
 
     #[test]

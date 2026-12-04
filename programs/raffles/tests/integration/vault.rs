@@ -11,10 +11,11 @@
 use {
     crate::{
         harness::{
-            accept_authority, allowlist_add, allowlist_remove, create_core_raffle,
-            create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
-            creator_remove, decode_event, grouped, init_config, label, longest_terms,
-            set_authority, settings, update_config, Sent, Test,
+            accept_authority, allowlist_add, allowlist_remove, cancel_raffle,
+            cancel_raffle_accounts, create_core_raffle, create_core_raffle_accounts, create_raffle,
+            create_raffle_accounts, creator_add, creator_remove, decode_event, grouped,
+            init_config, label, longest_terms, set_authority, settings, terms, update_config, Sent,
+            Test,
         },
         metaplex::{
             collection_item, collection_nft, core_collection, core_collection_asset, core_owner,
@@ -28,10 +29,11 @@ use {
         error::RaffleError,
         events::{
             AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
-            CreatorRemoved, PrizeAllowlisted, PrizeDelisted, RaffleCreated,
+            CreatorRemoved, PrizeAllowlisted, PrizeDelisted, RaffleCancelled, RaffleCreated,
         },
         state::{
-            Config, ConfigUpdate, Creation, CreatorEntry, EscrowKind, PrizeEntry, PrizeKind, Raffle,
+            CancelReason, Config, ConfigUpdate, Creation, CreatorEntry, EscrowKind, PrizeEntry,
+            PrizeKind, Raffle, RaffleState,
         },
     },
     raffles_client::pda,
@@ -790,6 +792,60 @@ fn a_vault_inherits_the_registries_the_deployer_seeded() {
         ),
         (before.0 + rent, before.1)
     );
+}
+
+/// A cancel on mainnet is a proposal of the vault's (spec §3): the members
+/// approve it, and the vault signs `cancel_raffle` inside Squads' execution.
+/// Here the vault onboards a partner, the partner creates a raffle, and the
+/// vault cancels it before its draw, with its reason. The partner, which
+/// created the raffle, can't.
+#[test]
+fn a_vault_cancels_a_partners_raffle() {
+    let (mut test, vault) = handed_over();
+    let partner = test.stranger();
+    let prize = nft(&mut test);
+    give(&mut test, prize, partner.pubkey(), 1);
+    vault.run_all(
+        &mut test,
+        &[
+            creator_add(vault.address, partner.pubkey(), label("Partner X")),
+            allowlist_add(vault.address, PrizeKind::Mint, prize),
+        ],
+    );
+    let accounts = create_raffle_accounts(partner.pubkey(), 1, prize, PrizeKind::Mint, prize);
+    let terms = terms(test.now());
+    test.send(&[create_raffle(&accounts, 1, 1, &terms)], &[&partner]);
+    let created = test.raffle(&accounts.raffle).unwrap();
+    let by = |authority: Pubkey, reason: CancelReason| {
+        cancel_raffle(
+            &cancel_raffle_accounts(authority, accounts.raffle, None),
+            reason,
+        )
+    };
+
+    let error = test.send_err(&[by(partner.pubkey(), CancelReason::Other)], &[&partner]);
+    assert_eq!(error, u32::from(RaffleError::Unauthorized));
+    let sent = vault.run(&mut test, by(vault.address, CancelReason::RulesDefect));
+
+    assert_eq!(
+        test.raffle(&accounts.raffle).unwrap(),
+        Raffle {
+            state: RaffleState::Cancelled.into(),
+            cancel_reason: CancelReason::RulesDefect.into(),
+            ..created
+        }
+    );
+    assert_eq!(
+        sent.event::<RaffleCancelled>(),
+        RaffleCancelled {
+            raffle: accounts.raffle,
+            authority: vault.address,
+            cancel_reason: CancelReason::RulesDefect.into(),
+        }
+    );
+    assert_emitted_under_the_vault(&sent);
+    // The prize stays in escrow, for the creator's reclaim.
+    assert_eq!(test.tokens(&accounts.escrow), 1);
 }
 
 /// What the program refuses a wallet, it refuses a vault: the members'

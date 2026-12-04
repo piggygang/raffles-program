@@ -119,6 +119,14 @@ pub enum RaffleError {
     VrfRequestNotFulfilled,
     #[msg("the entry position doesn't hold the winning entry")]
     NotWinningPosition,
+    #[msg("the draw's latest VRF request was made less than the retry timeout ago")]
+    VrfRequestTooRecent,
+    #[msg("the VRF request for the draw's latest seed is answered already")]
+    VrfRequestFulfilled,
+    #[msg("the raffle's draw was requested less than the break-glass delay ago")]
+    DrawNotStuck,
+    #[msg("the cancel reason isn't one for the raffle's state")]
+    CancelReasonMismatch,
 }
 
 #[cfg(test)]
@@ -186,6 +194,10 @@ mod tests {
         RaffleError::VrfRequestExists,
         RaffleError::VrfRequestNotFulfilled,
         RaffleError::NotWinningPosition,
+        RaffleError::VrfRequestTooRecent,
+        RaffleError::VrfRequestFulfilled,
+        RaffleError::DrawNotStuck,
+        RaffleError::CancelReasonMismatch,
     ];
 
     #[test]
@@ -233,5 +245,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::VrfRequestExists), 6053);
         assert_eq!(u32::from(RaffleError::VrfRequestNotFulfilled), 6054);
         assert_eq!(u32::from(RaffleError::NotWinningPosition), 6055);
+        assert_eq!(u32::from(RaffleError::VrfRequestTooRecent), 6056);
+        assert_eq!(u32::from(RaffleError::CancelReasonMismatch), 6059);
     }
 }
