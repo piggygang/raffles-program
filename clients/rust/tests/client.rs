@@ -400,11 +400,16 @@ fn the_accounts_of_claim_entries_are_its_own_and_a_callers_nfts() {
         ["wallet", "config", "raffle", "event_authority", "program"]
     );
 
-    // A claim with one Token Metadata NFT, under the raffle's first rule: the
-    // wallet's token account and the mint's metadata, which nobody writes
-    // and nobody signs for.
-    let (wallet, raffle, token_account, mint) =
-        (key(1), pda::raffle(&creator, nonce).0, key(2), key(3));
+    // A claim with a Token Metadata NFT under the raffle's first rule, and a
+    // Core asset under its third: the wallet's token account and the mint's
+    // metadata, then the asset, which nobody writes and nobody signs for.
+    let (wallet, raffle, token_account, mint, asset) = (
+        key(1),
+        pda::raffle(&creator, nonce).0,
+        key(2),
+        key(3),
+        key(4),
+    );
     let mut accounts = client::accounts::ClaimEntries {
         wallet,
         config: pda::config().0,
@@ -419,23 +424,24 @@ fn the_accounts_of_claim_entries_are_its_own_and_a_callers_nfts() {
         pda::token_metadata(&mint).0,
         false,
     ));
+    accounts.push(AccountMeta::new_readonly(asset, false));
     let instruction = Instruction::new_with_bytes(
         ID,
         &client::args::ClaimEntries {
-            rule_indexes: vec![0],
+            rule_indexes: vec![0, 2],
         }
         .data(),
         accounts,
     );
 
-    // The discriminator, the count and the one index.
-    assert_eq!(instruction.data.len(), 8 + 4 + 1);
+    // The discriminator, the count and the two indexes.
+    assert_eq!(instruction.data.len(), 8 + 4 + 2);
     // The client's parser reads the instruction's own accounts, and passes
     // over the NFTs' after them.
     match parsers::Instruction::parse(&instruction) {
         Ok(parsers::Instruction::ClaimEntries { accounts, args }) => {
             assert_eq!((accounts.wallet, accounts.raffle), (wallet, raffle));
-            assert_eq!(args.rule_indexes, vec![0]);
+            assert_eq!(args.rule_indexes, vec![0, 2]);
         }
         _ => panic!("not read as a ClaimEntries"),
     }

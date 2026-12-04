@@ -16,7 +16,7 @@ use {
             accept_authority, allowlist_add, allowlist_remove, claim_entries, create_core_raffle,
             create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
             creator_remove, decode_event, label, piggy_rules, set_authority, settings, terms,
-            update_config, Emitted, Nft, Sent, Test, SOL_GANG,
+            update_config, Emitted, Nft, Sent, Test, PIGGY_GANG, SOL_GANG,
         },
         metaplex::{core_collection, core_collection_asset, give, piggy, token},
     },
@@ -306,9 +306,15 @@ fn every_instruction() -> Ran {
     // A transaction of its own each: the two don't fit one.
     sent.push(test.send(&[create_raffle(&create, 7, 400, &terms)], &[&creator]));
     sent.push(test.send(&[create_core_raffle(&create_core, 8, &terms)], &[&creator]));
+    // A claim with an NFT of each kind: a Token Metadata Piggy, and a pig of
+    // the Core collection.
     let holder = test.stranger();
     let nft = piggy(&mut test, &piggy_creator, "PSG", holder.pubkey());
-    let claimed = [Nft::token(SOL_GANG, &holder.pubkey(), &nft)];
+    let pig = core_collection_asset(&mut test, collection, holder.pubkey());
+    let claimed = [
+        Nft::token(SOL_GANG, &holder.pubkey(), &nft),
+        Nft::asset(PIGGY_GANG, &pig),
+    ];
     sent.push(test.send(
         &[claim_entries(holder.pubkey(), create.raffle, &claimed)],
         &[&holder],

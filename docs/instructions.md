@@ -2,10 +2,10 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle`, PIG-142 for `create_core_raffle`, PIG-84 for `claim_entries` |
+| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle`, PIG-142 for `create_core_raffle`, PIG-84 and PIG-143 for `claim_entries` |
 | Date | 2026-11-17, 2026-11-28 for the registries, 2026-11-30 for `create_raffle`, 2026-12-02 for `create_core_raffle`, and 2026-12-03 for `claim_entries` |
 | Code | `programs/raffles/src/instructions`, `state/config.rs`, `state/membership_rule.rs`, `state/creator_entry.rs`, `state/prize_entry.rs`, `state/raffle.rs` and `error.rs` |
-| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. `create_core_raffle`, the same for a Metaplex Core asset, which the Raffle comes to own. `claim_entries`, as far as PIG-84 takes it: when a raffle takes a claim, how a claim's batch of NFTs is read, and what makes a Token Metadata NFT a Piggy that its wallet holds. It proves its NFTs and enters none: PIG-143 adds the proof of a Core asset, PIG-144 the receipts, the positions, the cap and the creator's exclusion, and PIG-145 the Full Gang bonus. Every other instruction lands with its own issue, and gets its section here. |
+| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. `create_core_raffle`, the same for a Metaplex Core asset, which the Raffle comes to own. `claim_entries`, as far as PIG-84 and PIG-143 take it: when a raffle takes a claim, how a claim's batch of NFTs is read, and what makes a Token Metadata NFT or a Core asset a Piggy that its wallet holds. It proves its NFTs and enters none: PIG-144 adds the receipts, the positions, the cap and the creator's exclusion, and PIG-145 the Full Gang bonus. Every other instruction lands with its own issue, and gets its section here. |
 | Built on | Spec 1.6 §5 to §8, §10 and §11, registries §3 to §7, holder-proof §3 to §5, prize escrow §3 to §5, rules §2 to §7, the PIG-114 and PIG-133 spikes, the [account model](account-model.md) and the [events](events.md) |
 
 ## Summary
@@ -20,8 +20,10 @@
 - **A raffle is created on its terms.** The creator sets when it ends and its entry cap, within what `Config` allows, and gives its rules document's hash and URI, its title and a description (sections 3 and 4).
 - **A raffle has the end, the cap and the Full Gang bonus that its create states.** The create states them as the rules document gives them, and fails when `Config` doesn't allow them. A change of `Config` after the document was written fails only a create whose terms it no longer allows, and gives no raffle another end, cap or bonus. The program checks the terms against `Config`, and not against the document, which it can't read (section 3).
 - **The creator pays for the draw at create.** The program moves the draw fee into the raffle's vault: 15,515,720 lamports at today's rent, for three randomness requests. No argument sets it, so no raffle exists that paid less (section 3).
-- **A claim is a batch of NFTs, each checked against the rule it names.** The rules are the raffle's own copy. A Token Metadata NFT is a Piggy when the rule's creator has verified it, under the rule's update authority and symbol, and it is no print of another NFT. The wallet that signs has to hold it and control it alone. One NFT that fails fails the claim (section 3).
-- **`claim_entries` isn't complete.** It proves each NFT and enters none: it creates no receipt and no position, and counts no entry. It proves no Core asset either. PIG-143, PIG-144 and PIG-145 add those (section 3).
+- **A claim is a batch of NFTs, each checked against the rule it names.** The rules are the raffle's own copy. A Token Metadata NFT is a Piggy when the rule's creator has verified it, under the rule's update authority and symbol, and it is no print of another NFT. A Core asset is one when its update authority is the rule's collection. One NFT that fails fails the claim (section 3).
+- **The wallet that signs holds each NFT, and controls it alone.** An NFT that is frozen, or that a delegate can move, doesn't count: a listed or a staked one, which never left the wallet. For a token that is what its token account says, and for a Core asset what the asset's own plugins say (section 3).
+- **A Core asset is proved from its own account.** A claim isn't passed the asset's collection. What a collection's own plugins do to every asset of it, the authority vouches for when it names the collection in a rule (section 3).
+- **`claim_entries` isn't complete.** It proves each NFT and enters none: it creates no receipt and no position, and counts no entry. PIG-144 and PIG-145 add those (section 3).
 - **Nothing follows a create yet.** A claim enters nothing, and no instruction draws a raffle or returns its prize. Until they land, this build isn't one to deploy (section 3).
 - **A config edit reaches later raffles only,** and so does a registry change. A raffle copies the rules, the bonus and the bounds when it is created, with the cap its creator set, and keeps no reference to an entry. The pause flag and the authority are read live (section 5).
 - **Each instruction emits one event,** as an inner instruction ([events](events.md)).
@@ -464,7 +466,7 @@ Anchor does the first seven before the program runs, as for `create_raffle`. Fro
   - Nothing is created for the prize, and mpl-core takes no fee for the transfer.
 - **The client passes the asset, its collection and the collection's entry.** The entry is at `[b"prize", [2], collection]`. The IDL places neither the asset nor the collection, so a builder takes both from its caller.
 - **What a `CoreCollection` entry admits.**
-  - An asset whose update authority is `Collection(address)`: the collection the entry names. mpl-core writes that only with the signature of the collection's own update authority. So it is mpl-core's word that the asset is of the collection, as the verified flag is Token Metadata's.
+  - An asset whose update authority is `Collection(address)`: the collection the entry names. mpl-core writes that only with the signature of the collection's own update authority, or of an update delegate that the collection names. So it is mpl-core's word that the asset is of the collection, as the verified flag is Token Metadata's.
   - An asset that names the collection's address as a plain update authority is what anyone can make, and isn't of it.
   - A compressed asset isn't admitted: its account holds a hash, and no update authority to read.
   - `prize_collection` is the account at the entry's `address`, and no other. The create reads the collection's plugins there, so it has to be the entry's own.
@@ -501,7 +503,7 @@ Anchor does the first seven before the program runs, as for `create_raffle`. Fro
 
 ### claim_entries
 
-Claims entries in a raffle with a batch of the signer's NFTs, while the raffle is live. Argument: `rule_indexes`, a `Vec<u8>` with one byte per NFT: the place of the membership rule that the NFT is claimed under, among the raffle's three. As far as PIG-84 takes it, the instruction proves each NFT and enters none.
+Claims entries in a raffle with a batch of the signer's NFTs, while the raffle is live. Argument: `rule_indexes`, a `Vec<u8>` with one byte per NFT: the place of the membership rule that the NFT is claimed under, among the raffle's three. As far as PIG-84 and PIG-143 take it, the instruction proves each NFT and enters none.
 
 | # | Account | Writable | Signer | Is |
 | ---: | --- | --- | --- | --- |
@@ -516,9 +518,10 @@ Claims entries in a raffle with a batch of the signer's NFTs, while the raffle i
   | `kind` | `RuleKind` | The NFT brings |
   | ---: | --- | --- |
   | 0 | `TmCreator` | The wallet's token account for the NFT, then Token Metadata's account for the NFT's mint |
-  | 1 | `CoreCollection` | Nothing yet: the proof of a Core asset is PIG-143 |
+  | 1 | `CoreCollection` | The asset: mpl-core's account for the NFT |
 
 - **The mint isn't passed.** The rule reads nothing of it, and the token account names it (PIG-133 §6).
+- **Nor is a Core asset's collection.** The asset names it, and a claim reads nothing of the collection's own account (below).
 
 **It fails** at the first of these that holds, in this order:
 
@@ -530,23 +533,29 @@ Claims entries in a raffle with a batch of the signer's NFTs, while the raffle i
 6. with `EmptyClaim`, when `rule_indexes` is empty.
 7. for each NFT, in the claim's order:
     1. with `InvalidRuleIndex`, unless its rule index is 0, 1 or 2.
-    2. with `InvalidRuleKind`, when its rule is a `CoreCollection`'s: this build proves no Core asset (PIG-143).
-    3. with Anchor's `AccountNotEnoughKeys`, when the claim has fewer than two accounts left for it.
-    4. with `InvalidTokenAccount`, unless the first of the two is a token account of the classic Token program.
-    5. with `NftNotHeld`, unless that account is `wallet`'s own and holds exactly one token.
-    6. with `NftDelegatedOrFrozen`, when the account is frozen, or has a delegate that can move the token.
-    7. with `InvalidNftMetadata`, unless the second is Token Metadata's account for the mint that the token account names.
-    8. with `MembershipRuleNotMet`, unless that metadata has the rule's update authority, the rule's symbol, and the rule's creator among its creators, verified, and isn't a print's.
+    2. with Anchor's `AccountNotEnoughKeys`, when the claim has fewer accounts left than the kind of its rule takes: two for a Token Metadata NFT, one for a Core asset.
+    3. for a Token Metadata NFT:
+        1. with `InvalidTokenAccount`, unless the first of the two is a token account of the classic Token program.
+        2. with `NftNotHeld`, unless that account is `wallet`'s own and holds exactly one token.
+        3. with `NftDelegatedOrFrozen`, when the account is frozen, or has a delegate that can move the token.
+        4. with `InvalidNftMetadata`, unless the second is Token Metadata's account for the mint that the token account names.
+        5. with `MembershipRuleNotMet`, unless that metadata has the rule's update authority, the rule's symbol, and the rule's creator among its creators, verified, and isn't a print's.
+    4. for a Core asset:
+        1. with `InvalidCoreAsset`, unless the account is mpl-core's, keyed as `AssetV1`, with its base record whole.
+        2. with `NftNotHeld`, unless `wallet` is the asset's owner.
+        3. with `NftUnknownPlugin`, when the asset has a plugin the program doesn't know.
+        4. with `NftDelegatedOrFrozen`, when a freeze delegate of the asset's own has frozen it, when its `TransferDelegate` is in the hands of an address or of the update authority, or when it has a `PermanentTransferDelegate` in anybody's hands.
+        5. with `MembershipRuleNotMet`, unless the asset's update authority is the rule's collection.
 8. with `ClaimAccountsLeftOver`, when accounts are left after the last NFT's.
 
 Anchor does the first three before the program runs. From 4 on the checks are the program's own.
 
 **It writes** nothing yet. It emits `EntriesClaimed`, which names no NFT and no entry: none was entered.
 
-- **It isn't complete** (PIG-143, PIG-144, PIG-145).
+- **It isn't complete** (PIG-144, PIG-145).
   - It proves each NFT, and enters none. A claim creates no account and changes none, and the raffle's `total_entries` stays where it is.
   - PIG-144 adds what makes a proved NFT an entry: the NFT's `EntryReceipt`, the wallet's `EntryPosition` with its cap and its entry ranges, and the raffle's counts. With them the position and the system program join the instruction's accounts, each NFT brings its receipt after its own accounts, and `wallet` and `raffle` become writable. It also keeps a raffle's creator out (spec E-E12).
-  - PIG-143 adds the proof of a Core asset, and PIG-145 the Full Gang bonus.
+  - PIG-145 adds the Full Gang bonus.
   - Until PIG-144 lands, nothing keeps an NFT from being proved again, in the same claim or in the next, and a raffle's creator claims like any wallet. Nothing is entered either way.
   - The event says as much. It names no NFT, since none has a receipt. Its `range` holds no entry, and the fields named like a position's are zero: there is no position. A reader that folds the event records nothing ([events](events.md), section 7).
   - So this build still isn't one to deploy (`create_raffle`, above).
@@ -555,6 +564,7 @@ Anchor does the first three before the program runs. From 4 on the checks are th
   - A rule's place among the three is its index. Under mainnet's rules 0 is SOL Gang's, 1 Girl Gang's and 2 Piggy Gang's.
   - The program checks an NFT against the rule at its index and against no other. It searches nothing.
   - A Piggy claimed under another collection's rule fails. The place of its rule is the bit it sets in the wallet's `collections_seen`, so the wrong rule would count it for the wrong collection.
+  - The kind of the rule says how the NFT is proved, and so which accounts it brings. An NFT under a rule of the other kind is read as that kind's, and isn't one: a Core asset is no token account, and neither account of a Token Metadata NFT is an asset.
 - **What makes a Token Metadata NFT a Piggy** (spec D19, holder-proof §4).
   - The rule's creator is among the metadata's creators with its verified flag set, at whatever place. Token Metadata sets that flag with the creator's own signature and with nothing else, so it is the one thing a look-alike can't have.
   - The metadata's update authority is the rule's, and its symbol is the rule's. Anyone can write a symbol, and hand an update authority to any address. The two prove nothing alone: they tell one creator's collections apart, SOL Gang from Girl Gang, and both from that creator's other pieces.
@@ -572,7 +582,7 @@ Anchor does the first three before the program runs. From 4 on the checks are th
   - The token account names the mint. The metadata is an account that Token Metadata owns, that it keys as a metadata account, and that names the same mint.
   - Token Metadata creates a mint's metadata at one address and writes the mint into it. So the three make the account that mint's metadata, and deriving the address would say nothing more.
   - A copy of a Piggy's metadata under another program fails with `InvalidNftMetadata`. So do another mint's metadata, another account of Token Metadata's, and what Token Metadata leaves of a burned NFT's metadata: one byte.
-- **The wallet holds the NFT, and controls it alone** (spec §6, E-E4).
+- **The wallet holds a Token Metadata NFT, and controls it alone** (spec §6, E-E4).
   - The token account is of the classic Token program, the signer's own, with exactly one token. Any token account of the wallet's counts, not only the associated one.
   - An NFT that was sold, or moved into a marketplace's escrow, is in somebody else's account. The wallet's own is empty or gone, and the claim fails with `NftNotHeld`.
   - An NFT that is listed or staked without leaving the wallet is still in the wallet's account. That account then has a delegate that can move the token, or is frozen. Such an NFT doesn't count, and fails with `NftDelegatedOrFrozen`.
@@ -580,14 +590,42 @@ Anchor does the first three before the program runs. From 4 on the checks are th
   - A delegate without an allowance moves nothing, and is no obstacle.
   - A programmable NFT's token account is frozen for as long as it exists, so none is claimed with. No Piggy is one (section 9).
   - NFTs in another wallet don't count. A claim's NFTs are checked against its signer (spec D12).
+- **What makes a Core asset a Piggy** (spec D19, holder-proof §4).
+  - Its update authority is `Collection(address)`: the collection that the rule names. mpl-core writes that only with the signature of the collection's own update authority, or of an update delegate that the collection names. So it is mpl-core's word that the asset is of the collection, as the verified flag is Token Metadata's word for a creator.
+  - An asset that names the collection's address as a plain update authority is what anyone can make, and is no Piggy. Nor is an asset of another collection, whoever its update authority is.
+  - A pig is one for as long as it is of the collection. The collection's update authority can move an asset into another collection of its own, or out of any, and the asset then fails its rule.
+  - The asset is an account that mpl-core owns and keys as `AssetV1`, with its base record whole. A copy of a pig under another program fails with `InvalidCoreAsset`. So do the collection itself, a compressed asset, which is a hash, and what mpl-core leaves of a burned asset: one byte.
+  - The program can't tell whether a rule names Piggy Gang. The authority vouches for that when it sets the rules (section 4). Whoever holds the update authority of the collection can make a Piggy, and so can an update delegate that it names in a plugin of the collection (holder-proof §4). Piggy Gang's collection has no such plugin.
+- **The wallet owns a Core asset, and controls it alone** (spec §6, E-E4).
+  - mpl-core keeps an asset's owner in the asset's own account, and that owner is the signer. An asset that was sold, or that a marketplace holds in escrow, names another owner there, and fails with `NftNotHeld`.
+  - An asset that is listed or staked without leaving its owner is still its owner's. What a token account says with a delegate and a freeze, a Core asset says with plugins of its own. The policy is the token account's, and so is the error: an asset that is frozen, or that a delegate can move, fails with `NftDelegatedOrFrozen`.
+  - **Frozen:** a `FreezeDelegate` or a `PermanentFreezeDelegate` of the asset's has frozen it. Its owner doesn't move the asset then, nor does a delegate that the owner named. Whoever holds the plugin thaws it: the owner, when it froze the asset itself, or the program that the owner handed the plugin to. While the asset is frozen, the owner can't take the plugin back.
+  - **A delegate can move it:** the asset's `TransferDelegate` is in the hands of an address or of the update authority. mpl-core then moves the asset for that delegate, without its owner's signature. The owner takes the plugin back with mpl-core's `RevokePluginAuthorityV1`, and claims: one transaction can do both.
+  - A `TransferDelegate` in its owner's own hands, or in nobody's, moves the asset for nobody else, and is no obstacle. mpl-core leaves the plugin with the owner after a revoke, and hands it to the new owner with the asset. Nobody but the owner takes it from there.
+  - A freeze delegate that hasn't frozen the asset is no obstacle either, in whoever's hands. It locks nothing yet, and never moves an asset.
+  - **The permanent delegates count too.** A `PermanentFreezeDelegate` that has frozen the asset is a freeze like the other. A `PermanentTransferDelegate` counts in anybody's hands, the owner's own included: it is the update authority's to hand out, so the update authority takes it back from whoever holds it, and mpl-core then moves the asset for it. Only in nobody's hands is it no obstacle, since nobody takes it back from there.
+  - mpl-core takes a permanent delegate only where it creates an asset. So a pig without one never gets one, and no pig of Piggy Gang's has one (prize escrow §3).
+  - Every other plugin is no obstacle. A burn delegate destroys an asset and moves none: nobody else comes to hold it, and an entry stands when its NFT is burned afterwards (spec E-E8). What the update authority holds, such as an asset's attributes, changes what the asset says, and not who has it.
+  - A plugin the program doesn't know fails the claim with `NftUnknownPlugin`. mpl-core is upgradeable, and can come to write a plugin, or an authority, of a kind that this build can't read. Such a plugin could freeze the asset or hand it to a delegate, so the asset is refused until a release of the program knows it.
+- **A claim reads a Core asset's own account, and no other account for it.**
+  - The asset is read in place: its key, its owner and its update authority where holder-proof §4 has them, then the registry of its plugins, record by record, with mpl-core's own type for a record. Nothing is allocated at a length that the account gives.
+  - The collection isn't among a claim's accounts. A collection can hold a `PermanentFreezeDelegate` or a `PermanentTransferDelegate` over every asset of it, and a claim sees neither: an asset of such a collection counts, frozen or within that delegate's reach as it may be.
+  - So the authority vouches for a collection's own plugins when it names the collection in a rule, as it vouches for the collection itself (section 4). mpl-core takes a permanent delegate only where it creates a collection, so a collection without one never gets one. Piggy Gang's has its royalties and no other plugin (prize escrow §3).
+  - A collection takes no `FreezeDelegate` and no `TransferDelegate`, and the update authority of a collection gives somebody's asset neither. So the two are on the asset, where its owner put them, or nowhere.
+  - That is what the mpl-core that mainnet runs today does, which the tests run. Section 9 has what to read again when it changes.
+  - External plugins aren't read. An oracle that refuses a transfer says so in an account of its own, which no claim brings.
+  - Nor is a rule set of the collection's royalties. It names the programs an asset may move between (`create_core_raffle`, above), and says nothing of who has the asset.
 - **One NFT that fails fails the claim** (spec §6). A claim is one instruction: nothing of a failed one stands, also for the NFTs before the one that failed.
 - **A claim's accounts come out even with its NFTs.** One that is short of an NFT's account fails with Anchor's `AccountNotEnoughKeys`, like an instruction without one of its own accounts. One with accounts left over fails with `ClaimAccountsLeftOver`: an NFT that a claim brought and didn't name would otherwise be left out without a word.
 - **It fits one transaction, as PIG-133 sized it.**
   - The sizes are of a claim as a wallet sends it: the wallet pays its own fee, and two instructions in front set a compute-unit limit and a price.
   - Such a claim is 334 bytes before its first NFT, and 67 for each Token Metadata NFT: two addresses, their two places in the instruction, and the rule index. 13 fit.
+  - A Core asset is 34: one address, its place and the rule index. 26 of them fit.
   - PIG-144 adds 66 bytes to every claim, for the position and the system program, and 33 to every NFT, for its receipt. That is PIG-133's rule with the 34 bytes of the event's two accounts: `400 + 100 × Token Metadata + 67 × Core ≤ 1,232` ([events](events.md), section 7).
   - The batch PIG-133 sized is 8 Token Metadata NFTs. It is 870 bytes of the 1,232 a transaction has today, and 1,200 bytes with what PIG-144 adds.
-  - In the tests a claim of 8 used about 20,000 compute units, and one of 13 about 26,000: some 1,200 for each NFT. An instruction has 200,000 by default. The receipts will be most of a claim's compute (PIG-133 §4.2), so PIG-144 measures again.
+  - Its batch of the other kind is 12 Core assets: 742 bytes today, and 1,204 then. Its mix takes SOL Gang, Girl Gang and Piggy Gang in turn, which is 6 Token Metadata NFTs and 3 Core assets: 838 bytes today, and 1,201 then.
+  - None of the three takes one more of its NFTs then: not a ninth Token Metadata NFT, not a thirteenth Core asset, and not the mix's tenth, which is SOL Gang's. 5 of each kind are three bytes too many (PIG-133 §2, [events](events.md), section 7).
+  - In the tests a claim of 8 used about 20,000 compute units, and one of 13 about 26,000: some 1,200 for each NFT. A claim of 12 Core assets used about 17,600, and one of 26 about 26,200: some 620 for each asset. The mix used about 19,400. An instruction has 200,000 by default. The receipts will be most of a claim's compute (PIG-133 §4.2), so PIG-144 measures again.
   - A claim needs no lookup table (PIG-133 §3).
 - **The clients don't place the NFTs' accounts.** The IDL has the five accounts of the table. A caller appends each NFT's accounts to the instruction that a client builds, read-only and in the claim's order ([releases](releases.md), section 2).
 
@@ -717,7 +755,7 @@ A raffle that exists is checked against its own copy and never against `Config`,
 
 | Number | Error | Message | Returned by |
 | ---: | --- | --- | --- |
-| 6000 | `InvalidRuleKind` | not a membership rule kind the program knows | `init_config`, `update_config`. Until PIG-143 lands, also `claim_entries`, for an NFT claimed under a `CoreCollection` rule |
+| 6000 | `InvalidRuleKind` | not a membership rule kind the program knows | `init_config`, `update_config` |
 | 6001 | `InvalidPrizeKind` | not a prize kind the program knows | `allowlist_add` |
 | 6002 | `InvalidEscrowKind` | not an escrow kind the program knows | No instruction yet |
 | 6003 | `InvalidRaffleState` | not a raffle state the program knows | No instruction yet |
@@ -756,11 +794,13 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6036 | `EmptyClaim` | the claim names no NFT | `claim_entries` |
 | 6037 | `InvalidRuleIndex` | an NFT's rule index names no membership rule of the raffle | `claim_entries` |
 | 6038 | `InvalidTokenAccount` | an NFT's token account isn't a token account of the classic Token program | `claim_entries` |
-| 6039 | `NftNotHeld` | the signer doesn't hold the NFT: the token account isn't its own, or doesn't hold exactly one token | `claim_entries` |
-| 6040 | `NftDelegatedOrFrozen` | the NFT's token account is frozen, or a delegate can move the NFT | `claim_entries` |
+| 6039 | `NftNotHeld` | the signer doesn't hold the NFT: its token account isn't the signer's or doesn't hold exactly one token, or its Core asset has another owner | `claim_entries` |
+| 6040 | `NftDelegatedOrFrozen` | the NFT is frozen, or a delegate can move it | `claim_entries` |
 | 6041 | `InvalidNftMetadata` | an NFT's metadata account isn't Token Metadata's account for its mint | `claim_entries` |
 | 6042 | `MembershipRuleNotMet` | the NFT doesn't meet its membership rule | `claim_entries` |
 | 6043 | `ClaimAccountsLeftOver` | accounts are left over after the claim's last NFT | `claim_entries` |
+| 6044 | `InvalidCoreAsset` | an NFT's asset account isn't an asset of Metaplex Core | `claim_entries` |
+| 6045 | `NftUnknownPlugin` | the NFT's Core asset has a plugin the program doesn't know | `claim_entries` |
 
 An error's number is 6000 plus its place in `RaffleError`, and clients match on the number. A new error goes at the end.
 
@@ -841,9 +881,18 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 | The metadata's address | "Re-deriving the PDA is equivalent" (holder-proof §4) | Not derived | Section 3: Token Metadata's ownership, the account's key and the mint it names bind it to the mint. A derivation would cost a search for every NFT (PIG-133 §6). |
 | How the metadata is read | "Borsh-decode the account up to and including `creators`" (holder-proof §4). The spike decoded into a struct of byte lists. | Read in place, through the token standard: each field is a slice of the account's own data, where the lengths before it put it | The same bytes mean the same. A length that the account doesn't back fails the read, and can't ask for memory. The four fields after the creators are read for the print (below). |
 | A print of a Piggy | "Only the verified flag authenticates", and setting it "takes `Pigv3g…`'s signature". `token_standard` is "deliberately not checked" (holder-proof §4). | Refused: an NFT whose token standard is an edition's fails its rule. A missing standard still passes. | Token Metadata copies a verified creator onto each print, and takes any address as a print's update authority, so the rule's three fields don't tell a print from a Piggy. The tests print one with the Token Metadata program that mainnet runs: it has all three, and only its token standard keeps it out. The design didn't weigh prints. It checked that no other metadata met the rules on 2026-11-01, which says that no print existed then, and not that none can. |
-| An NFT that is listed or frozen in its owner's account | "Ownership check fails (owner ≠ signer or amount ≠ 1)" (spec E-E4). The policy was left to this issue (holder-proof §0). | `NftDelegatedOrFrozen`: the token account is frozen, or has a delegate with an allowance | The owner and the amount alone admit an NFT that never left the wallet, and spec §6 says a listed or delegated one doesn't count. The token account says both, so the check needs no account more (PIG-133 §3). PIG-143 asks the same of a Core asset. |
+| An NFT that is listed or frozen in its owner's account | "Ownership check fails (owner ≠ signer or amount ≠ 1)" (spec E-E4). The policy was left to this issue (holder-proof §0). | `NftDelegatedOrFrozen`: the token account is frozen, or has a delegate with an allowance | The owner and the amount alone admit an NFT that never left the wallet, and spec §6 says a listed or delegated one doesn't count. The token account says both, so the check needs no account more (PIG-133 §3). A Core asset has its own rows, below. |
 | A delegate without an allowance | Unspecified | No obstacle | It can move nothing, and Token Metadata doesn't freeze an account for one |
-| A claim under a `CoreCollection` rule | The Core proof is part of the claim (holder-proof §4) | `InvalidRuleKind`, until PIG-143 lands | The work order split the Core proof off. The program takes such a rule into `Config`, and says so plainly where it can't prove an asset yet. No error is added for it: an error keeps its number for good (section 6). |
+| How a Core asset is read | "All three fields sit at fixed offsets in the asset's base record" (holder-proof §4). The spike read those 66 bytes. | The base record whole, in place, then the registry of the asset's own plugins | The three fields are where holder-proof has them. The plugins come after the asset's name and its URI, so the record is read to its end, and what doesn't read as one is no asset. |
+| A Core asset that is listed, staked or frozen | "How Core freeze and transfer delegates (listings) are handled belongs to PIG-84 (E-E4)" (holder-proof §4), which left it to PIG-143 | `NftDelegatedOrFrozen`: the asset's `FreezeDelegate` has frozen it, or its `TransferDelegate` is in the hands of an address or of the update authority | A token account's policy, on what a Core asset has in a token account's place (section 3) |
+| An asset's permanent delegates | Unspecified | They count too: a `PermanentFreezeDelegate` that has frozen the asset, and a `PermanentTransferDelegate` in anybody's hands | The policy asks whether the asset is frozen and who can move it, and not who arranged that. A frozen token account is refused whoever froze it. The update authority takes a permanent transfer delegate back from whoever holds it, so the owner's own hands are no safer than a delegate's. |
+| Who signs an asset into a collection | "An asset joins `Collection(J3nH…)` only with the signature of that collection's update authority" (holder-proof §4) | Also an update delegate that the collection names | mpl-core takes that signature for a create in the collection, which the tests run. The trust is the update authority's own: it names its delegates, and the authority vouches for a collection with the plugins it has (section 9). |
+| A burn delegate | Unspecified | No obstacle | It destroys an asset and moves none. Nobody else comes to hold the asset, and an entry stands when its NFT is burned (spec E-E8). |
+| A freeze delegate that hasn't frozen the asset | Unspecified | No obstacle, in whoever's hands | It locks nothing until it freezes, and never moves an asset. A token account's delegate is refused because it can move the token. |
+| A collection's plugins in a claim | "On a Core asset both are plugins, the asset's own or its collection's" (this document, as PIG-84 left it) | Not read: a Core NFT brings its asset, and nothing else | An owner's freeze and transfer delegates are only ever on the asset. What a collection can hold over its assets is a permanent delegate, which mpl-core takes only where it creates the collection: the authority vouches for it with the rule (section 3). Reading it would cost every claim the collection's address, and PIG-133's batch its twelfth Core asset. |
+| A plugin the program doesn't know, on a claimed asset | Unspecified | Refused, with `NftUnknownPlugin` | As for a Core prize: mpl-core is upgradeable, and a plugin this build can't read could freeze the asset or hand it to a delegate. |
+| External plugins and royalties on a claimed asset | Unspecified | Not read | An oracle's say is in an account of its own, which no claim brings. A rule set names programs, and not who has an asset. |
+| An account that is no Core asset | `NotCoreAsset` (the spike) | `InvalidCoreAsset` | One error each for the asset's account, for who owns it, for who controls it, and for the rule, as for a token (below) |
 | A claim that is short of an account | `MissingAccounts` (the spike) | Anchor's `AccountNotEnoughKeys` | A missing account is a malformed instruction, like one at the wrong address (section 1) |
 | Accounts left over, and a claim without an NFT | Unspecified. The spike refused both. | `ClaimAccountsLeftOver` and `EmptyClaim` | Section 3: a claim's accounts come out even with its NFTs |
 | The raffle's address in a claim | Unspecified | Checked against the raffle's own creator and nonce | Every account of the program's is taken at its address (section 1) |
@@ -890,18 +939,21 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - With them the issue's acceptance can run: a pig from create to claim and from create to reclaim, on the clone of a mainnet pig and its collection that the create's tests escrow (prize escrow §7).
 - **`close_raffle` for a Core prize (PIG-153).** There is no escrow account to close. It requires `prize_out`: a Raffle closed while it owns its prize would lose it for good (prize escrow §6). An asset that isn't the prize has no way out of a Raffle's address either. PIG-82 and PIG-153 decide whether anything returns one.
 - **Programmable NFTs.** If they become prizes, the create moves them with Token Metadata's `TransferV1`, and `claim_prize` and `reclaim_prize` do the same (registries §11, Q1).
-- **`claim_entries`, what landed (PIG-84) and has to stay.**
+- **`claim_entries`, what landed (PIG-84, PIG-143) and has to stay.**
   - It calls `Config::require_not_paused` before every other check of its own, and reads nothing else of `Config`. It is open while `Raffle::is_live`.
   - Each NFT is checked against the raffle's own rule at its `rule_index`, and against no other. The cap and the bonus are the raffle's own too, once they are read.
   - `MembershipRule::admits_token` is the whole of a Token Metadata NFT's proof: who holds it, who controls it, whose metadata it is, and the rule. It returns the mint, which is what the NFT's receipt derives from and what the event comes to name. Until a claim creates the receipt, it names none.
+  - `MembershipRule::admits_asset` is the whole of a Core asset's proof: the asset's account, who owns it, who controls it, and the rule. The errors it shares with a token's proof come in a token's order. The asset's address is the NFT, as a token's mint is.
   - An NFT's accounts are taken in the claim's order, by the kind of its rule, and a claim's accounts come out even with its NFTs.
-  - What the claim's tests pin as still open, each in a test that says which issue turns it around: nothing is entered, an NFT is proved as often as it is claimed, a raffle's creator claims, and a claim under a Core rule fails.
-- **The Core proof (PIG-143).**
-  - The `CoreCollection` arm of the claim's loop takes the asset, and `InvalidRuleKind` leaves the claim.
-  - A `MembershipRule::admits_asset` next to `admits_token`: an account of mpl-core's that it keys as `AssetV1`, with the wallet as its owner and `Collection(rule.address)` as its update authority (holder-proof §4). It returns nothing new: the asset's address is the NFT.
-  - The same policy for an asset that its owner no longer controls alone: frozen, or with a delegate that can move it (spec E-E4). On a Core asset both are plugins, the asset's own or its collection's.
-  - `NftNotHeld`, `NftDelegatedOrFrozen` and `MembershipRuleNotMet` are the errors it shares with the Token Metadata proof. An account that is no asset needs one of its own.
-  - A Core NFT brings one account where a Token Metadata NFT brings two: 34 bytes against 67, before the receipt (section 3).
+  - What the claim's tests pin as still open, each in a test that says which issue turns it around: nothing is entered, an NFT is proved as often as it is claimed, and a raffle's creator claims.
+- **The Core proof, what landed (PIG-143) and has to stay.**
+  - It reads the asset's own account, in place, and each record of its plugin registry with mpl-core's own type. It refuses what it can't read: nothing is taken from bytes that aren't there, and nothing is allocated at a length the account gives. A registry, or a freeze delegate's data, that isn't where mpl-core lays one out doesn't read either: the header, then the plugins' data, then the registry.
+  - Four plugins of the asset's own say who controls it: `FreezeDelegate` and `PermanentFreezeDelegate` by their frozen flag, `TransferDelegate` by who holds it, and `PermanentTransferDelegate` unless nobody does.
+  - A plugin's holder is judged by who can come to hold it. A `TransferDelegate` is the owner's to hand out, and a `PermanentTransferDelegate` the update authority's, which takes it back from the owner too. A later plugin that moves an asset is judged the same way: by whose it is to hand out.
+  - A release that moves to a later `mpl-core` crate goes through the plugins the crate gained, as for a Core prize (above). One that freezes an asset, or moves it for somebody other than its owner, joins those four. The unit tests put every plugin type on one side or the other, and fail on a new one.
+  - The `claim` tests run what the proof takes mpl-core's word for against the mpl-core among the fixtures. A collection takes no freeze or transfer delegate of an owner's, and once it exists no permanent one. The update authority of a collection gives somebody's asset neither. The update authority takes over neither where the owner holds one. An asset takes a permanent delegate only where it is created. An asset's plugins follow its base record, however long its name and its URI come to be. A test that fails after a new dump says which of them no longer holds. Section 3's "the asset's own account" has to be read again before that mpl-core is trusted with a claim.
+  - A Core NFT brings one account. If a claim ever has to read a collection's plugins, it brings the collection once, and PIG-133's batch of Core assets is 11.
+  - An asset that is frozen for as long as it exists never counts, as no programmable NFT does: a soulbound one made with a `PermanentFreezeDelegate` of its own, for one. If a rule ever names a collection of those, the check has to change. A collection that is frozen through a plugin of its own isn't seen at all (section 3).
 - **Receipts, positions and the cap (PIG-144).**
   - Each NFT brings its `EntryReceipt` after its own accounts. The receipt is found with `find_program_address` and created with `create_account_allow_prefund` ([account model](account-model.md), section 9). An NFT whose receipt exists fails the claim, whoever holds it now (spec E-E3, E-E9).
   - The wallet's `EntryPosition` and the system program join the instruction's accounts, and `wallet` and `raffle` become writable. The position's address derives from the raffle's and the wallet's, so both clients place it.
@@ -911,14 +963,19 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - It measures a claim again, bytes and compute: the receipts are most of a claim's compute, and their bump searches vary (PIG-133 §4).
 - **The Full Gang bonus (PIG-145).** The bit an NFT sets in `collections_seen` is its `rule_index`. PIG-145 also decides whether an NFT at the cap has to complete the set, or only add a collection (PIG-133 §6).
 - **The claim spike (`programs/claim-spike`).**
-  - It stays until the claim is whole here. It is still the only `claim_entries` with a Core proof, receipts, positions, the cap and the bonus, and the only one that the fixture set's stand-ins run through whole (`scripts/fixtures`).
-  - Its Token Metadata proof is the earlier one: it reads no delegate, no freeze and no token standard. The proof to keep is `MembershipRule::admits_token`.
-  - Its `budget` tests port with the receipts (PIG-144), where a claim's compute comes to vary with its bump searches. Its `stand_ins` test ports once the claim here proves a Core asset too (PIG-143).
-  - The last of PIG-143, PIG-144 and PIG-145 removes it, with `scripts/dump-claim-spike-fixtures.sh`. The stand-ins' dumps move to `programs/raffles/tests/fixtures` then, and `scripts/fixtures/localnet.sh` writes them there.
+  - It stays until the claim is whole here. It is still the only `claim_entries` with receipts, positions, the cap and the bonus, and the only one that the fixture set's stand-ins enter a raffle through (`scripts/fixtures`).
+  - Its proofs are the earlier ones. The Token Metadata proof reads no delegate, no freeze and no token standard, and the Core proof 66 bytes of an asset and no plugin. The proofs to keep are `MembershipRule::admits_token` and `admits_asset`.
+  - Its `stand_ins` test is ported: the `claim` tests run the stand-ins' dumps through the claim here, where the spike's fixtures have them. Its `budget` tests port with the receipts (PIG-144), where a claim's compute comes to vary with its bump searches.
+  - The last of PIG-144 and PIG-145 removes it, with `scripts/dump-claim-spike-fixtures.sh`. The stand-ins' dumps move to `programs/raffles/tests/fixtures` then, and `scripts/fixtures/localnet.sh` writes them there.
 - **Prints, mainnet and the design documents (PIG-175).**
   - Before mainnet's rules are set, read each Piggy's master edition off the chain. One whose print supply isn't zero can be printed by its holder. The program refuses such a print either way. What the read says is whether one can come to exist at all: metadata that meets a rule's three fields and is in none of the indexer's mint lists (holder-proof §7).
   - Holder-proof §4 belongs to piggygang/raffles, so this is a proposal: "only the verified flag authenticates" holds for an NFT that is no print, and the rule has a fourth part.
   - `MembershipRule::admits_token` keeps refusing an edition's token standard for as long as a rule reads a creator's verified flag. Token Metadata is immutable on mainnet, so the standards are the six it has today.
+- **A Core asset's control and the design documents.** Holder-proof §4 and spec E-E4 belong to piggygang/raffles, so these are proposals:
+  - Holder-proof §4's Core rule gains what it left open: an asset counts unless a freeze delegate of its own has frozen it, its `TransferDelegate` is in a delegate's hands, or it has a `PermanentTransferDelegate` that anybody holds (section 3).
+  - Holder-proof §4's "Core membership needs the collection's update authority" holds for a collection without an `UpdateDelegate`, as Piggy Gang's is. With one, the delegates it names sign assets in too.
+  - Spec E-E4's "ownership check fails" becomes two answers for a Core asset too: `NftNotHeld` for one that left the wallet, and `NftDelegatedOrFrozen` for one that is listed or staked where it is.
+  - Holder-proof §5's values for mainnet stand. What is worth adding next to them is what the authority vouches for with a Core rule: the collection has no permanent freeze or transfer delegate of its own, and no update delegate that the DAO doesn't know.
 - **If the Piggies become programmable NFTs.** A programmable NFT's token account is always frozen, so `admits_token` refuses every one. The holder check then has to read Token Metadata's token record, which says whether an NFT is locked or delegated, and each NFT brings that account too.
 - **`request_draw` (PIG-83, PIG-152).** It calls `Config::require_not_paused`, and reads nothing else of `Config`.
 - **Everything else.** It doesn't read `Config.paused`. Once `Config` exists, only `update_config` writes a setting, and only `accept_authority` writes `Config.authority`.
@@ -929,9 +986,11 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - The registries are seeded by whoever is the authority then: the deployer's key before the handover, or the vault after it (section 7). SOL Gang and Girl Gang can be listed as collections only once they are certified ones (section 8).
   - A DAO Drop of a pig needs the vault to own the pig: the DAO admin names the wallet that funds Core prizes (prize escrow §3). The devnet fixtures have a Core collection to rehearse one with, Test Core Prizes (`scripts/fixtures`).
 - **The claim page and the eligible-entries endpoint (PIG-76).**
-  - The endpoint returns, for each NFT, its rule index with its token account and its metadata: no mint (PIG-133 §7). The page appends those accounts to the claim that the client builds, in the order of the rule indexes.
+  - The endpoint returns, for each NFT, its rule index with its token account and its metadata: no mint (PIG-133 §7). For a Core asset it returns the rule index and the asset: no collection. The page appends those accounts to the claim that the client builds, in the order of the rule indexes.
   - The checks of section 3 are worth making before a claim is signed: the wallet's token account holds the one token, it has no delegate with an allowance and isn't frozen, and the metadata meets the rule.
+  - For a Core asset they are: the wallet owns it, its update authority is the rule's collection, no freeze delegate of its own has frozen it, its `TransferDelegate` isn't in a delegate's hands, it has no `PermanentTransferDelegate` that anybody holds, and the client knows each of its plugins.
   - A Piggy that is listed without an escrow is in the wallet and doesn't count. The page says so, and can put the Token program's `Revoke` in front of the claim.
+  - For a Core pig that is mpl-core's `RevokePluginAuthorityV1` for its `TransferDelegate`. It helps only where the pig isn't frozen as well: a frozen one waits for whoever froze it.
   - A claim's compute-unit limit comes from simulating it, plus 10% (PIG-133 §4.4).
   - An error doesn't say which NFT of a claim failed. The page rechecks the batch on the chain before it rebuilds it (spec §6).
 - **The create page and `raffles-gm` (PIG-73, PIG-124, PIG-165, PIG-161).**
@@ -955,10 +1014,11 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - A label is padded with zero bytes to 32, and shown without them. The TypeScript client cuts a longer one to 32 bytes without an error, so the page checks the length itself.
   - A wallet that isn't the authority gets `Unauthorized` from an add only if it could pay the entry's rent. Otherwise the system program's error 1 comes first.
   - Before a Core collection is listed, registries §7c's vetting: who its update authority is, and that the collection has neither a permanent delegate nor an external plugin. `allowlist_add` checks neither, and `create_core_raffle` then refuses every asset of the collection.
+  - Before a Core collection is named in a membership rule: who its update authority is, since that key makes Piggies, whether it has an `UpdateDelegate`, whose delegates make Piggies too, and that it has no permanent freeze or transfer delegate. `update_config` reads no collection, and neither does a claim (section 3).
 - **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5). `RaffleCreated` has a raffle's title and description, which the index shows without the rules document. It is one event for both creates: `escrow_kind` says which, and `prize_mint` is the asset's address for a Core prize.
 - **The clients and a claim.** For `claim_entries` a caller passes the wallet and the raffle, and appends each NFT's accounts to the instruction that a builder returns. Neither client knows of them: the IDL doesn't list what follows an instruction's own accounts ([releases](releases.md), section 2).
 - **The clients.** The TypeScript generator keeps an instruction's arguments as the IDL has them: `settings` and `update`, not their fields ([releases](releases.md)). The TypeScript builders derive an entry's address from the instruction's arguments, and the Rust client has it in `pda`. For `create_raffle` a TypeScript caller passes the creator, the prize's mint, its entry and the token account it comes from, and the builder places the rest, the vault included. For `create_core_raffle` it passes the creator, the asset, its collection and the collection's entry. `terms` stays one argument, a `RaffleTerms`.
-- **The runbooks (PIG-136).** An upgrade of mpl-core on mainnet is a reason to dump the fixtures again and run the tests, before the next Core collection is listed or the next pig raffled (above).
+- **The runbooks (PIG-136).** An upgrade of mpl-core on mainnet is a reason to dump the fixtures again and run the tests, before the next Core collection is listed or named in a rule, or the next pig raffled (above).
 
 ## 10. Tests
 
@@ -969,7 +1029,7 @@ cargo test -p raffles                       # after anchor build
 - **The settings and the terms.** Unit tests in `src/state` take each rule of section 4 to both sides of its limit. They check that an update is judged by what it leaves, and that terms are checked in the order of their fields.
 - **The entries.** Unit tests in `src/state` take a wallet, a label and the account of each prize kind to both sides of each check of section 3. They take a prize to both sides of what each kind of entry admits. For a Core prize that is an asset and a collection as mpl-core writes them, with each plugin type there is, and with plugins that don't read.
 - **A raffle and its fee.** Unit tests in `src/state` hold a new raffle to its fields, one by one, and to the settings it is created under. They recompute the draw fee at today's rent, which sections 3 and 8 give, and hold the request's size to ORAO's own crate.
-- **A membership rule.** Unit tests in `src/state` take a Token Metadata NFT to both sides of each thing a rule asks of it: the token account, who holds it, a delegate and a freeze, the metadata's program, key and mint, the update authority, the symbol with and without its padding, the creator at every place, verified and not, and each token standard, a print's among them. They read metadata that stops short, or whose lengths point past its end, and hold what the rule reads to what Token Metadata's own type reads.
+- **A membership rule.** Unit tests in `src/state` take a Token Metadata NFT to both sides of each thing a rule asks of it: the token account, who holds it, a delegate and a freeze, the metadata's program, key and mint, the update authority, the symbol with and without its padding, the creator at every place, verified and not, and each token standard, a print's among them. They read metadata that stops short, or whose lengths point past its end, and hold what the rule reads to what Token Metadata's own type reads. They take a Core asset through the same: the account's program and its key, a base record cut short at every byte, the owner, an update authority of each kind, each freeze and each transfer delegate in each kind of hands, every other plugin type, a plugin or an authority of a kind mpl-core doesn't have, plugins that don't read, and a registry or a freeze delegate's data out of its place, held to what mpl-core's own types read.
 - **The tables.** Unit tests hold the three argument tables of section 4 to the bytes, section 2 to the discriminators, and section 6 to the error numbers and messages. The integration tests hold section 2, each accounts table of section 3 and section 6 to the IDL of record. So the document lists every instruction, every account and every error a client has, the accounts in the order and with the flags a client sends, and no other.
 - **The instructions.** The `config`, `authority`, `registry`, `create`, `create_core` and `claim` modules of the integration tests run each one in LiteSVM: who can call it, what `Config`, the entry or the raffle holds afterwards, each way it fails, and its event read from the inner instructions, field by field.
 - **The registries.** The `registry` module also covers:
@@ -1001,18 +1061,29 @@ cargo test -p raffles                       # after anchor build
   - prize escrow §5 on an asset that a Raffle owns: who can't move or burn it, the delegates that the transfer took back, the permanent delegates that can't be added, and the update authority of its collection, which can't take it with an oracle that passes in hand, and can block it with one that refuses or with a rule set
   - the order of section 3, the pause, the terms, and a creator that can't pay
   - the largest create's size on the wire, which section 3 gives, and its compute
-- **`claim_entries`.** The `claim` module makes its Piggies with the Token Metadata program among the fixtures, the way the fixture set makes its stand-ins: an NFT without a collection, which its creator verifies with a signature of its own. It covers:
+- **`claim_entries`.** The `claim` module makes its Piggies with the Token Metadata program among the fixtures, the way the fixture set makes its stand-ins: an NFT without a collection, which its creator verifies with a signature of its own. Its Core pigs are assets that the mpl-core among the fixtures makes, of a collection with Piggy Gang's one plugin. It covers:
   - a claim's event, and that a claim writes nothing yet: the raffle byte for byte, and nothing at the position's address or at a receipt's
   - each look-alike of holder-proof §7 that Token Metadata can make: another symbol, another update authority, the creator as its own update authority, another verified creator, and the creator named and not verified, which passes once the creator signs
   - a print of a Piggy that can be printed, under the rule's update authority, which has all three of the rule's fields: refused, and unable to become anything but an edition, by the Token Metadata program that mainnet runs
   - a Piggy under the other collection's rule, another mint's metadata, a copy of the metadata under another program, and another account of Token Metadata's in its place
   - a Piggy in another wallet, one that was sold, one in a token account that isn't the associated one, one with a delegate, revoked in the claim's own transaction, one that Token Metadata froze for its delegate, and a programmable NFT
-  - the batch: no NFT, a rule index past the raffle's rules, a Core rule, too few accounts and too many, and one NFT that fails among others that pass
+  - a Core pig, alone and next to Token Metadata NFTs, and that a claim with one writes nothing either
+  - each Core look-alike of holder-proof §7: an asset of another collection, one under an address, the collection's own among them, and a pig that its collection's update authority moved into another collection and out of any
+  - a pig that an update delegate of its collection signed in, without the collection's update authority, and a stranger who signs none in
+  - a copy of a pig under another program, the collection in the asset's place, and a burned pig
+  - a pig in another wallet, one that was sold, one with a transfer delegate, which sells it without its owner and which its owner revokes in the claim's own transaction, the buyer's claim with the pig it sold, one that a staking program froze, a listed one, and one that its owner froze
+  - an asset's permanent delegates, a permanent transfer delegate in its owner's own hands, which the update authority takes back and moves the asset with, and one in nobody's
+  - the plugins that are no obstacle, an external plugin among them, and a plugin type that mpl-core doesn't have
+  - a pig whose name and URI its collection's update authority rewrote, shorter and longer, without a plugin and frozen
+  - a collection with a permanent freeze and a permanent transfer delegate of its own, which a claim doesn't read, and what the proof takes mpl-core's word for (section 9)
+  - the batch: no NFT, a rule index past the raffle's rules, an NFT under a rule of the other kind, too few accounts and too many, and one NFT that fails among others that pass
   - the pause, the raffle's end to the second, every state but Active, and the order of section 3 for a claim with several things wrong
   - another account in the place of each of the instruction's own, with the error and the account that Anchor names for it
-  - a config whose rules change after a raffle's create: the raffle keeps its own (spec E-A2)
+  - a config whose rules change after a raffle's create: the raffle keeps its own, of either kind (spec E-A2)
   - mainnet's rules against the metadata of two of mainnet's pigs, cloned from the fixtures: one without a token standard, both account sizes, and the three assets that name the creator and are no Piggy (holder-proof §3)
-  - a claim's size on the wire and its compute, which section 3 gives
+  - mainnet's Core rule against a pig of Piggy Gang's, cloned from the fixtures, and a claim with a mainnet pig of each of the three collections
+  - the fixture set's stand-ins and look-alikes, as `scripts/fixtures/localnet.sh` dumped them from a local validator: each stand-in passes its rule, each look-alike fails, and an asset as dumped is its fixture wallet's to claim with
+  - a claim's size on the wire and its compute, which section 3 gives, for Token Metadata NFTs, for Core assets and for a mix of the two
 - **A transaction's size.** LiteSVM takes a transaction of any size. The harness refuses one over 1,232 bytes, the most a cluster takes, so no test passes on a transaction that couldn't be sent.
 - **The upgrade authority.** The harness makes its deployer the program's upgrade authority, as a deploy does. The tests cover a stranger, a program without an upgrade authority, a deployer that gave the upgrade authority away, the ProgramData account of another program, and a missing signature when `Config`'s address already holds its rent.
 - **A Squads vault.** The `vault` module runs the authority's eight instructions and the two creates as vault transactions of the Squads v4 program, whose mainnet bytecode is among the fixtures: a multisig of two out of three without a time lock, a transaction for its vault, two approvals and the execution.

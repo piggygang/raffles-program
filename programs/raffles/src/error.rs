@@ -85,9 +85,9 @@ pub enum RaffleError {
     InvalidRuleIndex,
     #[msg("an NFT's token account isn't a token account of the classic Token program")]
     InvalidTokenAccount,
-    #[msg("the signer doesn't hold the NFT: the token account isn't its own, or doesn't hold exactly one token")]
+    #[msg("the signer doesn't hold the NFT: its token account isn't the signer's or doesn't hold exactly one token, or its Core asset has another owner")]
     NftNotHeld,
-    #[msg("the NFT's token account is frozen, or a delegate can move the NFT")]
+    #[msg("the NFT is frozen, or a delegate can move it")]
     NftDelegatedOrFrozen,
     #[msg("an NFT's metadata account isn't Token Metadata's account for its mint")]
     InvalidNftMetadata,
@@ -95,6 +95,10 @@ pub enum RaffleError {
     MembershipRuleNotMet,
     #[msg("accounts are left over after the claim's last NFT")]
     ClaimAccountsLeftOver,
+    #[msg("an NFT's asset account isn't an asset of Metaplex Core")]
+    InvalidCoreAsset,
+    #[msg("the NFT's Core asset has a plugin the program doesn't know")]
+    NftUnknownPlugin,
 }
 
 #[cfg(test)]
@@ -150,6 +154,8 @@ mod tests {
         RaffleError::InvalidNftMetadata,
         RaffleError::MembershipRuleNotMet,
         RaffleError::ClaimAccountsLeftOver,
+        RaffleError::InvalidCoreAsset,
+        RaffleError::NftUnknownPlugin,
     ];
 
     #[test]
@@ -189,5 +195,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::PrizeExternalPlugin), 6034);
         assert_eq!(u32::from(RaffleError::RaffleNotLive), 6035);
         assert_eq!(u32::from(RaffleError::ClaimAccountsLeftOver), 6043);
+        assert_eq!(u32::from(RaffleError::InvalidCoreAsset), 6044);
+        assert_eq!(u32::from(RaffleError::NftUnknownPlugin), 6045);
     }
 }

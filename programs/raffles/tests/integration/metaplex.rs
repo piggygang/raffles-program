@@ -37,13 +37,14 @@ use {
         accounts::{BaseAssetV1, BaseCollectionV1},
         instructions::{
             AddCollectionExternalPluginAdapterV1Builder, AddCollectionPluginV1Builder,
-            AddExternalPluginAdapterV1Builder, AddPluginV1Builder,
+            AddExternalPluginAdapterV1Builder, AddPluginV1Builder, ApprovePluginAuthorityV1Builder,
             BurnV1Builder as CoreBurnV1Builder, CreateCollectionV2Builder, CreateV2Builder,
-            TransferV1Builder, UpdateCollectionPluginV1Builder, UpdatePluginV1Builder,
+            RevokePluginAuthorityV1Builder, TransferV1Builder, UpdateCollectionPluginV1Builder,
+            UpdatePluginV1Builder,
         },
         types::{
             Creator, ExternalPluginAdapterInitInfo, Key, Plugin, PluginAuthority,
-            PluginAuthorityPair, Royalties, RuleSet,
+            PluginAuthorityPair, PluginType, Royalties, RuleSet,
         },
     },
     solana_account::Account,
@@ -642,15 +643,23 @@ pub fn piggy_with(test: &mut Test, piggy: Piggy) -> Pubkey {
 /// names, at that mint's metadata address. `owner` holds the mint's one
 /// token. Returns the mint.
 pub fn mainnet_piggy(test: &mut Test, fixture: &str, owner: Pubkey) -> Pubkey {
+    let (_, account) = fixture_account(fixture);
+    cloned_piggy(test, account, owner)
+}
+
+/// A clone of a Token Metadata NFT whose metadata account is `metadata`, as
+/// a cluster had it: the same metadata for a mint of its own, byte for byte
+/// but for the mint it names, at that mint's metadata address. `owner` holds
+/// the mint's one token. Returns the mint.
+pub fn cloned_piggy(test: &mut Test, mut metadata: Account, owner: Pubkey) -> Pubkey {
     let mint = plain_token(test, 0, 1);
     give(test, mint, owner, 1);
-    let (_, mut account) = fixture_account(fixture);
-    assert_eq!(account.owner, mpl_token_metadata::ID);
+    assert_eq!(metadata.owner, mpl_token_metadata::ID);
     // A metadata account names its mint after its key and its update
     // authority.
-    account.data[33..65].copy_from_slice(mint.as_ref());
+    metadata.data[33..65].copy_from_slice(mint.as_ref());
     test.svm
-        .set_account(Metadata::find_pda(&mint).0, account)
+        .set_account(Metadata::find_pda(&mint).0, metadata)
         .unwrap();
     mint
 }
@@ -856,11 +865,18 @@ pub fn core_collection_asset_with(
 pub fn mainnet_pig(test: &mut Test, owner: Pubkey) -> (Pubkey, Pubkey) {
     let (collection, account) = fixture_account("piggy_gang_collection");
     test.svm.set_account(collection, account).unwrap();
-    let (pig, mut account) = fixture_account("piggy_gang_asset");
-    // An asset's owner is the 32 bytes after its key.
-    account.data[1..33].copy_from_slice(owner.as_ref());
-    test.svm.set_account(pig, account).unwrap();
+    let (pig, account) = fixture_account("piggy_gang_asset");
+    cloned_asset(test, pig, account, owner);
     (collection, pig)
+}
+
+/// Puts a clone of the Core asset `asset` into the VM at `address`, where a
+/// cluster had it: byte for byte but for its owner, which is `owner` here.
+pub fn cloned_asset(test: &mut Test, address: Pubkey, mut asset: Account, owner: Pubkey) {
+    assert_eq!(asset.owner, mpl_core::ID);
+    // An asset's owner is the 32 bytes after its key.
+    asset.data[1..33].copy_from_slice(owner.as_ref());
+    test.svm.set_account(address, asset).unwrap();
 }
 
 /// The Core asset at `address` as mpl-core reads it, its plugins included.
@@ -940,6 +956,47 @@ pub fn core_update_plugin(
         .payer(test.payer.pubkey())
         .authority(Some(authority))
         .plugin(plugin)
+        .instruction()
+}
+
+/// mpl-core's `ApprovePluginAuthorityV1`: `authority`, which holds the
+/// plugin of `plugin_type` that `asset` has, hands it to `delegate`. An
+/// owner lists or stakes an asset this way, when the plugin is there
+/// already.
+pub fn core_approve_plugin_authority(
+    test: &Test,
+    asset: Pubkey,
+    collection: Pubkey,
+    authority: Pubkey,
+    plugin_type: PluginType,
+    delegate: PluginAuthority,
+) -> Instruction {
+    ApprovePluginAuthorityV1Builder::new()
+        .asset(asset)
+        .collection(Some(collection))
+        .payer(test.payer.pubkey())
+        .authority(Some(authority))
+        .plugin_type(plugin_type)
+        .new_authority(delegate)
+        .instruction()
+}
+
+/// mpl-core's `RevokePluginAuthorityV1`: `authority` takes the plugin of
+/// `plugin_type` that `asset` has back from whoever holds it. The plugin
+/// stays, in its owner's hands.
+pub fn core_revoke_plugin_authority(
+    test: &Test,
+    asset: Pubkey,
+    collection: Pubkey,
+    authority: Pubkey,
+    plugin_type: PluginType,
+) -> Instruction {
+    RevokePluginAuthorityV1Builder::new()
+        .asset(asset)
+        .collection(Some(collection))
+        .payer(test.payer.pubkey())
+        .authority(Some(authority))
+        .plugin_type(plugin_type)
         .instruction()
 }
 

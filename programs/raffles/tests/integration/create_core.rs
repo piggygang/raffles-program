@@ -79,9 +79,9 @@ const INSTRUCTIONS: &str = include_str!("../../../../docs/instructions.md");
 
 /// mpl-core's errors that the tests meet, by the number a transaction fails
 /// with: mpl-core numbers them from zero.
-const INVALID_AUTHORITY: u32 = MplCoreError::InvalidAuthority as u32;
+pub const INVALID_AUTHORITY: u32 = MplCoreError::InvalidAuthority as u32;
 const NOT_AVAILABLE: u32 = MplCoreError::NotAvailable as u32;
-const NO_APPROVALS: u32 = MplCoreError::NoApprovals as u32;
+pub const NO_APPROVALS: u32 = MplCoreError::NoApprovals as u32;
 const ORACLE_CAN_REJECT_ONLY: u32 = MplCoreError::OracleCanRejectOnly as u32;
 const PERMANENT_DELEGATES_PREVENT_MOVE: u32 = MplCoreError::PermanentDelegatesPreventMove as u32;
 
@@ -148,7 +148,7 @@ fn set_oracle(test: &mut Test, oracle: Pubkey, verdict: ExternalValidationResult
 
 /// An external plugin that can refuse a transfer: an oracle (prize escrow
 /// §5).
-fn oracle() -> ExternalPluginAdapterInitInfo {
+pub fn oracle() -> ExternalPluginAdapterInitInfo {
     oracle_that(REFUSES)
 }
 
@@ -174,7 +174,7 @@ fn permanent_delegates() -> [Plugin; 4] {
 
 /// The failure of `instruction`, which has to be mpl-core's own: the number
 /// of its error.
-fn refused_by_mpl_core(test: &mut Test, instruction: Instruction, signers: &[&Keypair]) -> u32 {
+pub fn refused_by_mpl_core(test: &mut Test, instruction: Instruction, signers: &[&Keypair]) -> u32 {
     let failed = match test.try_send(&[instruction], signers) {
         Ok(sent) => panic!("mpl-core let it through:\n{}", sent.meta.pretty_logs()),
         Err(failed) => failed,
@@ -201,7 +201,7 @@ fn first_plugin_type_at(test: &Test, address: &Pubkey, base_len: usize) -> usize
 }
 
 /// The same for an asset and for a collection, whose base records differ.
-fn first_plugin_type_of_asset(test: &Test, asset: &Pubkey) -> usize {
+pub fn first_plugin_type_of_asset(test: &Test, asset: &Pubkey) -> usize {
     let data = test.svm.get_account(asset).unwrap().data;
     first_plugin_type_at(test, asset, BaseAssetV1::from_bytes(&data).unwrap().len())
 }
@@ -216,7 +216,7 @@ fn first_plugin_type_of_collection(test: &Test, collection: &Pubkey) -> usize {
 /// which has to hold `expected`: a plugin's type in the registry. Returns
 /// the account as it was. mpl-core alone writes its accounts, so this is
 /// what a later mpl-core could have written there.
-fn retype_plugin(
+pub fn retype_plugin(
     test: &mut Test,
     address: Pubkey,
     at: usize,

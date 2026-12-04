@@ -37,8 +37,9 @@ pub struct ClaimEntries<'info> {
 /// - `TmCreator`: the wallet's token account for the NFT, then the NFT's
 ///   Token Metadata account. The mint isn't passed: the rule reads nothing of
 ///   it, and the token account names it.
-/// - `CoreCollection`: nothing yet. The Core proof is PIG-143, and until it
-///   lands a claim under such a rule fails.
+/// - `CoreCollection`: the asset, which is the NFT. Its collection isn't
+///   passed: the asset names it, and nothing of the collection's own account
+///   is read.
 ///
 /// Each NFT is checked against its own rule and no other: the claim says
 /// which rule, so nothing is searched. An NFT that fails its rule fails the
@@ -49,12 +50,12 @@ pub struct ClaimEntries<'info> {
 /// flag is read, so a change of the rules reaches no raffle that exists
 /// (spec E-A2).
 ///
-/// This is `claim_entries` as far as PIG-84 takes it: it proves each NFT, and
-/// enters none. The receipt that makes an NFT enter a raffle once, the
-/// wallet's position with its cap and its entry ranges, and the creator's
-/// exclusion are PIG-144, and the Full Gang bonus is PIG-145. Until they
-/// land a claim writes nothing, and its event says so: it names no NFT, and
-/// a range of no entries.
+/// This is `claim_entries` as far as PIG-84 and PIG-143 take it: it proves
+/// each NFT, a Token Metadata NFT or a Core asset, and enters none. The
+/// receipt that makes an NFT enter a raffle once, the wallet's position with
+/// its cap and its entry ranges, and the creator's exclusion are PIG-144, and
+/// the Full Gang bonus is PIG-145. Until they land a claim writes nothing,
+/// and its event says so: it names no NFT, and a range of no entries.
 pub fn handle_claim_entries<'info>(
     ctx: Context<'info, ClaimEntries<'info>>,
     rule_indexes: Vec<u8>,
@@ -87,9 +88,13 @@ pub fn handle_claim_entries<'info>(
                     (metadata.owner, &metadata.try_borrow_data()?),
                 )?;
             }
-            // The program takes such a rule into `Config`, and can't prove
-            // an asset under one yet: PIG-143.
-            RuleKind::CoreCollection => return err!(RaffleError::InvalidRuleKind),
+            RuleKind::CoreCollection => {
+                let asset = next_account(&mut accounts)?;
+                // The asset's address is the NFT, as a token's mint is: what
+                // its receipt derives from and what the event names
+                // (PIG-144).
+                rule.admits_asset(&wallet, (asset.owner, &asset.try_borrow_data()?))?;
+            }
         }
     }
     require!(

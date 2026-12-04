@@ -2,7 +2,7 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, PIG-142 for a Core prize, and PIG-84 for what a claim reads |
+| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, PIG-142 for a Core prize, and PIG-84 and PIG-143 for what a claim reads |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/state`, `constants.rs` and `error.rs` |
 | Status | The accounts, their constants and the state machine's edges. Four accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. `claim_entries` reads a raffle's membership rules, its state and its end, and writes nothing yet: the entry accounts are created by PIG-144. Every other instruction named below lands with its own issue. |
@@ -263,6 +263,8 @@ Each is one byte in its account. A value is never renumbered or reused; new ones
 | 0 | `TmCreator` | A Token Metadata NFT with the rule's creator verified, and the rule's update authority and symbol, that is no print of another NFT |
 | 1 | `CoreCollection` | A Metaplex Core asset whose update authority is the rule's collection |
 
+A Piggy counts for the wallet that holds it and controls it alone. A token that is frozen, or that a delegate can move, isn't admitted, and neither is a Core asset that its own plugins freeze or hand to a delegate. A claim reads nothing of a Core asset's collection: a permanent freeze or transfer delegate that a collection holds over every asset of it isn't checked on-chain, and the authority vouches for it when it names the collection in a rule ([instructions](instructions.md), section 3).
+
 2 is kept for a rule on a certified Token Metadata collection (holder-proof §6, option B).
 
 ### PrizeKind
@@ -451,8 +453,9 @@ Choices the designs left to this issue, and places where a later finding replace
   - `create_core_raffle` writes the same raffle through the same `Raffle::new`, with the escrow kind `Core`, the asset's address as `prize_mint` and a `prize_amount` of 1. It creates no escrow account: mpl-core makes the Raffle PDA the asset's owner, and the Raffle is that from the create on.
   - A raffle's address has one raffle at a time, whichever create made it: the two share the seeds, and a creator's nonces.
 - **`claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145).**
-  - PIG-84 landed the claim as far as an NFT's proof: when a raffle takes a claim, and what a `TmCreator` rule admits ([instructions](instructions.md), section 3). It reads the raffle and creates no entry account. What follows is PIG-144's.
-  - A `MembershipRule` is checked as the raffle holds it. `MembershipRule::admits_token` reads a `TmCreator` rule's three fields, and a `CoreCollection` rule admits no token.
+  - PIG-84 and PIG-143 landed the claim as far as an NFT's proof: when a raffle takes a claim, and what a rule of each kind admits ([instructions](instructions.md), section 3). It reads the raffle and creates no entry account. What follows is PIG-144's.
+  - A `MembershipRule` is checked as the raffle holds it. `MembershipRule::admits_token` reads a `TmCreator` rule's three fields, and a `CoreCollection` rule admits no token. `MembershipRule::admits_asset` reads a `CoreCollection` rule's address, and a `TmCreator` rule admits no asset.
+  - Each proof gives the claim the NFT that a receipt derives from: `admits_token` returns the mint, which the token account names, and a Core asset is the account the claim was passed.
   - Receipts are found with `find_program_address` and created with `create_account_allow_prefund` (PIG-133 §6).
   - Each new position and each new receipt adds one to `open_entry_accounts`.
   - A claim that adds entries appends one range, starting at `total_entries`.

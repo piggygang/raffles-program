@@ -121,15 +121,22 @@ pub mod raffles {
     /// the raffle is live. `rule_indexes` names, for each NFT, the raffle's
     /// membership rule that it is claimed under, and the NFTs' accounts
     /// follow the instruction's own in that order: for a Token Metadata NFT,
-    /// the signer's token account and the NFT's metadata account. Every NFT
-    /// has to be the signer's, and a Piggy by its rule: the rule's creator
-    /// verified, with the rule's update authority and symbol, and no print
-    /// of another NFT. One that isn't fails the whole claim.
+    /// the signer's token account and the NFT's metadata account, and for a
+    /// Metaplex Core asset, the asset. Every NFT has to be the signer's, and
+    /// a Piggy by its rule. A Token Metadata NFT is one with the rule's
+    /// creator verified, under the rule's update authority and symbol, and
+    /// as no print of another NFT. A Core asset is one of the rule's
+    /// collection. An NFT that isn't fails the whole claim.
+    ///
+    /// An NFT that is frozen, or that a delegate can move, doesn't count. For
+    /// a token that is what its token account says, and for a Core asset
+    /// what the asset's own plugins say. A Core asset's collection isn't
+    /// read: whoever names a collection in a membership rule vouches for
+    /// what the collection's own plugins do to its assets.
     ///
     /// The instruction isn't complete: it proves the NFTs, and enters none.
     /// The entries themselves, each NFT's receipt and the signer's position
-    /// with its cap, and the proof of a Metaplex Core asset are still to
-    /// come.
+    /// with its cap are still to come.
     pub fn claim_entries<'info>(
         ctx: Context<'info, ClaimEntries<'info>>,
         rule_indexes: Vec<u8>,
