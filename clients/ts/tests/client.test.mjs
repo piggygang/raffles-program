@@ -1,8 +1,9 @@
 // The built client against the IDL it was generated from.
 //
 // Nothing here names an instruction, an account or an event: every name
-// comes from the IDL, or from the generator's list of the accounts it places
-// (scripts/argument-accounts.mjs). So the tests cover whatever the program's
+// comes from the IDL, or from the generator's lists of the accounts it places
+// (scripts/argument-accounts.mjs) and of the addresses it adds
+// (scripts/unlisted-addresses.mjs). So the tests cover whatever the program's
 // interface holds, and need no change when it grows.
 
 import assert from "node:assert/strict";
@@ -21,6 +22,7 @@ import {
 
 import * as client from "../dist/index.js";
 import { ARGUMENT_ACCOUNTS } from "../scripts/argument-accounts.mjs";
+import { UNLISTED_ADDRESSES } from "../scripts/unlisted-addresses.mjs";
 import { camelCase, constantCase, createReference, pascalCase } from "./reference.mjs";
 
 const idl = JSON.parse(readFileSync(new URL("../idl/raffles.json", import.meta.url), "utf8"));
@@ -254,6 +256,38 @@ test("every instruction's builder places the accounts as the IDL does", async ()
   }
   // Every account the generator places is one the IDL still has.
   assert.equal(atArguments, ARGUMENT_ACCOUNTS.length);
+});
+
+test("an address that no instruction names is the one its seeds derive", async () => {
+  const address = addresses();
+  const constants = new Map((idl.constants ?? []).map((constant) => [constant.name, constant]));
+  const listed = new Set(instructions.flatMap((instruction) => instruction.accounts.map((each) => each.name)));
+
+  for (const { account, prefix, seeds } of UNLISTED_ADDRESSES) {
+    // An instruction that names the account gives the IDL its address, and
+    // the list is for the ones that none does.
+    assert.equal(listed.has(account), false, `${account} is an account of an instruction's`);
+    const constant = constants.get(prefix);
+    assert.equal(constant?.type, "bytes", `${prefix} is a seed prefix of the IDL's`);
+
+    const given = Object.fromEntries(seeds.map((seed) => [camelCase(seed), address()]));
+    const expected = await getProgramDerivedAddress({
+      programAddress: idl.address,
+      seeds: [
+        Uint8Array.from(JSON.parse(constant.value)),
+        ...seeds.map((seed) => getAddressEncoder().encode(given[camelCase(seed)])),
+      ],
+    });
+
+    const find = exported(`find${pascalCase(account)}Pda`);
+    assert.deepEqual(await find(given), expected, account);
+    // Each seed counts: with two of them changed over, it is another address.
+    if (seeds.length > 1) {
+      const [first, second] = seeds.map(camelCase);
+      const swapped = { ...given, [first]: given[second], [second]: given[first] };
+      assert.notDeepEqual(await find(swapped), expected, account);
+    }
+  }
 });
 
 test("an optional account that isn't passed is the program's own address", async () => {

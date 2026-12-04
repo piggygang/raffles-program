@@ -267,11 +267,13 @@
       "name": "claim_entries",
       "docs": [
         "Claims entries in a raffle with a batch of the signer's NFTs, while",
-        "the raffle is live. `rule_indexes` names, for each NFT, the raffle's",
-        "membership rule that it is claimed under, and the NFTs' accounts",
-        "follow the instruction's own in that order: for a Token Metadata NFT,",
-        "the signer's token account and the NFT's metadata account, and for a",
-        "Metaplex Core asset, the asset. Every NFT has to be the signer's, and",
+        "the raffle is live: one entry for each. `rule_indexes` names, for",
+        "each NFT, the raffle's membership rule that it is claimed under, and",
+        "the NFTs' accounts follow the instruction's own in that order: for a",
+        "Token Metadata NFT, the signer's token account and the NFT's metadata",
+        "account, and for a Metaplex Core asset, the asset. After them each NFT",
+        "brings its receipt, writable: the account at `[b\"receipt\", raffle,",
+        "nft]`, which the claim creates. Every NFT has to be the signer's, and",
         "a Piggy by its rule. A Token Metadata NFT is one with the rule's",
         "creator verified, under the rule's update authority and symbol, and",
         "as no print of another NFT. A Core asset is one of the rule's",
@@ -283,9 +285,15 @@
         "read: whoever names a collection in a membership rule vouches for",
         "what the collection's own plugins do to its assets.",
         "",
-        "The instruction isn't complete: it proves the NFTs, and enters none.",
-        "The entries themselves, each NFT's receipt and the signer's position",
-        "with its cap are still to come."
+        "An NFT enters a raffle once, whoever holds it afterwards: one that",
+        "has its receipt fails the claim. The signer's position in the raffle",
+        "counts its entries against the raffle's entry cap, and holds the",
+        "entry indexes it gained, a range for each claim. A claim with more",
+        "NFTs than the signer has left under the cap fails whole. The raffle's",
+        "creator can't enter it. The signer pays the rent of the position and",
+        "of the receipts, which returns to it when they are closed.",
+        "",
+        "The Full Gang bonus isn't awarded yet."
       ],
       "discriminator": [
         127,
@@ -301,8 +309,11 @@
         {
           "name": "wallet",
           "docs": [
-            "Claims the entries: the wallet that holds every NFT of the claim."
+            "Claims the entries: the wallet that holds every NFT of the claim. It",
+            "pays the rent of every account the claim creates, its position and a",
+            "receipt for each NFT, and is the one address that rent returns to."
           ],
+          "writable": true,
           "signer": true
         },
         {
@@ -329,6 +340,7 @@
             "The raffle to enter. Its seeds are its own creator and nonce, so the",
             "account is a raffle at the address its create gave it."
           ],
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -354,6 +366,45 @@
               }
             ]
           }
+        },
+        {
+          "name": "entry_position",
+          "docs": [
+            "The wallet's position in the raffle: its entries, and the cap's",
+            "count. The wallet's first claim in the raffle creates it, and every",
+            "later one finds it. Lamports that someone sent to its address are no",
+            "obstacle."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle"
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         },
         {
           "name": "event_authority"
@@ -1424,6 +1475,19 @@
       ]
     },
     {
+      "name": "EntryPosition",
+      "discriminator": [
+        145,
+        177,
+        2,
+        244,
+        255,
+        219,
+        156,
+        119
+      ]
+    },
+    {
       "name": "PrizeEntry",
       "discriminator": [
         138,
@@ -1903,6 +1967,26 @@
       "code": 6045,
       "name": "NftUnknownPlugin",
       "msg": "the NFT's Core asset has a plugin the program doesn't know"
+    },
+    {
+      "code": 6046,
+      "name": "CreatorCannotEnter",
+      "msg": "a raffle's creator can't enter its own raffle"
+    },
+    {
+      "code": 6047,
+      "name": "EntryCapExceeded",
+      "msg": "the claim has more NFTs than the wallet can still enter under the raffle's entry cap"
+    },
+    {
+      "code": 6048,
+      "name": "NftAlreadyEntered",
+      "msg": "the NFT has already entered this raffle"
+    },
+    {
+      "code": 6049,
+      "name": "RaffleFull",
+      "msg": "the raffle can't count another entry or entry account"
     }
   ],
   "types": [
@@ -2434,11 +2518,12 @@
     {
       "name": "EntriesClaimed",
       "docs": [
-        "`claim_entries` entered `nfts` for `wallet`.",
+        "`claim_entries` entered `nfts` for `wallet`: an entry and a new",
+        "`EntryReceipt` for each.",
         "",
-        "The instruction isn't complete: it proves its NFTs, and enters none yet.",
-        "Until it does, the event names none: `nfts` is empty, `range` holds no",
-        "entry, and the fields named like a position's are zero."
+        "The Full Gang bonus isn't awarded yet (PIG-145). Until it is,",
+        "`bonus_entries` is zero and `bonus_awarded` false, and a claim's range",
+        "has an entry for each of its NFTs and no other."
       ],
       "type": {
         "kind": "struct",
@@ -2535,6 +2620,90 @@
             ],
             "type": {
               "vec": "pubkey"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "EntryPosition",
+      "docs": [
+        "One wallet's entries in one raffle, at `[POSITION_SEED, raffle, wallet]`:",
+        "the cap counter, the collections it has entered, the Full Gang bonus flag",
+        "and the entry indexes it holds (spec R4).",
+        "",
+        "The wallet's first claim in the raffle creates it and pays the rent, and",
+        "`close_entry_accounts` returns it there once the raffle allows closing."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "raffle",
+            "docs": [
+              "The raffle, also a seed."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "docs": [
+              "Holds the entries, so it wins the prize if one is drawn. Also a seed,",
+              "and the payer of this account's rent: the only address the close may",
+              "refund."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "entries_claimed",
+            "docs": [
+              "Per-NFT entries claimed, which the raffle's cap limits. The bonus",
+              "doesn't count."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "collections_seen",
+            "docs": [
+              "Bit `i` is set once an NFT of membership rule `i` is entered. All of",
+              "them is the Full Gang set."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "bonus_awarded",
+            "docs": [
+              "The Full Gang bonus was added. It is added once."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "range_count",
+            "docs": [
+              "How many of `ranges` are in use."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "ranges",
+            "docs": [
+              "The entry indexes this wallet holds, in claim order. A wallet that",
+              "claims in several transactions gets several ranges, because other",
+              "wallets claim in between."
+            ],
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "EntryRange"
+                  }
+                },
+                11
+              ]
             }
           }
         ]

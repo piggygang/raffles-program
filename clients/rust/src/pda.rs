@@ -55,7 +55,8 @@ pub fn vault(raffle: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[constants::VAULT_SEED, raffle.as_ref()], &ID)
 }
 
-/// The `EntryPosition` of `wallet` in `raffle`.
+/// The `EntryPosition` of `wallet` in `raffle`: `claim_entries` takes it as
+/// `entry_position`, and creates it with the wallet's first claim.
 pub fn entry_position(raffle: &Pubkey, wallet: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[constants::POSITION_SEED, raffle.as_ref(), wallet.as_ref()],
@@ -64,7 +65,9 @@ pub fn entry_position(raffle: &Pubkey, wallet: &Pubkey) -> (Pubkey, u8) {
 }
 
 /// The `EntryReceipt` of `nft` in `raffle`: `nft` is a Token Metadata mint or
-/// a Core asset.
+/// a Core asset. `claim_entries` takes it after the NFT's own accounts,
+/// writable, and creates it: an NFT whose receipt exists is entered in the
+/// raffle (docs/instructions.md).
 pub fn entry_receipt(raffle: &Pubkey, nft: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[constants::RECEIPT_SEED, raffle.as_ref(), nft.as_ref()],

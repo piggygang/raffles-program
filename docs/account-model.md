@@ -2,10 +2,10 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, PIG-142 for a Core prize, and PIG-84 and PIG-143 for what a claim reads |
+| Issue | PIG-86, with PIG-141 for what a create writes and the draw fee, PIG-142 for a Core prize, PIG-84 and PIG-143 for what a claim reads, and PIG-144 for what it writes |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/state`, `constants.rs` and `error.rs` |
-| Status | The accounts, their constants and the state machine's edges. Four accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. `claim_entries` reads a raffle's membership rules, its state and its end, and writes nothing yet: the entry accounts are created by PIG-144. Every other instruction named below lands with its own issue. |
+| Status | The accounts, their constants and the state machine's edges. All six accounts are in use ([instructions](instructions.md)): `init_config`, `update_config`, `set_authority` and `accept_authority` write `Config`, `creator_add` and `creator_remove` create and close a `CreatorEntry`, and `allowlist_add` and `allowlist_remove` a `PrizeEntry`. `create_raffle` creates a `Raffle` and its token escrow, funds its draw-fee vault, and writes everything a raffle has before it is entered: its identity, its state, its prize, its terms, its rules and its copy of `Config`. `create_core_raffle` writes the same raffle for a Core asset, which the Raffle then owns. `claim_entries` reads a raffle's membership rules, its state, its end and its cap. It creates an `EntryReceipt` for each NFT it enters and the wallet's `EntryPosition`, and counts both in the Raffle. No claim awards the Full Gang bonus yet (PIG-145), and nothing closes an entry account. Every other instruction named below lands with its own issue. |
 | Built on | Spec 1.6 §7, holder-proof §5, registries §3, prize escrow §4 and §6, rules §3 to §7, and the PIG-114 and PIG-133 spikes |
 | Rent | 5,080 lamports per byte, plus 128 bytes of overhead per account: devnet and mainnet on 2026-11-15 |
 
@@ -219,7 +219,9 @@ One wallet's entries in one raffle (spec R4). The wallet's first claim creates i
 | 77 | `ranges` | `[EntryRange; 11]` | 55 | The entry indexes the wallet holds, in claim order |
 | | **total** | | **132** | |
 
+- **What a claim writes.** A wallet's first claim in a raffle creates the position, with its bump, the raffle and the wallet. Every claim then goes through `EntryPosition::enter`: each NFT is one of `entries_claimed` and sets the bit of its rule in `collections_seen`, and the claim's entries are one range from the raffle's `total_entries`. A claim with more NFTs than the wallet has left under `Raffle.entry_cap` changes nothing ([instructions](instructions.md), section 3).
 - **Why several ranges.** A wallet that claims in several transactions gets a range per claim, because other wallets claim in between. The draw takes the position whose ranges hold `winner_index` (`EntryPosition::holds_entry`).
+- **No two positions hold one index.** A range starts at `total_entries`, which then grows by the range's count. So the ranges of all positions cover the indexes below `total_entries` once each.
 - **Why 11.** Only a claim that adds entries adds a range. Under a cap of 10 that is at most ten claims of one entry each, plus one claim that adds only the bonus. `MAX_ENTRY_CAP` keeps the cap at 10 or below, so a position can't run out of ranges.
 
 ### EntryRange
@@ -245,6 +247,7 @@ Marks an NFT as entered in a raffle. The account existing is the mark, so an NFT
 | 73 | `nft` | `Pubkey` | 32 | A seed: the Token Metadata mint, or the Core asset |
 | | **total** | | **105** | |
 
+- **A receipt is written once,** by the claim that enters its NFT, and never again. An NFT whose receipt exists is refused, whoever holds it by then ([instructions](instructions.md), section 3).
 - **A receipt starts like a position:** `bump`, `raffle`, `wallet`. Next to the discriminator, a `memcmp` on offset 9 finds a raffle's entry accounts and one on offset 41 a wallet's, and `close_entry_accounts` reads the same two fields whichever kind it is given.
 - **Why the raffle and the NFT are stored.** They are the seeds too, and keeping them costs 325,120 lamports of fronted rent per pig.
   - `raffle` stays so that anyone can find a raffle's receipts and close them: the refunds must not depend on the indexer (spec §9).
@@ -383,7 +386,7 @@ stateDiagram-v2
 
 | Instruction | Allowed when | Writes |
 | --- | --- | --- |
-| `claim_entries` | Active · `now < end_ts` · not paused | `total_entries` · `open_entry_accounts` · the wallet's position and receipts. Nothing yet: PIG-144 lands the writes. |
+| `claim_entries` | Active · `now < end_ts` · not paused · the signer isn't `creator` | `total_entries` · `open_entry_accounts`, and it creates the wallet's position and a receipt for each NFT |
 | `request_draw`, again | Drawing · the retry timeout has passed since `vrf_requested_slot` · the latest request is unfulfilled · not paused | `vrf_requests` · `vrf_requested_slot` · `vrf_seed` |
 | `reclaim_prize` | Cancelled · `prize_out` unset | `prize_out` |
 | `close_entry_accounts` | Settled or Cancelled, or Drawn from the backstop on | `open_entry_accounts` |
@@ -453,13 +456,15 @@ Choices the designs left to this issue, and places where a later finding replace
   - `create_core_raffle` writes the same raffle through the same `Raffle::new`, with the escrow kind `Core`, the asset's address as `prize_mint` and a `prize_amount` of 1. It creates no escrow account: mpl-core makes the Raffle PDA the asset's owner, and the Raffle is that from the create on.
   - A raffle's address has one raffle at a time, whichever create made it: the two share the seeds, and a creator's nonces.
 - **`claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145).**
-  - PIG-84 and PIG-143 landed the claim as far as an NFT's proof: when a raffle takes a claim, and what a rule of each kind admits ([instructions](instructions.md), section 3). It reads the raffle and creates no entry account. What follows is PIG-144's.
+  - Landed, but for the Full Gang bonus: when a raffle takes a claim, what a rule of each kind admits, and what entering an NFT writes ([instructions](instructions.md), section 3).
   - A `MembershipRule` is checked as the raffle holds it. `MembershipRule::admits_token` reads a `TmCreator` rule's three fields, and a `CoreCollection` rule admits no token. `MembershipRule::admits_asset` reads a `CoreCollection` rule's address, and a `TmCreator` rule admits no asset.
   - Each proof gives the claim the NFT that a receipt derives from: `admits_token` returns the mint, which the token account names, and a Core asset is the account the claim was passed.
-  - Receipts are found with `find_program_address` and created with `create_account_allow_prefund` (PIG-133 §6).
-  - Each new position and each new receipt adds one to `open_entry_accounts`.
-  - A claim that adds entries appends one range, starting at `total_entries`.
+  - Receipts are found with `find_program_address` and created with `create_account_allow_prefund` (PIG-133 §6). A receipt holds its bump, the raffle, the wallet that signed the claim and the NFT.
+  - Each new position and each new receipt adds one to `open_entry_accounts`, and each NFT one to `total_entries`: through `Raffle::count_claim`, with checked arithmetic (spec E-D9).
+  - A claim that adds entries appends one range, starting at `total_entries`: through `EntryPosition::enter`, which holds `entries_claimed` to the raffle's `entry_cap`.
   - The wallet that signs pays the rent of every account the claim creates. The model has no separate payer (section 8).
+  - A claim tells a position it has just opened by its `raffle`, which is zero in an account that Anchor has only created (`EntryPosition::is_blank`). So a position's `raffle` is never cleared while the account is the program's.
+  - PIG-145 adds the bonus: `bonus_awarded`, and a range whose count is more than its claim's NFTs. It changes no layout.
 - **The draw (PIG-83, PIG-146, PIG-152).**
   - A request is paid from the vault, which the program signs for with the vault's seeds and `vault_bump`. The draw fee is sized for `DRAW_FEE_REQUESTS` of them pending at once, at the rent of the create (section 6). A request that the vault can't pay fails whole ([instructions](instructions.md), section 9).
   - Only the first request writes `draw_requested_at`.
@@ -479,14 +484,14 @@ Choices the designs left to this issue, and places where a later finding replace
 - **`close_entry_accounts` (PIG-147).**
   - It checks each account's type and `raffle`, refunds only its `wallet`, and subtracts from `open_entry_accounts`.
   - On a raffle that isn't terminal it opens only from `backstop_at`, which is `None` unless the raffle is Drawn.
-  - It closes each account completely, as Anchor's `close` does: lamports out, data cleared, owner back to the system program. The accounts arrive as remaining accounts, so this part is hand-written. An account that only lost its lamports could be funded again in the same transaction and outlive its raffle. At a reused raffle address, a position that survived would hold entries it never claimed there.
+  - It closes each account completely, as Anchor's `close` does: lamports out, data cleared, owner back to the system program. The accounts arrive as remaining accounts, so this part is hand-written. An account that only lost its lamports could be funded again in the same transaction and outlive its raffle. At a reused raffle address, a position that survived would hold entries it never claimed there, and a receipt that survived would keep its NFT out.
 - **`close_raffle` (PIG-153).**
   - It requires a terminal state, `prize_out` and `open_entry_accounts = 0`, and pays only `creator`.
   - It empties the token escrow before closing it. Tokens can arrive after the payout too, and a token account with a balance doesn't close: one base unit would hold the creator's rent for good.
   - A request that the provider fulfils after the close refunds its rent to the vault's address (PIG-114 §2.1), which nothing empties by then. `creator` and `nonce` still derive that address, so an instruction can return those lamports to the creator later. PIG-153 decides whether to add one.
 - **The IDL (PIG-117).**
-  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), eleven instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and four accounts: `Config`, `CreatorEntry`, `PrizeEntry` and `Raffle`. `EntryPosition` joins them when `claim_entries` names it (PIG-144).
-  - `EntryReceipt` will never be listed: claims and closes pass receipts as remaining accounts. The claim spike's IDL shows it, with `Config`, `EntryPosition` and `Raffle` only. A decoder takes the receipt from this document or from the crate.
+  - Anchor lists an account in the IDL only once an instruction's accounts struct names it. Today the IDL has the constants, the errors, the events ([events](events.md)), eleven instructions ([instructions](instructions.md)), one record that an instruction takes, `RaffleTerms`, and five accounts: `Config`, `CreatorEntry`, `PrizeEntry`, `Raffle` and `EntryPosition`, which `claim_entries` names.
+  - `EntryReceipt` will never be listed: claims and closes pass receipts as remaining accounts. A decoder takes the receipt from this document or from the program's crate, and its address from either client ([releases](releases.md), section 2).
   - The IDL shows the enums as `u8`. Their values are in section 5.
   - The released clients are generated from the IDL, so each gains an account with the instruction that names it. The Rust client already derives every address of section 2 ([releases](releases.md)).
 - **The indexer (PIG-118, PIG-119, PIG-78).**
@@ -511,7 +516,8 @@ cargo test -p raffles
 - **Enums.** Every byte of section 5 converts both ways, every other byte is an error, and each table has to be exactly those values.
 - **State machine.** All 25 pairs of states are checked against the six edges, and section 7's table of state changes has to be exactly those edges.
 - **Addresses and constants.** The tables of sections 2 and 6 are rebuilt from the constants.
-- **Sizes and rent.** Section 3's tables are recomputed from the account sizes at 5,080 lamports per byte. That rate is the one read from devnet and mainnet, and the only number here that the tests take on trust.
+- **Sizes and rent.** Section 3's tables are recomputed from the account sizes at 5,080 lamports per byte. That rate is the one read from devnet and mainnet, and the only number here that the tests take on trust. The `claim` tests set that rate, and hold what an entrant fronts to the first three rows of its table.
+- **Entries.** The tests in `state/entry_position.rs` enter claims into a position, from every allowance under every cap, and hold its ranges to the indexes it then holds. The ones in `state/raffle.rs` take a raffle's two counts to the last value each can hold.
 
 Each table is compared whole, up to its last column: a row the code doesn't back fails as surely as a missing one. The last column and the text around the tables are prose, which no test reads.
 

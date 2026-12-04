@@ -152,11 +152,12 @@ pub struct RaffleCreated {
     pub description: String,
 }
 
-/// `claim_entries` entered `nfts` for `wallet`.
+/// `claim_entries` entered `nfts` for `wallet`: an entry and a new
+/// `EntryReceipt` for each.
 ///
-/// The instruction isn't complete: it proves its NFTs, and enters none yet.
-/// Until it does, the event names none: `nfts` is empty, `range` holds no
-/// entry, and the fields named like a position's are zero.
+/// The Full Gang bonus isn't awarded yet (PIG-145). Until it is,
+/// `bonus_entries` is zero and `bonus_awarded` false, and a claim's range
+/// has an entry for each of its NFTs and no other.
 #[event]
 #[derive(Debug, PartialEq, Eq)]
 pub struct EntriesClaimed {

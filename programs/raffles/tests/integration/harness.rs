@@ -821,8 +821,9 @@ pub struct Nft {
     /// The NFT itself, which its receipt derives from: a Token Metadata
     /// NFT's mint, or a Core asset's own address.
     pub mint: Pubkey,
-    /// Its accounts, which follow the instruction's own in the order of the
-    /// claim's NFTs.
+    /// Its own accounts, which follow the instruction's in the order of the
+    /// claim's NFTs. Its receipt comes after them: `claim_entries` places
+    /// that one, at the address of the raffle and `mint`.
     pub accounts: Vec<Pubkey>,
 }
 
@@ -852,23 +853,39 @@ impl Nft {
     }
 }
 
+/// How many accounts `claim_entries` has of its own: each NFT's accounts
+/// follow them.
+pub const CLAIM_ACCOUNTS: usize = 7;
+
 /// `claim_entries` by `wallet` in `raffle`, with `nfts`: one rule index each
 /// in the data, and each one's accounts after the instruction's own, which
-/// the IDL doesn't list. None of them is written or signs.
+/// the IDL doesn't list. An NFT's own accounts are read, and its receipt,
+/// which the claim creates, comes after them and is writable. None of them
+/// signs.
+///
+/// The wallet's position is at the address of the raffle and the wallet, as
+/// a client that follows the IDL places it.
 pub fn claim_entries(wallet: Pubkey, raffle: Pubkey, nfts: &[Nft]) -> Instruction {
     let mut accounts = raffles::accounts::ClaimEntries {
         wallet,
         config: pda::config().0,
         raffle,
+        entry_position: pda::entry_position(&raffle, &wallet).0,
+        system_program: system_program::ID,
         event_authority: pda::event_authority().0,
         program: raffles::ID,
     }
     .to_account_metas(None);
-    accounts.extend(
-        nfts.iter()
-            .flat_map(|nft| &nft.accounts)
-            .map(|&address| AccountMeta::new_readonly(address, false)),
-    );
+    assert_eq!(accounts.len(), CLAIM_ACCOUNTS);
+    for nft in nfts {
+        accounts.extend(
+            nft.accounts
+                .iter()
+                .map(|&address| AccountMeta::new_readonly(address, false)),
+        );
+        let (receipt, _) = pda::entry_receipt(&raffle, &nft.mint);
+        accounts.push(AccountMeta::new(receipt, false));
+    }
     Instruction::new_with_bytes(
         raffles::ID,
         &raffles::instruction::ClaimEntries {

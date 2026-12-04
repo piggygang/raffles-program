@@ -6,9 +6,9 @@
 //!
 //! LiteSVM only, never deployed: no keypair exists for its address. PIG-84
 //! and PIG-143 landed the two proofs in the raffles program's
-//! `claim_entries`, each stricter than the one here. Delete the spike once
-//! that claim is whole: with the last of PIG-144 (receipts, positions and
-//! the cap) and PIG-145 (the bonus). Findings:
+//! `claim_entries`, each stricter than the one here, and PIG-144 the
+//! receipts, the positions and the cap. Delete the spike once that claim is
+//! whole: with PIG-145, the bonus. Findings:
 //! docs/spikes/pig-133-claim-entries-budget.md.
 
 #[cfg(not(target_os = "solana"))]

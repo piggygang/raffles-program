@@ -19,6 +19,7 @@ import {
   assertIsNode,
   bottomUpTransformerVisitor,
   camelCase,
+  constantPdaSeedNodeFromBytes,
   constantPdaSeedNodeFromString,
   createFromRoot,
   deduplicateIdenticalDefinedTypesVisitor,
@@ -32,6 +33,7 @@ import {
   pdaSeedValueNode,
   pdaValueNode,
   programIdValueNode,
+  publicKeyTypeNode,
   setFixedAccountSizesVisitor,
   setInstructionAccountDefaultValuesVisitor,
   transformU8ArraysToBytesVisitor,
@@ -40,6 +42,7 @@ import {
 
 import { ARGUMENT_ACCOUNTS } from "./argument-accounts.mjs";
 import { SEED_NAMES } from "./seed-names.mjs";
+import { UNLISTED_ADDRESSES } from "./unlisted-addresses.mjs";
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const idlPath = join(packageDir, "..", "..", "idls", "raffles.json");
@@ -135,9 +138,38 @@ codama.update(setFixedAccountSizesVisitor());
 codama.update(setInstructionAccountDefaultValuesVisitor(getCommonInstructionAccountDefaultRules()));
 codama.update(transformU8ArraysToBytesVisitor());
 
-// The two accounts every instruction that emits an event ends with
-// (docs/events.md, section 1). The IDL names them without saying where they
-// are, so a caller would have to pass both each time.
+// The addresses that no instruction names among its accounts
+// (scripts/unlisted-addresses.mjs): each is a prefix that the IDL has as a
+// constant, then the addresses it derives from.
+const unlisted = UNLISTED_ADDRESSES.map(({ account, prefix, seeds }) => {
+  const constant = idl.constants?.find((each) => each.name === prefix);
+  if (constant?.type !== "bytes") {
+    throw new Error(
+      `scripts/unlisted-addresses.mjs derives ${account} from ${prefix}, ` +
+        "but the IDL has no seed prefix of that name among its constants",
+    );
+  }
+  if (getAllPdas(codama.getRoot()).some((each) => each.name === camelCase(account))) {
+    throw new Error(
+      `scripts/unlisted-addresses.mjs lists ${account}, which an instruction names by now: ` +
+        "the IDL derives its address, so take it off the list",
+    );
+  }
+  const bytes = Uint8Array.from(JSON.parse(constant.value));
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return {
+    name: camelCase(account),
+    seeds: [
+      constantPdaSeedNodeFromBytes("base16", hex),
+      ...seeds.map((seed) => variablePdaSeedNode(camelCase(seed), publicKeyTypeNode())),
+    ],
+  };
+});
+
+// With them, the event authority: one of the two accounts every instruction
+// that emits an event ends with (docs/events.md, section 1). The IDL names
+// both without saying where they are, so a caller would have to pass both
+// each time.
 codama.update(
   addPdasVisitor({
     [idl.metadata.name]: [
@@ -145,6 +177,7 @@ codama.update(
         name: "eventAuthority",
         seeds: [constantPdaSeedNodeFromString("utf8", "__event_authority")],
       },
+      ...unlisted,
     ],
   }),
 );
