@@ -75,6 +75,14 @@ pub const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
 /// `Test::try_send` holds every transaction of the tests to it.
 pub const MAX_TRANSACTION_BYTES: usize = 1232;
 
+/// What `find_program_address` costs for every address it tries after the
+/// first: it tries the bump 255 first, and half of all addresses need a
+/// further try. A transaction's compute therefore varies from one run of a
+/// test to the next, with the keys the run made. A test that holds compute
+/// to a figure takes these units out first, by the bumps of the addresses
+/// that the transaction searched for.
+pub const UNITS_PER_TRY: u64 = 1_500;
+
 /// The upgradeable loader's ProgramData account starts with this many bytes:
 /// the variant, the slot of the last deploy and the upgrade authority. The
 /// program's bytes follow.

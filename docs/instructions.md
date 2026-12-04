@@ -406,7 +406,8 @@ It moves `prize_amount` of the prize from `creator_token` to `escrow` and the dr
 - **It fits one transaction.**
   - `create_raffle`'s data is 80 to 338 bytes: the discriminator, the two numbers and the terms.
   - The largest create, with both optional accounts, every string at its longest and the creator paying its own fee, is 939 bytes of the 1,232 a transaction has, and 991 with a priority fee: the two instructions that set a compute-unit limit and a price.
-  - In the tests that create stays under 100,000 compute units, half of what an instruction has by default. How much one uses varies with what its addresses cost to derive.
+  - In the tests that create used about 58,400 compute units with each of its addresses found at the first try. A search for a bump tries 255 first, and each further try costs 1,500 units. The create searches for four of its addresses once, the creator's entry, the raffle, the vault and the prize's metadata, and for the escrow's three times over, between Anchor and the Associated Token program. That is seven further tries on average, about 10,500 units, and how many varies with the creator, the nonce and the prize: one create in 240 uses more than 100,000 units.
+  - An instruction has 200,000 units by default. With the create at 70,000, well above what the tests see, that leaves the searches room for 80 further tries, which fewer than one create in thirty million needs. So a create needs no budget instruction, and a simulation sees its searches exactly.
 - **A Squads vault creates like a wallet, with less room and less compute to spare.**
   - A DAO Drop is the authority's own raffle: one vault transaction lists the prize with `allowlist_add` and creates the raffle (registries RD5). A partner's vault creates with its entry, like any wallet of the registry.
   - A vault transaction's message is the data of the transaction that creates it, so a create has less room there than in a wallet's own transaction. That is what the description's limit comes from.
@@ -1210,7 +1211,7 @@ cargo test -p raffles                       # after anchor build
   - a config whose every setting changes after a create: the raffle, its escrow and its vault stay byte for byte, and the next raffle gets the new settings (spec E-A2)
   - the Rent sysvar at today's rate, where a create fronts the lamports that section 3 gives
   - a creator removed and a prize delisted after a create, and in one transaction with it: the raffle and its escrow stay byte for byte
-  - the largest create's size on the wire, alone and with a priority fee, which section 3 gives, and its compute
+  - the largest create's size on the wire, alone and with a priority fee, which section 3 gives, and its compute, with the further tries for its five addresses taken out by their bumps
 - **`create_core_raffle`.** The `create_core` module runs it against the mpl-core that mainnet runs, which is among the fixtures. It covers:
   - a raffle byte for byte, the asset with the Raffle as its owner and nothing else about it changed, the vault, and who paid what
   - a pig and its collection as mainnet has them, cloned from the fixtures: the collection's one plugin is its royalties, the pig has none, and the pig is escrowed at mainnet's rent

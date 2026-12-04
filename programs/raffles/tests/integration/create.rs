@@ -13,6 +13,7 @@ use {
             create_raffle_accounts, creator_add, creator_remove, custom_error, decode_event,
             failed_account, failed_program, grouped, label, longest_terms, set_authority, settings,
             terms, update_config, wire_size, Sent, Test, LAMPORTS_PER_SOL, MAX_TRANSACTION_BYTES,
+            UNITS_PER_TRY,
         },
         metaplex::{
             burn_nft, collection_asset, collection_item, collection_nft, core_collection,
@@ -3147,6 +3148,13 @@ pub(crate) fn priority_fee(units: u32, price: u64) -> [Instruction; 2] {
 /// It fits one transaction, also behind the two instructions that set a
 /// priority fee, and the compute budget an instruction has by default, so a
 /// creator's transaction needs no budget instruction.
+///
+/// Its compute is what it costs when each of its addresses is found at the
+/// first try, and 1,500 units for each further try, which differs from one
+/// creator, nonce and prize to the next. The create searches for four of
+/// its addresses once: the creator's entry, the raffle, the vault and the
+/// prize's metadata. It searches for the escrow's three times over, between
+/// Anchor and the Associated Token program, which creates the account.
 #[test]
 fn the_largest_create_fits_a_transaction_and_the_default_compute_budget() {
     let (mut test, deployer) = initialized();
@@ -3182,8 +3190,34 @@ fn the_largest_create_fits_a_transaction_and_the_default_compute_budget() {
         assert!(INSTRUCTIONS.contains(&figure), "{figure}");
     }
     assert_eq!(create.raffle(&test), Some(create.expected(&test)));
-    // The Token program of a cluster may cost more than the one LiteSVM
-    // runs, so the bar is half of the budget.
+    // What the create used, without what went into further tries for a
+    // bump. The searches are seven further tries on average, and one create
+    // in 240 has 28 of them, which is more than 100,000 units as used.
+    let further_tries = |(_, bump): (Pubkey, u8)| u64::from(u8::MAX - bump);
+    let raffle = create.accounts.raffle;
+    let searched = further_tries(pda::creator_entry(&creator.pubkey()))
+        + further_tries(pda::raffle(&creator.pubkey(), NONCE))
+        + further_tries(pda::vault(&raffle))
+        + further_tries(pda::token_metadata(&item))
+        + 3 * further_tries(pda::token_escrow(&raffle, &item));
     let units = sent.meta.compute_units_consumed;
-    assert!(units < 100_000, "{units}");
+    let found_at_once = units - UNITS_PER_TRY * searched;
+    // About 58,400 in the tests. The Token program of a cluster may cost
+    // more than the one LiteSVM runs, so the bar is well above that.
+    const FOUND_AT_ONCE_BAR: u64 = 70_000;
+    assert!(
+        found_at_once < FOUND_AT_ONCE_BAR,
+        "{found_at_once} of {units}"
+    );
+    // On top of the bar, the budget an instruction has by default leaves the
+    // searches room for 80 further tries: fewer than one create in thirty
+    // million needs that many.
+    const SPARE_TRIES: u64 = 80;
+    const { assert!(FOUND_AT_ONCE_BAR + SPARE_TRIES * UNITS_PER_TRY <= 200_000) };
+    for figure in [
+        format!("room for {SPARE_TRIES} further tries"),
+        "fewer than one create in thirty million".to_owned(),
+    ] {
+        assert!(INSTRUCTIONS.contains(&figure), "{figure}");
+    }
 }

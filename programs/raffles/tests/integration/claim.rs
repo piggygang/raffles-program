@@ -23,7 +23,7 @@ use {
             claim_entries, create_raffle, create_raffle_accounts, custom_error, decode_event,
             dumped_account, failed_account, failed_program, fixture_account, grouped,
             mainnet_rules, piggy_rules, settings, terms, update_config, wire_size, Nft, Sent, Test,
-            CLAIM_ACCOUNTS, GIRL_GANG, MAX_TRANSACTION_BYTES, PIGGY_GANG, SOL_GANG,
+            CLAIM_ACCOUNTS, GIRL_GANG, MAX_TRANSACTION_BYTES, PIGGY_GANG, SOL_GANG, UNITS_PER_TRY,
         },
         metaplex::{
             approve, cloned_asset, cloned_piggy, core_add_collection_plugin, core_add_plugin,
@@ -5375,9 +5375,6 @@ const DEAREST_CLAIM: (usize, usize) = (2, 9);
 /// What a compute-unit limit has to cover of a claim, where nothing
 /// simulated it (PIG-133 §4.4).
 const FALLBACK_COMPUTE_LIMIT: u64 = 150_000;
-/// What `find_program_address` costs for every address it tries after the
-/// first.
-const UNITS_PER_TRY: u64 = 1_500;
 /// The most that Anchor's check for an account passed twice adds to a claim.
 /// Anchor puts the keys of the accounts that it writes back, the raffle and
 /// the position, into a hash set before the handler runs. Where the hashes
