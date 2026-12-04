@@ -7,7 +7,7 @@ use {
     anchor_lang::prelude::*,
     anchor_spl::{
         associated_token::AssociatedToken,
-        token::{self, Mint, Token, TokenAccount, TransferChecked},
+        token::{self, Mint, SyncNative, Token, TokenAccount, TransferChecked},
     },
 };
 
@@ -64,7 +64,8 @@ pub struct ClaimPrize<'info> {
 /// rent stays its own: the account is the winner's, with the prize in it.
 ///
 /// Everything in the escrow goes: the prize, and what anyone else sent to the
-/// escrow on top. The escrow stays, empty, for `close_raffle`.
+/// escrow on top, lamports sent to a wrapped SOL escrow included. The escrow
+/// stays, empty, for `close_raffle`.
 ///
 /// Anchor creates the winner's token account before any check here. Whatever
 /// fails, the whole instruction fails with it, and nothing is left behind.
@@ -80,7 +81,7 @@ pub fn handle_claim_prize(ctx: Context<ClaimPrize>) -> Result<()> {
     let amount = pay_out_tokens(
         &accounts.raffle,
         &accounts.token_program,
-        &accounts.escrow,
+        &mut accounts.escrow,
         &accounts.prize_mint,
         &accounts.winner_token,
     )?;
@@ -104,6 +105,11 @@ pub fn handle_claim_prize(ctx: Context<ClaimPrize>) -> Result<()> {
 /// the prize, and whatever anyone sent the escrow on top. The amount, in base
 /// units.
 ///
+/// A wrapped SOL escrow is synced first. Its tokens are the lamports it holds
+/// on top of its rent, and lamports that someone sent it past the Token
+/// program count only once the Token program syncs them: anyone can, and the
+/// payout does, so that they leave with the prize and don't stay behind.
+///
 /// Only the program signs for a Raffle, with its seeds and the bump its
 /// create found, so nothing but the claim and the reclaim moves what the
 /// escrow holds. The Token program checks the rest: the escrow and `to` are
@@ -111,10 +117,19 @@ pub fn handle_claim_prize(ctx: Context<ClaimPrize>) -> Result<()> {
 pub(super) fn pay_out_tokens<'info>(
     raffle: &Account<'info, Raffle>,
     token_program: &Program<'info, Token>,
-    escrow: &Account<'info, TokenAccount>,
+    escrow: &mut Account<'info, TokenAccount>,
     mint: &Account<'info, Mint>,
     to: &Account<'info, TokenAccount>,
 ) -> Result<u64> {
+    if escrow.is_native() {
+        token::sync_native(CpiContext::new(
+            token_program.key(),
+            SyncNative {
+                account: escrow.to_account_info(),
+            },
+        ))?;
+        escrow.reload()?;
+    }
     let amount = escrow.amount;
     let nonce = raffle.nonce.to_le_bytes();
     let seeds: &[&[u8]] = &[RAFFLE_SEED, raffle.creator.as_ref(), &nonce, &[raffle.bump]];

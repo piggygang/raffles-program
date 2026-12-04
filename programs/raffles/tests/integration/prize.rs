@@ -33,7 +33,7 @@ use {
         solana_program::{
             instruction::{error::InstructionError, AccountMeta, Instruction},
             program_pack::Pack,
-            system_program,
+            system_instruction, system_program,
         },
     },
     anchor_spl::{associated_token::get_associated_token_address, token::spl_token},
@@ -57,6 +57,17 @@ use {
 };
 
 const INSTRUCTIONS: &str = include_str!("../../../../docs/instructions.md");
+
+/// The section of docs/instructions.md for the instruction `name`: from its
+/// heading to the next one. A figure of an instruction's has to be in its own
+/// section, where another instruction's can't stand in for it.
+fn section_of(name: &str) -> &'static str {
+    INSTRUCTIONS
+        .split(format!("\n### {name}\n").as_str())
+        .nth(1)
+        .and_then(|rest| rest.split("\n### ").next())
+        .unwrap_or_else(|| panic!("docs/instructions.md has no section for {name}"))
+}
 
 /// When the raffles here are drawn: ORAO answers, and the winner is
 /// recorded, a minute and a half after the raffle's end.
@@ -441,13 +452,8 @@ fn at_todays_rent_a_winner_fronts_its_token_accounts_rent() {
     assert_eq!(fronted, 1_488_440);
     assert_eq!(fronted, token_account_rent(&draw.test));
     // The figure the sections of both say.
-    for section in ["### claim_prize", "### reclaim_prize"] {
-        let text = INSTRUCTIONS
-            .split(section)
-            .nth(1)
-            .and_then(|rest| rest.split("\n### ").next())
-            .unwrap();
-        assert!(text.contains("1,488,440 lamports"), "{section}");
+    for name in ["claim_prize", "reclaim_prize"] {
+        assert!(section_of(name).contains("1,488,440 lamports"), "{name}");
     }
 }
 
@@ -512,6 +518,85 @@ fn each_kind_of_token_prize_reaches_its_winner() {
         .unwrap();
     assert!(account.is_native());
     assert_eq!(account.amount, 2 * LAMPORTS_PER_SOL);
+}
+
+/// A wrapped SOL escrow's tokens are the lamports it holds on top of its
+/// rent. Lamports that somebody sends it directly, past the Token program,
+/// count only once the Token program syncs the account, and the claim and the
+/// reclaim sync it first: they leave with the prize, as wrapped SOL that
+/// somebody sent through the Token program does. The escrow keeps its rent
+/// and no token, and the event's amount is all that left it.
+#[test]
+fn a_wrapped_sol_escrow_goes_whole_with_what_was_sent_to_it() {
+    let mut draw = Draw::new();
+    let deployer = draw.deployer.insecure_clone();
+    let sol = wrapped_sol(&mut draw.test, deployer.pubkey(), 3 * LAMPORTS_PER_SOL);
+    let deployers = get_associated_token_address(&deployer.pubkey(), &sol);
+    // Half a SOL to the raffle's escrow past the Token program, and a
+    // quarter of the deployer's wrapped SOL through it.
+    let top_up = |draw: &mut Draw| {
+        let escrow = pda::token_escrow(&draw.raffle, &sol).0;
+        let payer = draw.test.payer.pubkey();
+        let instructions = [
+            system_instruction::transfer(&payer, &escrow, LAMPORTS_PER_SOL / 2),
+            spl_token::instruction::transfer_checked(
+                &spl_token::ID,
+                &deployers,
+                &sol,
+                &escrow,
+                &deployer.pubkey(),
+                &[],
+                LAMPORTS_PER_SOL / 4,
+                spl_token::native_mint::DECIMALS,
+            )
+            .unwrap(),
+        ];
+        draw.test.send(&instructions, &[&deployer]);
+        escrow
+    };
+    let all = LAMPORTS_PER_SOL + LAMPORTS_PER_SOL / 2 + LAMPORTS_PER_SOL / 4;
+
+    for (nonce, claims) in [(1, true), (2, false)] {
+        draw.test.set_time(NOW);
+        token_raffle(&mut draw, nonce, sol, LAMPORTS_PER_SOL);
+        let escrow = top_up(&mut draw);
+        // What came through the Token program counts, and what came past it
+        // doesn't yet.
+        assert_eq!(
+            draw.test.tokens(&escrow),
+            LAMPORTS_PER_SOL + LAMPORTS_PER_SOL / 4
+        );
+        assert_eq!(
+            draw.test.lamports(&escrow),
+            token_account_rent(&draw.test) + all
+        );
+        let (instruction, signer, to) = if claims {
+            let wallets = drawn(&mut draw);
+            let to = get_associated_token_address(&wallets[1].pubkey(), &sol);
+            (claim(&draw, &wallets[1]), wallets[1].insecure_clone(), to)
+        } else {
+            draw.test.set_time(END);
+            let stranger = draw.test.stranger();
+            (reclaim(&draw, &stranger), stranger, deployers)
+        };
+        let had = draw.test.tokens(&to);
+
+        let sent = draw.test.send(&[instruction], &[&signer]);
+
+        let amount = if claims {
+            sent.event::<PrizeClaimed>().amount
+        } else {
+            sent.event::<PrizeReclaimed>().amount
+        };
+        assert_eq!(amount, all, "{nonce}");
+        assert_eq!(draw.test.tokens(&to), had + all, "{nonce}");
+        assert_eq!(draw.test.tokens(&escrow), 0, "{nonce}");
+        assert_eq!(
+            draw.test.lamports(&escrow),
+            token_account_rent(&draw.test),
+            "{nonce}"
+        );
+    }
 }
 
 /// Spec E-S4: only the winner claims the prize. Another entrant, a
@@ -591,14 +676,21 @@ fn the_winner_claims_within_30_days_of_the_draw() {
 }
 
 /// Spec E-S3: a prize is claimed once. A second claim finds the raffle
-/// Settled, and so does one in the same transaction, which fails whole. A
-/// reclaim finds the prize out.
+/// Settled, and so does one in the same transaction, which fails whole:
+/// nothing of the first claim stands, its payout included. A reclaim finds the
+/// prize out.
 #[test]
 fn a_prize_is_claimed_once() {
     let mut draw = Draw::new();
     let wallets = drawn(&mut draw);
     let winner = &wallets[1];
+    let mint = draw.stored().prize_mint;
+    let winner_token = get_associated_token_address(&winner.pubkey(), &mint);
     let twice = [claim(&draw, winner), claim(&draw, winner)];
+    // What the claim names: the winner, the raffle, the escrow and the
+    // winner's token account, which doesn't exist yet, among them.
+    let before = accounts_of(&draw.test, &twice[0]);
+    assert!(draw.test.svm.get_account(&winner_token).is_none());
     let failed = draw.test.try_send(&twice, &[winner]).unwrap_err();
     assert_eq!(
         failed.err,
@@ -607,10 +699,15 @@ fn a_prize_is_claimed_once() {
             InstructionError::Custom(u32::from(RaffleError::InvalidTransition))
         )
     );
+    // Nothing of the first claim stands: the escrow has the prize, and the
+    // winner neither the token account nor the rent it paid for one.
+    assert_eq!(accounts_of(&draw.test, &twice[0]), before);
     assert_eq!(draw.stored().state().unwrap(), RaffleState::Drawn);
 
     let instruction = claim(&draw, winner);
-    draw.test.send(&[instruction], &[winner]);
+    let event: PrizeClaimed = draw.test.send(&[instruction], &[winner]).event();
+    assert_eq!(event.amount, 100);
+    assert_eq!(draw.test.tokens(&winner_token), 100);
     let settled = draw.raffle_account();
 
     let again = claim(&draw, winner);
@@ -2380,10 +2477,13 @@ fn each_fits_a_transaction_and_the_default_compute_budget() {
             ),
             format!("about {about} compute units"),
         ] {
-            assert!(INSTRUCTIONS.contains(&figure), "{name}: {figure}");
+            assert!(section_of(name).contains(&figure), "{name}: {figure}");
         }
     }
     let spare = (200_000 - FOUND_AT_ONCE_BAR) / UNITS_PER_TRY;
     assert_eq!(spare, 100);
-    assert!(INSTRUCTIONS.contains("room for 100 further tries"));
+    for name in ["claim_prize", "reclaim_prize"] {
+        let figure = format!("room for {spare} further tries");
+        assert!(section_of(name).contains(&figure), "{name}: {figure}");
+    }
 }

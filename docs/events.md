@@ -405,7 +405,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - A `fulfill_draw` that fails emits nothing: the raffle stays Drawing. A raffle has one `WinnerDrawn` at the most, since a second `fulfill_draw` fails.
 - **`cancel_raffle` (PIG-152).** Landed. One event for both edges, emitted once the raffle is written: `authority` is the signer, and `cancel_reason` the raffle's, never `NotCancelled`. The break-glass cancel is the one whose raffle had a `DrawRequested`, and its reason is `DrawStuck`. A cancel that fails emits nothing.
 - **The claims and the reclaims of a prize (PIG-82).** Landed. One event for both kinds of prize, emitted once the prize has moved ([instructions](instructions.md), section 3).
-  - `amount` is what left the escrow, not `prize_amount`: everything the token escrow held, the prize and what anyone sent it on top. For a Core prize it is 1.
+  - `amount` is what left the escrow, not `prize_amount`: everything the token escrow held, the prize and what anyone sent it on top, lamports sent to a wrapped SOL escrow past the Token program included. For a Core prize it is 1.
   - `PrizeClaimed.winner` is the signer, the raffle's `winner`, and the prize went to its associated token account, or to it as the asset's owner.
   - `PrizeReclaimed.creator` is the raffle's `creator`, where the prize went, and `caller` the signer, who may be anyone (spec D21). Its `state` is the raffle's after the reclaim: Settled, or Cancelled for a cancelled raffle, which stays so.
   - A raffle has one of the two at the most: a prize leaves escrow once, and a second claim or reclaim fails. One that fails emits nothing: the prize stays in escrow.

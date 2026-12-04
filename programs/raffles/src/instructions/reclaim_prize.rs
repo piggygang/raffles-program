@@ -73,7 +73,8 @@ pub struct ReclaimPrize<'info> {
 /// again (prize escrow §2).
 ///
 /// Everything in the escrow goes: the prize, and what anyone else sent to the
-/// escrow on top. The escrow stays, empty, for `close_raffle`.
+/// escrow on top, lamports sent to a wrapped SOL escrow included. The escrow
+/// stays, empty, for `close_raffle`.
 ///
 /// Anchor creates the creator's token account before any check here.
 /// Whatever fails, the whole instruction fails with it, and nothing is left
@@ -88,7 +89,7 @@ pub fn handle_reclaim_prize(ctx: Context<ReclaimPrize>) -> Result<()> {
     let amount = pay_out_tokens(
         &accounts.raffle,
         &accounts.token_program,
-        &accounts.escrow,
+        &mut accounts.escrow,
         &accounts.prize_mint,
         &accounts.creator_token,
     )?;

@@ -498,7 +498,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - A cancel leaves the prize in escrow, the vault as it is and the entry accounts open: `reclaim_prize` takes a Cancelled raffle's prize back to its creator once, and `close_entry_accounts` closes its entry accounts at once (PIG-147).
 - **The claims and the reclaims of a prize (PIG-82).** Landed ([instructions](instructions.md), section 3).
   - Each sets `prize_out`, and nothing else does. A reclaim checks it before the state, so a prize leaves once: a cancelled raffle stays Cancelled, and only the flag stops its second reclaim (prize escrow §6).
-  - A token's pays out the escrow's whole balance, not `prize_amount`: anyone can send tokens to the escrow. The escrow stays, empty, for `close_raffle`.
+  - A token's pays out the escrow's whole balance, not `prize_amount`: anyone can send tokens to the escrow, and lamports to a wrapped SOL escrow, which the payout has the Token program sync first. The escrow stays, empty, for `close_raffle`.
   - A Core prize is the asset `prize_mint` names, and no other asset that the Raffle owns: anyone can send it one. The program signs the asset out as the Raffle, with its seeds and `bump` ([instructions](instructions.md), section 9).
   - The claim window comes from `claim_expires_at`, which is `None` unless the raffle is Drawn: the claim before it, the reclaim from it on. A claim pays `winner` and nobody else, and a reclaim `creator`.
   - Each instruction moves the prize of its own `escrow_kind`, and refuses a raffle of the other with `EscrowKindMismatch`. A new kind of escrow, a programmable NFT's for one, gets instructions of its own, or a place in these.
