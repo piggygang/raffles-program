@@ -1453,7 +1453,7 @@ fn orao_answers_a_request_and_returns_its_spare_rent_to_the_vault() {
     let drawing = draw.raffle_account();
     let vault = draw.vault();
     let quorum = draw.orao.quorum();
-    assert_eq!((draw.orao.authorities.len(), quorum), (4, 3));
+    assert!(quorum >= 2, "the pending checks need at least one answer below quorum");
 
     // Below the quorum the request is pending, and holds the answers so far.
     for authority in 0..quorum - 1 {
