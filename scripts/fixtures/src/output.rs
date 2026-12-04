@@ -1,6 +1,6 @@
 //! What a run leaves in the repo. For each cluster it writes the manifest the
 //! tests and the E2E run read, plus the indexer's collections config and mint
-//! lists. `dump` copies accounts for the claim spike's LiteSVM tests.
+//! lists. `dump` copies accounts for the raffles program's LiteSVM tests.
 
 use {
     crate::{

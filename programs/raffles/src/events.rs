@@ -152,12 +152,14 @@ pub struct RaffleCreated {
     pub description: String,
 }
 
-/// `claim_entries` entered `nfts` for `wallet`: an entry and a new
-/// `EntryReceipt` for each.
+/// `claim_entries` entered `nfts` for `wallet`: a new `EntryReceipt` for
+/// each, and an entry for each while the wallet had allowance under the
+/// raffle's cap.
 ///
-/// The Full Gang bonus isn't awarded yet (PIG-145). Until it is,
-/// `bonus_entries` is zero and `bonus_awarded` false, and a claim's range
-/// has an entry for each of its NFTs and no other.
+/// The claim that completed the wallet's Full Gang set has the raffle's
+/// bonus at the end of its range, in `bonus_entries`, and `bonus_awarded` is
+/// set from that claim on. Only that claim can have more NFTs than entries
+/// of theirs: the ones that completed the set past the cap.
 #[event]
 #[derive(Debug, PartialEq, Eq)]
 pub struct EntriesClaimed {
@@ -165,8 +167,8 @@ pub struct EntriesClaimed {
     pub wallet: Pubkey,
     /// The entries this claim added, the bonus included, as the range it
     /// appended to the wallet's position. A `count` of zero says it added
-    /// none and appended nothing: a pig at the cap that only adds a
-    /// collection.
+    /// none and appended nothing: a claim that completed the set at the cap,
+    /// in a raffle whose bonus is zero.
     pub range: EntryRange,
     /// How many of the range's entries are the Full Gang bonus: zero unless
     /// this claim completed the set.

@@ -222,7 +222,7 @@ Each pair runs the same pigs at the same addresses, so the difference is exact (
   - **Receipt:** 105 bytes, 1,183,640 lamports: raffle, NFT, wallet and bump. Its raffle and NFT are also its seeds. Dropping them (41 bytes) would save 325,120 lamports per pig, but then `close_entry_accounts` has to be passed them.
   - **Position:** 132 bytes, 1,320,800 lamports, with room for 11 entry ranges: ten single-entry claims under cap 10, and one that adds only the bonus.
   - **Total:** a full cap-10 claim fronts 13,157,200 lamports (0.0132 SOL), refunded after settlement.
-- **At the cap,** the spike accepts a pig only if it adds a collection, for no entry (E-E16). It doesn't require that the claim complete the set; the app sends completing pigs only as a full set (spec §6). PIG-84 decides whether the program enforces the full set too. Either way the compute is the same.
+- **At the cap,** the spike accepts a pig only if it adds a collection, for no entry (E-E16). It doesn't require that the claim complete the set; the app sends completing pigs only as a full set (spec §6). PIG-84 decides whether the program enforces the full set too. Either way the compute is the same. PIG-145 decided it: the program takes a pig past the cap only in the claim that completes the set ([instructions](../instructions.md), section 8).
 - **`Account<Raffle>` and `Account<Config>`, Borsh-decoded,** take part of the ~18,000 units before the pigs and the ~4,000 after. Zero-copy could trim that, but compute isn't the limit, so Borsh is fine.
 
 ## 7. What this means for the eligible-entries endpoint (PIG-76) and the app
@@ -266,11 +266,11 @@ These belong to piggygang/raffles and Linear, so they're proposals, not edits:
 
 ## 9. Rerun it
 
+The spike went with PIG-145, once `claim_entries` was whole in the raffles program. The tables above are the spike's own, as it measured them on 2026-11-09. The repository's history has `programs/claim-spike`, its `budget` tests, which printed the tables, and `scripts/dump-claim-spike-fixtures.sh`.
+
+The raffles program's `claim` tests measure the real claim. They assert its byte costs, its batch limits and its compute ceiling, so a change that moves one fails there ([instructions](../instructions.md), sections 3 and 10):
+
 ```sh
 anchor build --ignore-keys
-cargo test -p claim-spike
-# The tables above:
-cargo test -p claim-spike --test integration budget -- --nocapture --test-threads 1
+cargo test -p raffles --test integration claim::a_claims -- --nocapture
 ```
-
-The `budget` tests assert the byte costs, the batch limits and the compute ceiling, so a change that moves one fails there. `scripts/dump-claim-spike-fixtures.sh` refreshes the three mainnet pig accounts in `programs/claim-spike/tests/fixtures` (it needs network access).

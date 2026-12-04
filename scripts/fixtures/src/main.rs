@@ -86,7 +86,7 @@ enum Command {
     /// Compares the cluster with the spec. Only reads.
     Check,
     /// Copies the first pig of each eligible collection and every look-alike,
-    /// for the claim spike's tests. Only reads.
+    /// for the raffles program's claim tests. Only reads.
     Dump {
         #[arg(long)]
         out: PathBuf,

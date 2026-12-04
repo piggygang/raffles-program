@@ -73,21 +73,29 @@ pub struct ClaimEntries<'info> {
 ///
 /// An NFT that passes is entered: it gets its `EntryReceipt`, which is why
 /// it enters a raffle once, whoever holds it afterwards (spec E-E3, E-E9),
-/// and it is one entry of the wallet's. The entries of a claim are one range
-/// of the raffle's indexes, which the wallet's `EntryPosition` gains.
+/// and it is one entry of the wallet's, for as long as the wallet has
+/// allowance under the raffle's cap. The entries of a claim are one range of
+/// the raffle's indexes, which the wallet's `EntryPosition` gains.
 ///
-/// A claim enters whole or not at all. One with more NFTs than the wallet
-/// has left under the cap fails before an NFT is read, and nothing of it is
-/// cut down to fit (spec E-E1). The cap counts what this wallet entered: an
-/// NFT that an earlier holder entered is refused for its receipt, and takes
-/// nothing off the wallet's allowance (spec E-E2).
+/// The claim that completes the Full Gang set adds the raffle's bonus to
+/// its range: the claim with which the wallet has entered an NFT of each of
+/// the raffle's three rules. It does so once for a wallet, in however many
+/// claims the set came together (spec D2, E-E7). The set is what the wallet
+/// entered in this raffle, and not what it holds (spec E-E15).
+///
+/// A claim enters whole or not at all, and nothing of it is cut down to fit
+/// (spec E-E1). One with more NFTs than the wallet has left under the cap
+/// fails before an NFT is read, unless it is the claim that completes the
+/// Full Gang set: every rule index of it names a rule, and each NFT past the
+/// allowance is the claim's only one of a collection that the wallet hasn't
+/// entered. Such an NFT is proved like the others and gets its receipt, and
+/// is no entry of its own, so a wallet at its cap still earns the bonus
+/// (spec E-E16). The cap counts what this wallet entered: an NFT that an
+/// earlier holder entered is refused for its receipt, and takes nothing off
+/// the wallet's allowance (spec E-E2).
 ///
 /// Anchor creates a wallet's position before any check here. Whatever
 /// fails, the whole instruction fails with it, and nothing is left behind.
-///
-/// The Full Gang bonus is PIG-145: `collections_seen` is kept for it, and no
-/// claim awards it yet. Until then a wallet at the cap enters no further
-/// NFT, also none that would complete the set (spec E-E16).
 pub fn handle_claim_entries<'info>(
     ctx: Context<'info, ClaimEntries<'info>>,
     rule_indexes: Vec<u8>,
@@ -114,11 +122,12 @@ pub fn handle_claim_entries<'info>(
             wallet,
         ));
     }
-    // Before an NFT is read: a claim that is too large for the wallet's
-    // allowance creates no receipt on its way to failing, and what the
-    // claim allocates below is bounded by the cap.
+    // Before an NFT is read: a claim that is past the wallet's allowance,
+    // and isn't the one that completes the set by its rule indexes, creates
+    // no receipt on its way to failing. What the claim allocates below is
+    // bounded by the cap and the three collections.
     require!(
-        position.admits(rule_indexes.len(), raffle.entry_cap),
+        position.admits(&rule_indexes, raffle.entry_cap),
         RaffleError::EntryCapExceeded
     );
 
@@ -163,17 +172,26 @@ pub fn handle_claim_entries<'info>(
         RaffleError::ClaimAccountsLeftOver
     );
 
-    // Each NFT is an entry, and the entries are the next of the raffle's.
-    let range = position.enter(&rule_indexes, raffle.entry_cap, raffle.total_entries)?;
+    // The NFTs are entries while the allowance lasts, the bonus comes on top
+    // where the claim completes the set, and together they are the next of
+    // the raffle's entries. Every NFT has its receipt, an entry or not.
+    let entered = position.enter(
+        &rule_indexes,
+        raffle.entry_cap,
+        raffle.full_gang_bonus,
+        raffle.total_entries,
+    )?;
     let receipts = u32::try_from(nfts.len()).map_err(|_| RaffleError::RaffleFull)?;
-    raffle.count_claim(range.count, receipts.saturating_add(u32::from(opened)))?;
+    raffle.count_claim(
+        entered.range.count,
+        receipts.saturating_add(u32::from(opened)),
+    )?;
 
     let claimed = EntriesClaimed {
         raffle: raffle_key,
         wallet,
-        range,
-        // The Full Gang bonus is PIG-145's: no claim adds it yet.
-        bonus_entries: 0,
+        range: entered.range,
+        bonus_entries: entered.bonus_entries,
         entries_claimed: position.entries_claimed,
         collections_seen: position.collections_seen,
         bonus_awarded: position.bonus_awarded,
