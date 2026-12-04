@@ -83,15 +83,16 @@ pub struct ClaimEntries<'info> {
 /// claims the set came together (spec D2, E-E7). The set is what the wallet
 /// entered in this raffle, and not what it holds (spec E-E15).
 ///
-/// A claim enters whole or not at all. One with more NFTs than the wallet
-/// has left under the cap fails before an NFT is read, and nothing of it is
-/// cut down to fit (spec E-E1). The one claim that goes past the allowance
-/// is the one that completes the set: each NFT past it has to be the claim's
-/// only one of a collection that the wallet hasn't entered. Such an NFT gets
-/// its receipt and is no entry of its own, so a wallet at its cap still
-/// earns the bonus (spec E-E16). The cap counts what this wallet entered: an
-/// NFT that an earlier holder entered is refused for its receipt, and takes
-/// nothing off the wallet's allowance (spec E-E2).
+/// A claim enters whole or not at all, and nothing of it is cut down to fit
+/// (spec E-E1). One with more NFTs than the wallet has left under the cap
+/// fails before an NFT is read, unless it is the claim that completes the
+/// Full Gang set: every rule index of it names a rule, and each NFT past the
+/// allowance is the claim's only one of a collection that the wallet hasn't
+/// entered. Such an NFT is proved like the others and gets its receipt, and
+/// is no entry of its own, so a wallet at its cap still earns the bonus
+/// (spec E-E16). The cap counts what this wallet entered: an NFT that an
+/// earlier holder entered is refused for its receipt, and takes nothing off
+/// the wallet's allowance (spec E-E2).
 ///
 /// Anchor creates a wallet's position before any check here. Whatever
 /// fails, the whole instruction fails with it, and nothing is left behind.
@@ -122,9 +123,9 @@ pub fn handle_claim_entries<'info>(
         ));
     }
     // Before an NFT is read: a claim that is past the wallet's allowance,
-    // and isn't the one that completes the set, creates no receipt on its
-    // way to failing. What the claim allocates below is bounded by the cap
-    // and the three collections.
+    // and isn't the one that completes the set by its rule indexes, creates
+    // no receipt on its way to failing. What the claim allocates below is
+    // bounded by the cap and the three collections.
     require!(
         position.admits(&rule_indexes, raffle.entry_cap),
         RaffleError::EntryCapExceeded

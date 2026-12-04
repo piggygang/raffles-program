@@ -130,8 +130,9 @@ impl EntryPosition {
     /// claim of three completing ones has no NFT for an entry, and a wallet
     /// without allowance has entered a collection.
     ///
-    /// An index past the raffle's rules names no collection here.
-    /// `claim_entries` and [`Self::enter`] refuse it afterwards.
+    /// An index past the raffle's rules names no collection, and no claim
+    /// goes past the allowance with one. Within the allowance it is
+    /// `claim_entries` and [`Self::enter`] that refuse it, afterwards.
     pub fn admits(&self, rule_indexes: &[u8], entry_cap: u8) -> bool {
         self.fit(rule_indexes, entry_cap).is_some()
     }
@@ -150,9 +151,11 @@ impl EntryPosition {
             return None;
         }
         let mut brought = [0_u8; MEMBERSHIP_RULE_COUNT];
+        let mut all_name_a_rule = true;
         for &rule_index in rule_indexes {
-            if let Some(nfts) = brought.get_mut(usize::from(rule_index)) {
-                *nfts = nfts.saturating_add(1);
+            match brought.get_mut(usize::from(rule_index)) {
+                Some(nfts) => *nfts = nfts.saturating_add(1),
+                None => all_name_a_rule = false,
             }
         }
         let (mut collections, mut completing) = (0_u8, 0_usize);
@@ -165,7 +168,11 @@ impl EntryPosition {
                 completing = completing.saturating_add(1);
             }
         }
-        if past > 0 && !(self.completes(collections) && past <= completing) {
+        // Past the allowance every NFT has to be one that a claim can enter:
+        // an index that names no rule is refused here, with the cap, and not
+        // after the NFTs before it have been read.
+        let completes_it = all_name_a_rule && self.completes(collections) && past <= completing;
+        if past > 0 && !completes_it {
             return None;
         }
         // Within the allowance, which is a `u8`.
@@ -788,10 +795,11 @@ mod tests {
         }
     }
 
-    /// Past the allowance, an index that names no rule names no collection
-    /// either: it completes nothing, and takes the place of nothing that
-    /// does. Such a claim is refused for the cap where it is past it, and
-    /// for the index where the cap would let its NFTs in.
+    /// An index that names no rule names no collection, and no NFT that a
+    /// claim can enter: it completes no set, and it takes the place of
+    /// nothing that does, an entry of the allowance's included. A claim that
+    /// is past the allowance with one is refused for the cap, before an NFT
+    /// is read. Within the allowance, the index itself is what is refused.
     #[test]
     fn a_rule_index_past_the_rules_completes_no_set() {
         let mut at_the_cap = opened();
@@ -814,19 +822,38 @@ mod tests {
             }
         }
 
-        // A wallet's first claim under a cap of one, with an NFT of each
-        // collection: one is its entry and two complete the set. The fourth
-        // of the claim names no rule, and has the allowance's place.
-        let mut position = opened();
+        // An allowance of one, and two collections to go. An NFT of each
+        // completes the set next to an entry, and not next to an index that
+        // names no rule, wherever that one stands: it is no entry.
+        let mut nine = opened();
+        nine.enter(&[SOL_GANG; 9], CAP, BONUS, 0).unwrap();
+        let before = nine.clone();
+        assert!(nine.admits(&[SOL_GANG, GIRL_GANG, PIGGY_GANG], CAP));
+        for rule_index in [3, 8, u8::MAX] {
+            for claim in orders(&[GIRL_GANG, PIGGY_GANG, rule_index]) {
+                assert!(!nine.admits(&claim, CAP), "{claim:?}");
+                assert_error(
+                    nine.enter(&claim, CAP, BONUS, 9),
+                    RaffleError::EntryCapExceeded,
+                );
+                assert_eq!(nine, before);
+            }
+            // Within the allowance the claim fits, and the index is refused.
+            assert!(nine.admits(&[rule_index], CAP));
+            assert_error(
+                nine.enter(&[rule_index], CAP, BONUS, 9),
+                RaffleError::InvalidRuleIndex,
+            );
+            assert_eq!(nine, before);
+        }
+
+        // The same under a cap of one, for a wallet's first claim: an NFT
+        // of each collection is an entry and two that complete the set, and
+        // a fourth that names no rule is one too many.
+        let position = opened();
         assert!(position.admits(&[SOL_GANG, GIRL_GANG, PIGGY_GANG], 1));
-        assert!(position.admits(&[SOL_GANG, GIRL_GANG, PIGGY_GANG, 3], 1));
-        assert_error(
-            position.enter(&[SOL_GANG, GIRL_GANG, PIGGY_GANG, 3], 1, BONUS, 0),
-            RaffleError::InvalidRuleIndex,
-        );
-        assert_eq!(position, opened());
-        // Two of them are past the cap with nothing to complete.
-        assert!(!position.admits(&[SOL_GANG, GIRL_GANG, PIGGY_GANG, 3, 3], 1));
+        assert!(!position.admits(&[SOL_GANG, GIRL_GANG, PIGGY_GANG, 3], 1));
+        assert!(!position.admits(&[3, GIRL_GANG, PIGGY_GANG], 1));
     }
 
     /// Only a claim that adds entries adds a range. `claim_entries` refuses
@@ -1374,8 +1401,10 @@ mod tests {
     }
 
     /// Every position that claims can lead to under every cap `Config` may
-    /// hold, and every claim of up to four NFTs of each collection on each
-    /// of them.
+    /// hold, and on each of them every claim of up to four NFTs more than
+    /// the cap, in every mix of the three collections: a wallet's first
+    /// claim of a whole cap among them, and of a cap with the two that
+    /// complete the set. A claim of more NFTs than that fails by its length.
     ///
     /// A claim fits exactly when the spike's rule takes it in some order and
     /// it leaves no set short. One that fits is entered: the cap holds, the
@@ -1384,9 +1413,19 @@ mod tests {
     /// of ranges. One that doesn't fit leaves the position as it was.
     #[test]
     fn every_claim_on_every_position_keeps_the_cap_the_bonus_and_the_ranges() {
-        let claims: Vec<[usize; 3]> = (0..125)
-            .map(|claim| [claim % 5, claim / 5 % 5, claim / 25])
-            .collect();
+        // The claims under `cap`, by their NFTs of each collection.
+        let claims_under = |cap: u8| -> Vec<[usize; 3]> {
+            let most = usize::from(cap) + 4;
+            let mut claims = Vec::new();
+            for sol in 0..=most {
+                for girl in 0..=most - sol {
+                    for pig in 0..=most - sol - girl {
+                        claims.push([sol, girl, pig]);
+                    }
+                }
+            }
+            claims
+        };
         let state = |position: &EntryPosition| {
             (
                 position.entries_claimed,
@@ -1397,6 +1436,7 @@ mod tests {
         };
 
         for cap in 1..=MAX_ENTRY_CAP {
+            let claims = claims_under(cap);
             let mut reached = vec![opened()];
             let mut seen = std::collections::BTreeSet::from([state(&opened())]);
             let (mut entered_claims, mut refused_claims) = (0_u32, 0_u32);
@@ -1468,6 +1508,10 @@ mod tests {
             assert!(entered_claims > 0 && refused_claims > 0, "{cap}");
             let most_ranges = seen.iter().map(|state| state.3).max().unwrap();
             assert_eq!(most_ranges, cap + 1, "{cap}");
+            // A whole cap of one collection in a wallet's first claim, and
+            // the bonus with the cap in one claim, are among the positions.
+            assert!(seen.contains(&(cap, 0b001, false, 1)), "{cap}");
+            assert!(seen.contains(&(cap, FULL_GANG, true, 1)), "{cap}");
         }
         assert_eq!(usize::from(MAX_ENTRY_CAP) + 1, MAX_ENTRY_RANGES);
     }

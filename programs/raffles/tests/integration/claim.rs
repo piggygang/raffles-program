@@ -2033,6 +2033,43 @@ fn past_the_cap_a_claim_has_to_complete_the_set_and_no_more() {
         claims.refused(&[sol.clone(), girl.clone(), nowhere(3)]),
         exceeded
     );
+    // Nor is it an entry. A wallet with an allowance of one and two
+    // collections to go completes its set with an NFT of each next to an
+    // entry, and not next to an index that names no rule, wherever that
+    // one stands: the claim is past the cap, before any of its NFTs is
+    // read. Within the allowance, the index itself is what is refused.
+    let other = claims.holder();
+    let nine: Vec<Nft> = (0..9).map(|_| claims.pig_of(&other.pubkey())).collect();
+    claims.claim_by(&other, &nine);
+    let theirs = [
+        claims.piggy_of(SOL_GANG, &other.pubkey()),
+        claims.piggy_of(GIRL_GANG, &other.pubkey()),
+    ];
+    for unnamed in [
+        vec![theirs[0].clone(), theirs[1].clone(), nowhere(3)],
+        vec![nowhere(3), theirs[0].clone(), theirs[1].clone()],
+        vec![nowhere(SOL_GANG), nowhere(GIRL_GANG), nowhere(3)],
+    ] {
+        assert_eq!(claims.refused_by(&other, &unnamed), exceeded);
+    }
+    for nft in &theirs {
+        assert_eq!(claims.receipt(nft), None);
+    }
+    assert_eq!(
+        claims.refused_by(&other, &[nowhere(3)]),
+        u32::from(RaffleError::InvalidRuleIndex)
+    );
+    let entry = claims.pig_of(&other.pubkey());
+    let sent = claims.claim_by(&other, &[theirs[0].clone(), entry, theirs[1].clone()]);
+    let event = sent.event::<EntriesClaimed>();
+    assert_eq!(
+        (
+            event.range.count,
+            event.bonus_entries,
+            event.entries_claimed
+        ),
+        (1 + BONUS, BONUS, MAX_ENTRY_CAP)
+    );
 
     // An NFT that completes a set is proved like one that is an entry: a
     // look-alike fails its rule, and a Piggy that its seller entered is out
@@ -5341,6 +5378,13 @@ const FALLBACK_COMPUTE_LIMIT: u64 = 150_000;
 /// What `find_program_address` costs for every address it tries after the
 /// first.
 const UNITS_PER_TRY: u64 = 1_500;
+/// The most that Anchor's check for an account passed twice adds to a claim.
+/// Anchor puts the keys of the accounts that it writes back, the raffle and
+/// the position, into a hash set before the handler runs. Where the hashes
+/// of the two share the set's 7-bit tag, which is one pair in 128, the set
+/// compares the keys in full: 21 units in the tests. The margin is wider,
+/// since a later Anchor or compiler may spend it differently.
+const DUPLICATE_CHECK_UNITS: u64 = 50;
 
 /// A claim by `wallet` in `raffle` with `nfts`, as a wallet sends it: the
 /// wallet pays its own fee, behind the two instructions that set a
@@ -5520,6 +5564,12 @@ fn a_claims_transaction_is_pig_133s_rule_and_the_events_accounts() {
 /// for the same batch, and 1,500 units for each further try, which differs
 /// from one wallet and one NFT to the next.
 ///
+/// One claim in 128 costs some twenty units more than that: Anchor's check
+/// for an account that is passed twice, where the raffle's address and the
+/// position's hash alike (`DUPLICATE_CHECK_UNITS`). It is the same for a
+/// wallet's every claim in a raffle, so two claims of one wallet in one
+/// raffle compare exactly, and two in different raffles to within it.
+///
 /// Compute is no limit: the largest claim that fits a transaction stays
 /// under PIG-133's fallback limit with more tries than one claim in ten
 /// thousand needs. A claim that was simulated asks for what it used and a
@@ -5654,11 +5704,18 @@ fn a_claims_compute_is_its_receipts_and_stays_within_pig_133s_limit() {
     );
 
     // The same batch costs the same, whatever its addresses are, once the
-    // searches are taken out of it.
-    assert_eq!(prefunded, tm_batch);
+    // searches are taken out of it: to within what Anchor's duplicate check
+    // adds for one raffle and position in 128, since the two claims are in
+    // raffles of their own.
+    assert!(
+        prefunded.abs_diff(tm_batch) <= DUPLICATE_CHECK_UNITS,
+        "{prefunded}, {tm_batch}"
+    );
     // Opening the position costs the same next to an NFT of either kind,
     // but for the few units by which counting a claim's collections differs
-    // from one rule's place to another's.
+    // from one rule's place to another's. Each is the difference of a
+    // wallet's two claims in one raffle, which the duplicate check costs
+    // the same.
     assert!(
         opening_tm.abs_diff(opening_core) < 10,
         "{opening_tm}, {opening_core}"
