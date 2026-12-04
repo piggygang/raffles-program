@@ -2,7 +2,7 @@
 
 The Anchor program behind PiggyGang Raffles: escrowed prizes, free per-NFT entries for Piggy holders, a Switchboard On-Demand draw, and settlement with rent refunds. It is the only source of truth for raffle state; the indexer, the crank and the frontend all read from it. The product spec and the system architecture live in `docs/` of [piggygang/raffles](https://github.com/piggygang/raffles).
 
-So far the program has its account model, its events, and eleven instructions. Eight are the authority's, for the config, its authority and the two registries: `init_config`, `update_config`, `set_authority` and `accept_authority`, then `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. The ninth is `create_raffle` (PIG-85, PIG-141): it checks the creator and the prize against the registries, holds the raffle's terms to the config, escrows the prize, copies the config's rules onto the raffle and puts the draw fee into the raffle's vault. The tenth is `create_core_raffle` (PIG-142), which does the same for a Metaplex Core asset: the Raffle itself comes to own it, and an asset that someone else could still move, burn or freeze there is refused. The eleventh is `claim_entries` (PIG-84, PIG-143, PIG-144): it proves that each NFT of a claim is a Piggy by the raffle's own membership rule, a Token Metadata NFT or a Metaplex Core asset, and that the wallet holds it and controls it alone. For a Core asset that is what the asset's own plugins say: a claim doesn't read its collection, whose own plugins the authority vouches for with the rule. Each NFT it proves is an entry. It gets a receipt, so it enters a raffle once, whoever holds it afterwards, and the wallet's position holds the entries' indexes and counts them against the raffle's cap. A raffle's creator can't enter it. The Full Gang bonus is PIG-145. So a raffle takes entries, and nothing draws it yet, moves its prize out again or returns an entrant's rent. The repo is Rust: the program, its tests and their harness. The one exception is the TypeScript client in `clients/ts`, which CI generates from the IDL.
+So far the program has its account model, its events, and eleven instructions. Eight are the authority's, for the config, its authority and the two registries: `init_config`, `update_config`, `set_authority` and `accept_authority`, then `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. The ninth is `create_raffle` (PIG-85, PIG-141): it checks the creator and the prize against the registries, holds the raffle's terms to the config, escrows the prize, copies the config's rules onto the raffle and puts the draw fee into the raffle's vault. The tenth is `create_core_raffle` (PIG-142), which does the same for a Metaplex Core asset: the Raffle itself comes to own it, and an asset that someone else could still move, burn or freeze there is refused. The eleventh is `claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145): it proves that each NFT of a claim is a Piggy by the raffle's own membership rule, a Token Metadata NFT or a Metaplex Core asset, and that the wallet holds it and controls it alone. For a Core asset that is what the asset's own plugins say: a claim doesn't read its collection, whose own plugins the authority vouches for with the rule. Each NFT it proves is an entry. It gets a receipt, so it enters a raffle once, whoever holds it afterwards, and the wallet's position holds the entries' indexes and counts them against the raffle's cap. A wallet that has entered an NFT of each of the three collections has the Full Gang set, and the raffle's bonus on top of the cap, once: a wallet at its cap still completes the set, with NFTs that are no entries of their own. A raffle's creator can't enter it. So a raffle takes entries, and nothing draws it yet, moves its prize out again or returns an entrant's rent. The repo is Rust: the program, its tests and their harness. The one exception is the TypeScript client in `clients/ts`, which CI generates from the IDL.
 
 [docs/account-model.md](docs/account-model.md) has every account's layout, size and rent, the addresses they live at, and the raffle state machine (PIG-86).
 
@@ -16,14 +16,14 @@ So far the program has its account model, its events, and eleven instructions. E
 
 `scripts/fixtures` builds devnet stand-ins for the Piggy collections, prize assets and test wallets, with mainnet's on-chain structure (PIG-115). See [scripts/fixtures/README.md](scripts/fixtures/README.md).
 
-`programs/claim-spike` is the PIG-133 spike: `claim_entries`' holder proofs and receipts, measured on LiteSVM for transaction size and compute units. PIG-84 and PIG-143 landed the two proofs in the real claim, and PIG-144 the receipts, the positions and the cap. The spike goes once the claim is whole there: with PIG-145, the Full Gang bonus. The findings are in [docs/spikes/pig-133-claim-entries-budget.md](docs/spikes/pig-133-claim-entries-budget.md).
+The PIG-133 spike, `programs/claim-spike`, measured `claim_entries`' holder proofs and receipts on LiteSVM for transaction size and compute units. It went with PIG-145, once the real claim was whole. Its findings are in [docs/spikes/pig-133-claim-entries-budget.md](docs/spikes/pig-133-claim-entries-budget.md), and the `claim` tests measure the real claim.
 
 | Cluster | Program ID |
 | --- | --- |
 | devnet | `RAFA9shRkA8Q9h2bSzCHGtaXNTE39yHV8DtxdguSsYM` |
 | mainnet | gets its own program ID at launch |
 
-The VRF spike program is devnet-only, at `VRFsDurdc8NMVFAS5G8XVGzGjnBkRm1Rv7ZiEckYUCw`. The claim spike runs only in LiteSVM, at `CLMsQPHKpKDBUnKGEYeKR3AtRq3HKtU5BrdSfDrEGSz1`, and no keypair exists for it.
+The VRF spike program is devnet-only, at `VRFsDurdc8NMVFAS5G8XVGzGjnBkRm1Rv7ZiEckYUCw`.
 
 ## Toolchain
 
@@ -59,7 +59,7 @@ If the active Solana CLI isn't 4.1.2, Anchor switches to it for each command and
 anchor build --ignore-keys
 ```
 
-This builds `target/deploy/raffles.so` and the IDL at `target/idl/raffles.json`, and the same for the spike programs.
+This builds `target/deploy/raffles.so` and the IDL at `target/idl/raffles.json`, and the same for the VRF spike program.
 
 The IDL is also committed, as `idls/raffles.json`: the IDL of record, which a release publishes and both clients are generated from. A change to the program's interface changes the built IDL, and the tests then fail until the committed one is the same:
 
@@ -86,7 +86,7 @@ The tests are one binary, `programs/raffles/tests/integration`, with a module pe
 
 The account model has unit tests next to its types, in `programs/raffles/src/state`. They check every layout, size, rent figure, enum value and state transition against [docs/account-model.md](docs/account-model.md), so a change to an account fails until the document says the same. The events have the same in `programs/raffles/src/events.rs`, against [docs/events.md](docs/events.md). The list of instructions, their arguments and the errors have it in `instructions.rs`, `state/config.rs` and `error.rs`, against [docs/instructions.md](docs/instructions.md).
 
-The `config`, `authority`, `registry`, `create`, `create_core` and `claim` modules of the integration tests run each instruction: who can call it, what `Config`, a registry entry or a raffle holds afterwards, each way it fails, and the event it emits, read from the transaction's inner instructions. The `registry` module also holds what `create_raffle` reads: an entry exists from its add to its remove, and at no other time. The `create` module holds a raffle, its escrow and its vault to their bytes, a raffle's copy of the config to surviving every later change of it, and a failed create to leaving nothing behind. The `create_core` module does the same for a Core prize, and runs what the design assumes of mpl-core against mainnet's own bytecode: which plugins are refused, and who can still reach an asset that a Raffle owns. The `claim` module holds a claim to what makes an NFT a Piggy that its wallet holds: each look-alike that Token Metadata can make, a Piggy that was sold, listed or frozen, and mainnet's own rules against two of mainnet's pigs. It holds an entry to what a claim writes: a receipt that keeps its NFT out of a second claim whoever holds it, a position's ranges between other wallets', the cap across a wallet's transactions, and the rent a wallet fronts. It measures a claim's size and its compute, and pins what a claim doesn't do yet, the Full Gang bonus, so that PIG-145 turns those tests around. The `vault` module runs the authority's instructions and the two creates as Squads vault transactions: a multisig of two out of three, a transaction for its vault, the approvals and the execution, all by the Squads program that mainnet runs. `squads.rs` builds those instructions by hand, because Squads' own crate is on an older Solana SDK.
+The `config`, `authority`, `registry`, `create`, `create_core` and `claim` modules of the integration tests run each instruction: who can call it, what `Config`, a registry entry or a raffle holds afterwards, each way it fails, and the event it emits, read from the transaction's inner instructions. The `registry` module also holds what `create_raffle` reads: an entry exists from its add to its remove, and at no other time. The `create` module holds a raffle, its escrow and its vault to their bytes, a raffle's copy of the config to surviving every later change of it, and a failed create to leaving nothing behind. The `create_core` module does the same for a Core prize, and runs what the design assumes of mpl-core against mainnet's own bytecode: which plugins are refused, and who can still reach an asset that a Raffle owns. The `claim` module holds a claim to what makes an NFT a Piggy that its wallet holds: each look-alike that Token Metadata can make, a Piggy that was sold, listed or frozen, and mainnet's own rules against two of mainnet's pigs. It holds an entry to what a claim writes: a receipt that keeps its NFT out of a second claim whoever holds it, a position's ranges between other wallets', the cap across a wallet's transactions, and the rent a wallet fronts. It holds the Full Gang bonus to once for a wallet, across claims and at the cap, and runs each of the spec's worked examples. It measures a claim's size and its compute. The `vault` module runs the authority's instructions and the two creates as Squads vault transactions: a multisig of two out of three, a transaction for its vault, the approvals and the execution, all by the Squads program that mainnet runs. `squads.rs` builds those instructions by hand, because Squads' own crate is on an older Solana SDK.
 
 LiteSVM takes a transaction of any size. The harness refuses one over 1,232 bytes, the most a cluster takes.
 
@@ -94,13 +94,13 @@ The `interface` module of the integration tests holds the released interface to 
 
 The VRF spike's tests run the ORAO VRF program dumped from devnet, with test keys in place of ORAO's fulfillment authorities, so request, fulfill and consume all run for real. `scripts/dump-vrf-spike-fixtures.sh` refreshes the dump.
 
-The claim spike's tests decode real pigs: a SOL Gang and a Girl Gang metadata account and a Piggy Gang Core asset, copied from mainnet into `programs/claim-spike/tests/fixtures` by `scripts/dump-claim-spike-fixtures.sh`. Its `budget` module runs each batch at 8 address seeds, which takes the suite to about 15 s, and prints the measurement tables:
+The `claim` module prints what a claim's compute came to:
 
 ```sh
-cargo test -p claim-spike --test integration budget -- --nocapture --test-threads 1
+cargo test -p raffles --test integration claim::a_claims_compute -- --nocapture
 ```
 
-Its `stand_ins` test runs the fixture set (PIG-115) through `claim_entries`: each stand-in passes and each look-alike fails. The accounts come from `scripts/fixtures/localnet.sh`, which builds the set on a local validator.
+One of its tests runs the fixture set (PIG-115) through `claim_entries`: each stand-in passes and each look-alike fails. The accounts are in `programs/raffles/tests/fixtures/stand-ins`, and come from `scripts/fixtures/localnet.sh`, which builds the set on a local validator.
 
 CI runs the blocks below, each from the repository root:
 
@@ -207,9 +207,9 @@ Anchor 1.2.2 is built on the Solana 3 crates, and every dependency is aligned to
 ```text
 programs/raffles/src/                 the program
 programs/raffles/tests/integration/   LiteSVM tests: harness and one module per area
-programs/raffles/tests/fixtures/      Token Metadata, mpl-core and Squads v4 dumped from mainnet
+programs/raffles/tests/fixtures/      Token Metadata, mpl-core and Squads v4 dumped from mainnet,
+                                      mainnet pigs, and the fixture set's stand-ins
 programs/vrf-spike/                   PIG-114 spike program, its tests and ORAO fixtures
-programs/claim-spike/                 PIG-133 spike program, its tests and mainnet pig fixtures
 spikes/vrf-driver/                    PIG-114 devnet driver (its own workspace)
 scripts/fixtures/                     PIG-115 devnet fixtures (its own workspace) and their outputs
 idls/raffles.json                     the IDL of record: what a release publishes

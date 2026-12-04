@@ -267,7 +267,8 @@
       "name": "claim_entries",
       "docs": [
         "Claims entries in a raffle with a batch of the signer's NFTs, while",
-        "the raffle is live: one entry for each. `rule_indexes` names, for",
+        "the raffle is live: one entry for each, up to the raffle's entry cap,",
+        "and the Full Gang bonus for the full set. `rule_indexes` names, for",
         "each NFT, the raffle's membership rule that it is claimed under, and",
         "the NFTs' accounts follow the instruction's own in that order: for a",
         "Token Metadata NFT, the signer's token account and the NFT's metadata",
@@ -293,7 +294,12 @@
         "creator can't enter it. The signer pays the rent of the position and",
         "of the receipts, which returns to it when they are closed.",
         "",
-        "The Full Gang bonus isn't awarded yet."
+        "The claim with which the signer has entered an NFT under each of the",
+        "raffle's three membership rules completes the Full Gang set, and adds",
+        "the raffle's bonus to its range, once. Only that claim can have more",
+        "NFTs than the signer has left under the cap: each NFT past it has to",
+        "be the claim's only one of a rule that the signer hasn't entered an",
+        "NFT under, and gets its receipt without an entry of its own."
       ],
       "discriminator": [
         127,
@@ -2518,12 +2524,14 @@
     {
       "name": "EntriesClaimed",
       "docs": [
-        "`claim_entries` entered `nfts` for `wallet`: an entry and a new",
-        "`EntryReceipt` for each.",
+        "`claim_entries` entered `nfts` for `wallet`: a new `EntryReceipt` for",
+        "each, and an entry for each while the wallet had allowance under the",
+        "raffle's cap.",
         "",
-        "The Full Gang bonus isn't awarded yet (PIG-145). Until it is,",
-        "`bonus_entries` is zero and `bonus_awarded` false, and a claim's range",
-        "has an entry for each of its NFTs and no other."
+        "The claim that completed the wallet's Full Gang set has the raffle's",
+        "bonus at the end of its range, in `bonus_entries`, and `bonus_awarded` is",
+        "set from that claim on. Only that claim can have more NFTs than entries",
+        "of theirs: the ones that completed the set past the cap."
       ],
       "type": {
         "kind": "struct",
@@ -2541,8 +2549,8 @@
             "docs": [
               "The entries this claim added, the bonus included, as the range it",
               "appended to the wallet's position. A `count` of zero says it added",
-              "none and appended nothing: a pig at the cap that only adds a",
-              "collection."
+              "none and appended nothing: a claim that completed the set at the cap,",
+              "in a raffle whose bonus is zero."
             ],
             "type": {
               "defined": {
@@ -2662,7 +2670,8 @@
             "name": "entries_claimed",
             "docs": [
               "Per-NFT entries claimed, which the raffle's cap limits. The bonus",
-              "doesn't count."
+              "doesn't count, and neither does an NFT that was entered past the cap",
+              "to complete the Full Gang set."
             ],
             "type": "u8"
           },
@@ -2677,7 +2686,8 @@
           {
             "name": "bonus_awarded",
             "docs": [
-              "The Full Gang bonus was added. It is added once."
+              "The Full Gang bonus was added, by the claim that completed the set.",
+              "It is added once."
             ],
             "type": "bool"
           },

@@ -68,7 +68,7 @@ They are held by `impostor`, and the rule must reject each one. Each is claimed 
 | `other-collection` | A Core asset in another collection |
 | `address-update-authority` | A Core asset whose update authority is an address |
 
-Holder-proof §7 lists two more rejections: metadata for one mint presented with another mint's token account, and a copy of a metadata account that Token Metadata doesn't own. Neither can be minted. The claim spike builds both in LiteSVM (`the_rules_reject_lookalikes`), and so do the raffles program's `claim` tests (`the_metadata_is_the_nfts_own`), which also make each look-alike of the table themselves, with the Token Metadata and mpl-core programs.
+Holder-proof §7 lists two more rejections: metadata for one mint presented with another mint's token account, and a copy of a metadata account that Token Metadata doesn't own. Neither can be minted. The raffles program's `claim` tests build both in LiteSVM (`the_metadata_is_the_nfts_own`), and also make each look-alike of the table themselves, with the Token Metadata and mpl-core programs.
 
 ### Prizes
 
@@ -139,8 +139,7 @@ scripts/fixtures/localnet.sh --keep   # leave the validator on :8899
 - **The validator:** Token Metadata and mpl-core load from `programs/raffles/tests/fixtures`, the bytes the LiteSVM tests run, so no network is needed. The localnet seed is public, and a throwaway payer is airdropped 50 SOL, since `solana-test-validator`'s rent is higher than devnet's. The script refuses to start while another validator answers on :8899, such as one left by `--keep`.
 - **What the script writes:**
   - `scripts/fixtures/localnet/`
-  - `programs/claim-spike/tests/fixtures/stand-ins/`, which `cargo test` runs through the spike's `claim_entries`. Each stand-in must pass and each look-alike must fail with `RuleMismatch` (`stand_ins_pass_the_rule_and_lookalikes_fail_it`).
-  - The raffles program's `claim` tests run the same dumps through its own `claim_entries` (`the_fixture_sets_stand_ins_pass_and_its_look_alikes_fail`). Each look-alike fails there with `MembershipRuleNotMet`, and a Core stand-in as dumped is its fixture wallet's: another wallet's claim with it fails with `NftNotHeld`.
+  - `programs/raffles/tests/fixtures/stand-ins/`, which `cargo test` runs through the raffles program's `claim_entries` (`the_fixture_sets_stand_ins_pass_and_its_look_alikes_fail`). Each stand-in must pass, and each look-alike must fail with `MembershipRuleNotMet`. A Core stand-in as dumped is its fixture wallet's: another wallet's claim with it fails with `NftNotHeld`.
 - **`anchor test` stays on LiteSVM;** this validator is for runs that need a real RPC.
 
 ## Outputs

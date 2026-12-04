@@ -45,9 +45,7 @@ jobs:
               -e "anchor-lang = { version = \"=$ANCHOR_VERSION\"," \
               "$manifest"
           done
-          for manifest in programs/raffles/Cargo.toml programs/claim-spike/Cargo.toml; do
-            grep -qF "anchor-spl = { version = \"=$ANCHOR_VERSION\"" "$manifest"
-          done
+          grep -qF "anchor-spl = { version = \"=$ANCHOR_VERSION\"" programs/raffles/Cargo.toml
 
       # The two checks below compare with the releases, which are tags. The
       # fetch runs only once a release exists: a shallow fetch that matches no

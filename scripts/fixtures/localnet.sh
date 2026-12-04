@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The fixture set on a fresh local validator. Token Metadata and mpl-core load
 # from the committed program fixtures, the bytes the LiteSVM tests run, so this
-# needs no network. Writes scripts/fixtures/localnet/ and the claim spike's
-# stand-in dumps, then stops the validator.
+# needs no network. Writes scripts/fixtures/localnet/ and the stand-in dumps
+# that the raffles program's claim tests read, then stops the validator.
 #
 #   scripts/fixtures/localnet.sh          # build, dump, stop
 #   scripts/fixtures/localnet.sh --keep   # leave the validator on :8899
@@ -54,4 +54,4 @@ solana airdrop 50 "$(solana-keygen pubkey "$work/payer.json")" --url "$url" >/de
 fixtures=(cargo run --quiet --manifest-path scripts/fixtures/Cargo.toml --
   --cluster localnet --url "$url" --keypair "$work/payer.json")
 "${fixtures[@]}" apply
-"${fixtures[@]}" dump --out programs/claim-spike/tests/fixtures/stand-ins
+"${fixtures[@]}" dump --out programs/raffles/tests/fixtures/stand-ins

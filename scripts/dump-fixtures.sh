@@ -92,6 +92,8 @@ trap 'rm -rf "$staging"' EXIT
       --output-file "$staging/$name.json" >/dev/null
     echo "| \`$name.json\` | \`$address\` | $is |"
   done
+  echo
+  echo "\`stand-ins/\` isn't written here: \`scripts/fixtures/localnet.sh\` dumps the fixture set's stand-ins and look-alikes into it, with a README of its own."
 } >"$staging/README.md"
 mv "$staging"/* "$dir"/
 echo "Wrote $dir:"

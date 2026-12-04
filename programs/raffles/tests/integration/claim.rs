@@ -5,8 +5,8 @@
 //!
 //! An NFT that a claim proves is entered (PIG-144): it gets its receipt, and
 //! is an entry of the wallet's position, which the raffle's cap limits. The
-//! Full Gang bonus is PIG-145: the tests that pin what a claim doesn't do
-//! yet name it, and turn around with it.
+//! claim that completes a wallet's Full Gang set adds the raffle's bonus,
+//! once, and a wallet at its cap still completes it (PIG-145).
 //!
 //! mpl-core is the mainnet program among the fixtures. Where a test says what
 //! mpl-core does, it holds for that deploy, and a refreshed fixture runs it
@@ -86,6 +86,36 @@ use {
 
 const INSTRUCTIONS: &str = include_str!("../../../../docs/instructions.md");
 const ACCOUNT_MODEL: &str = include_str!("../../../../docs/account-model.md");
+
+/// The Full Gang bonus of the harness's settings, which the spec decides
+/// (D2): what every raffle here adds for the set, unless a test gives its
+/// config another.
+const BONUS: u8 = 3;
+
+/// `event`, of a claim that entered its NFTs each for an entry, as the claim
+/// that completes its wallet's Full Gang set has it: `bonus` entries more at
+/// the end of its range, and the position's flag set.
+fn with_the_bonus(event: EntriesClaimed, bonus: u8) -> EntriesClaimed {
+    EntriesClaimed {
+        range: EntryRange {
+            start: event.range.start,
+            count: event.range.count + bonus,
+        },
+        bonus_entries: bonus,
+        bonus_awarded: true,
+        total_entries: event.total_entries + u32::from(bonus),
+        ..event
+    }
+}
+
+/// `event`, as a claim after that one has it: the flag stays set, and no
+/// claim adds the bonus again.
+fn after_the_bonus(event: EntriesClaimed) -> EntriesClaimed {
+    EntriesClaimed {
+        bonus_awarded: true,
+        ..event
+    }
+}
 
 /// A raffle that `authority`, the config's, creates at the cluster's time: a
 /// week long, with a token of its own for a prize, and the config's cap.
@@ -411,8 +441,9 @@ impl Claims {
 
     /// The event of a claim by the wallet that entered `nfts`, each for an
     /// entry: the range they are, from `start`, and what the wallet's
-    /// position and the raffle hold after it. No claim awards the Full Gang
-    /// bonus yet (PIG-145).
+    /// position and the raffle hold after it. It is of a claim before the
+    /// one that completes the Full Gang set: `with_the_bonus` and
+    /// `after_the_bonus` make it that one's, or a later one's.
     fn entered(
         &self,
         start: u32,
@@ -432,6 +463,41 @@ impl Claims {
             total_entries: start + u32::from(count),
             nfts: nfts.iter().map(|nft| nft.mint).collect(),
         }
+    }
+
+    /// The wallet buys `nft` from `seller`, which holds it: a Token Metadata
+    /// NFT moves into the wallet's token account, and a Core asset gets the
+    /// wallet as its owner. The NFT as the wallet then claims with it.
+    fn buy(&mut self, seller: &Keypair, nft: &Nft) -> Nft {
+        let buyer = self.wallet.pubkey();
+        if nft.accounts.len() == 1 {
+            let sell = core_transfer(
+                &self.test,
+                nft.mint,
+                self.collection,
+                seller.pubkey(),
+                buyer,
+            );
+            self.test.send(&[sell], &[seller]);
+            assert_eq!(core_owner(&self.test, &nft.mint), buyer);
+            return nft.clone();
+        }
+        let bought = Nft::token(nft.rule_index, &buyer, &nft.mint);
+        let create = create_associated_token_account(&self.test, &nft.mint, &buyer);
+        let sell = spl_token::instruction::transfer_checked(
+            &spl_token::ID,
+            &nft.accounts[0],
+            &nft.mint,
+            &bought.accounts[0],
+            &seller.pubkey(),
+            &[],
+            1,
+            0,
+        )
+        .unwrap();
+        self.test.send(&[create, sell], &[seller]);
+        assert_eq!(self.test.tokens(&bought.accounts[0]), 1);
+        bought
     }
 
     /// The wallet moves its NFT `mint` to the token account at `to`.
@@ -583,7 +649,9 @@ fn a_claim_enters_its_nfts() {
 /// The ranges of all positions never overlap and leave no gap. Every index
 /// below the raffle's `total_entries` is in exactly one position's ranges,
 /// which is how the draw finds the winner, and no position holds the index
-/// after the last.
+/// after the last. The entries of a Full Gang bonus are indexes like any
+/// other: the range of the claim that completes the set is that much longer,
+/// and the next wallet's range starts behind it.
 #[test]
 fn claims_across_transactions_gain_ranges_that_never_overlap() {
     let mut claims = Claims::new();
@@ -621,11 +689,12 @@ fn claims_across_transactions_gain_ranges_that_never_overlap() {
         their(claims.entered(2, &theirs, 3, 0b110))
     );
 
+    // The wallet's third collection: its one entry, and the bonus behind it.
     let second = [claims.piggy(GIRL_GANG)];
     let sent = claims.claim(&second);
     assert_eq!(
         sent.event::<EntriesClaimed>(),
-        claims.entered(5, &second, 3, FULL_GANG)
+        with_the_bonus(claims.entered(5, &second, 3, FULL_GANG), BONUS)
     );
     // The position was there: the second claim cost its one receipt.
     assert_eq!(
@@ -633,6 +702,7 @@ fn claims_across_transactions_gain_ranges_that_never_overlap() {
         paid_for_the_first + receipt_rent
     );
 
+    // The other's range starts behind the bonus.
     let more_of_theirs = [
         claims.pig_of(&other.pubkey()),
         claims.pig_of(&other.pubkey()),
@@ -640,14 +710,14 @@ fn claims_across_transactions_gain_ranges_that_never_overlap() {
     let sent = claims.claim_by(&other, &more_of_theirs);
     assert_eq!(
         sent.event::<EntriesClaimed>(),
-        their(claims.entered(6, &more_of_theirs, 5, 0b110))
+        their(claims.entered(9, &more_of_theirs, 5, 0b110))
     );
 
     let third = claims.pigs(3);
     let sent = claims.claim(&third);
     assert_eq!(
         sent.event::<EntriesClaimed>(),
-        claims.entered(8, &third, 6, FULL_GANG)
+        after_the_bonus(claims.entered(11, &third, 6, FULL_GANG))
     );
 
     // Each position has its ranges in claim order, with the first index of
@@ -657,22 +727,26 @@ fn claims_across_transactions_gain_ranges_that_never_overlap() {
         claims.position().unwrap(),
         claims.position_of(&other.pubkey()).unwrap(),
     );
-    assert_eq!(ours.ranges(), [range(0, 2), range(5, 1), range(8, 3)]);
-    assert_eq!(theirs.ranges(), [range(2, 3), range(6, 2)]);
+    assert_eq!(
+        ours.ranges(),
+        [range(0, 2), range(5, 1 + BONUS), range(11, 3)]
+    );
+    assert_eq!(theirs.ranges(), [range(2, 3), range(9, 2)]);
     assert_eq!((ours.entries_claimed, theirs.entries_claimed), (6, 5));
+    assert_eq!((ours.bonus_awarded, theirs.bonus_awarded), (true, false));
     assert_eq!((ours.wallet, theirs.wallet), (wallet, other.pubkey()));
-    // Eleven entries, and thirteen accounts: two positions and a receipt
-    // for each NFT.
-    assert_eq!(claims.counts(), (11, 13));
+    // Fourteen entries, the bonus among them, and thirteen accounts: two
+    // positions and a receipt for each NFT.
+    assert_eq!(claims.counts(), (14, 13));
 
     // The boundaries: every index has one holder, and the first that isn't
     // handed out has none.
-    for index in 0..11 {
-        let ours_holds = [0, 1, 5, 8, 9, 10].contains(&index);
+    for index in 0..14 {
+        let ours_holds = [0, 1, 5, 6, 7, 8, 11, 12, 13].contains(&index);
         assert_eq!(ours.holds_entry(index), ours_holds, "{index}");
         assert_eq!(theirs.holds_entry(index), !ours_holds, "{index}");
     }
-    for index in [11, 12, u32::MAX] {
+    for index in [14, 15, u32::MAX] {
         assert!(!ours.holds_entry(index) && !theirs.holds_entry(index));
     }
 }
@@ -939,7 +1013,8 @@ fn the_same_nfts_enter_every_raffle_on_their_own() {
 /// of its claims. A claim with more NFTs than the wallet has left fails
 /// whole: nothing of it is entered, not even the NFTs that would have fit,
 /// and the same NFTs enter in a claim that fits. At the cap a wallet enters
-/// nothing more.
+/// nothing more of the collection it has entered: what still completes its
+/// Full Gang set has its own tests below.
 #[test]
 fn the_cap_holds_across_a_wallets_claims() {
     let mut claims = Claims::new();
@@ -1203,7 +1278,8 @@ fn a_raffles_creator_cannot_enter_it() {
 /// there are at today's rent, 5,080 lamports per byte, and LiteSVM still has
 /// the rate from before it dropped. The program reads the Rent sysvar: at
 /// today's rate a wallet's first pig costs it a position and a receipt, and
-/// each further pig a receipt.
+/// each further pig a receipt: the two that complete the Full Gang set past
+/// the cap too, which are no entries. The bonus itself costs nothing.
 #[test]
 fn at_todays_rent_an_entrant_fronts_what_the_account_model_says() {
     let mut claims = Claims::new();
@@ -1213,6 +1289,7 @@ fn at_todays_rent_an_entrant_fronts_what_the_account_model_says() {
         .svm
         .set_sysvar(&solana_rent::Rent::with_lamports_per_byte(5_080));
     let pigs = claims.pigs(10);
+    let completing = [claims.piggy(SOL_GANG), claims.piggy(GIRL_GANG)];
     let start = claims.test.lamports(&wallet);
     let fronted = |claims: &Claims| start - claims.test.lamports(&wallet);
 
@@ -1234,10 +1311,18 @@ fn at_todays_rent_an_entrant_fronts_what_the_account_model_says() {
     // The other eight, to the cap.
     claims.claim(&pigs[2..]);
     assert_eq!(fronted(&claims), 13_157_200);
+
+    // And two that complete the set past it, which is the most a wallet
+    // enters in a raffle: two receipts more, and three entries for nothing.
+    let sent = claims.claim(&completing);
+    assert_eq!(sent.event::<EntriesClaimed>().bonus_entries, BONUS);
+    assert_eq!(fronted(&claims), 13_157_200 + 2 * 1_183_640);
+    assert_eq!(fronted(&claims), 15_524_480);
     for figure in [
         "| A wallet's first pig in a raffle | 1 position, 1 receipt | 2,504,440 |",
         "| Each further pig | 1 receipt | 1,183,640 |",
         "| Ten pigs, the cap | 1 position, 10 receipts | 13,157,200 |",
+        "| Twelve pigs, the most: the cap plus two that complete the Full Gang set | 1 position, 12 receipts | 15,524,480 |",
     ] {
         assert!(ACCOUNT_MODEL.contains(figure), "{figure}");
     }
@@ -1459,84 +1544,992 @@ fn a_position_that_exists_is_held_to_the_rent_of_the_day() {
     assert_eq!(receipts, [1_183_640, 1_621_680, 1_183_640]);
 }
 
-// What a claim doesn't do yet.
+// The Full Gang bonus.
 
-/// The Full Gang bonus is PIG-145's. A wallet that enters an NFT of each of
-/// the three collections has the full set in its position, bit for bit, in
-/// one claim or across several, and gets an entry for each NFT and none on
-/// top: the position's flag stays unset, and the event's `bonus_entries`
-/// zero. This test turns around with PIG-145.
+/// Spec D2: a wallet that enters an NFT of each of the three collections has
+/// the Full Gang set, and the raffle's bonus on top of its NFTs' entries.
+/// The claim that brings the last collection adds the bonus to its own
+/// range, behind the entries of its NFTs. The position, the raffle's count
+/// and the event say the same, byte for byte. The bonus is entries and no
+/// account: the wallet pays for its position and its receipts, and nothing
+/// for the set.
 #[test]
-fn no_claim_awards_the_full_gang_bonus_yet() {
+fn the_claim_that_completes_the_full_gang_set_adds_the_bonus() {
     let mut claims = Claims::new();
-    assert_eq!(claims.stored_raffle().full_gang_bonus, 3);
+    let wallet = claims.wallet.pubkey();
+    let created = claims.stored_raffle();
+    assert_eq!(created.full_gang_bonus, BONUS);
     let gang = [
         claims.piggy(SOL_GANG),
         claims.piggy(GIRL_GANG),
         claims.pig(),
     ];
+    let (position_rent, receipt_rent) = (
+        rent(&claims.test, EntryPosition::SPACE),
+        rent(&claims.test, EntryReceipt::SPACE),
+    );
+    let lamports_before = claims.test.lamports(&wallet);
 
-    // The set in one claim: three entries, where the bonus would make six.
     let sent = claims.claim(&gang);
-    let event = sent.event::<EntriesClaimed>();
-    assert_eq!(event, claims.entered(0, &gang, 3, FULL_GANG));
-    assert_eq!((event.bonus_entries, event.bonus_awarded), (0, false));
-    let position = claims.position().unwrap();
-    assert_eq!(position.collections_seen, FULL_GANG);
-    assert!(!position.bonus_awarded);
-    assert_eq!(position.ranges(), [EntryRange { start: 0, count: 3 }]);
-    assert_eq!(claims.counts(), (3, 4));
 
-    // The set across claims: the one that completes it adds its own entry.
+    // Three entries for the NFTs and three for the set, in one range.
+    assert_eq!(sent.events().len(), 1);
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        EntriesClaimed {
+            raffle: claims.raffle,
+            wallet,
+            range: EntryRange { start: 0, count: 6 },
+            bonus_entries: 3,
+            entries_claimed: 3,
+            collections_seen: FULL_GANG,
+            bonus_awarded: true,
+            total_entries: 6,
+            nfts: gang.iter().map(|nft| nft.mint).collect(),
+        }
+    );
+    // The position: the cap counts the three NFTs, and the flag says that
+    // the bonus is in.
+    let (position_address, bump) = pda::entry_position(&claims.raffle, &wallet);
+    let position = EntryPosition {
+        bump,
+        raffle: claims.raffle,
+        wallet,
+        entries_claimed: 3,
+        collections_seen: FULL_GANG,
+        bonus_awarded: true,
+        range_count: 1,
+        ranges: padded(&[EntryRange { start: 0, count: 6 }]),
+    };
+    assert_eq!(
+        stored_at(&claims.test, &position_address),
+        Some((raffles::ID, bytes_of(&position), position_rent))
+    );
+    assert_eq!(position.allowance(created.entry_cap), MAX_ENTRY_CAP - 3);
+    assert!(position.holds_entry(5) && !position.holds_entry(6));
+    // The raffle counts six entries and four accounts, and nothing else
+    // about it moved, byte for byte.
+    let counted = Raffle {
+        total_entries: 6,
+        open_entry_accounts: 4,
+        ..created
+    };
+    assert_eq!(claims.stored_raffle(), counted);
+    assert_eq!(
+        claims.test.svm.get_account(&claims.raffle).unwrap().data,
+        stored(&counted)
+    );
+    for nft in &gang {
+        assert_eq!(claims.receipt(nft).unwrap().wallet, wallet);
+    }
+    assert_eq!(
+        lamports_before - claims.test.lamports(&wallet),
+        position_rent + 3 * receipt_rent
+    );
+
+    // The next wallet's entries start behind the bonus.
     let other = claims.holder();
-    let theirs = [
-        claims.piggy_of(GIRL_GANG, &other.pubkey()),
-        claims.pig_of(&other.pubkey()),
-        claims.piggy_of(SOL_GANG, &other.pubkey()),
-    ];
-    claims.claim_by(&other, &theirs[..2]);
-    let sent = claims.claim_by(&other, &theirs[2..]);
-    let event = sent.event::<EntriesClaimed>();
+    let theirs = [claims.pig_of(&other.pubkey())];
+    let sent = claims.claim_by(&other, &theirs);
     assert_eq!(
-        (event.range, event.collections_seen, event.bonus_entries),
-        (EntryRange { start: 5, count: 1 }, FULL_GANG, 0)
+        sent.event::<EntriesClaimed>().range,
+        EntryRange { start: 6, count: 1 }
     );
-    let position = claims.position_of(&other.pubkey()).unwrap();
-    assert_eq!(
-        (position.entries_claimed, position.bonus_awarded),
-        (3, false)
-    );
-    assert_eq!(claims.counts(), (6, 8));
+    assert_eq!(claims.counts(), (7, 6));
 }
 
-/// Spec E-E16 is PIG-145's too: a wallet at the cap that brings an NFT of a
-/// collection it hasn't entered completes the Full Gang set for the bonus,
-/// and the NFT earns no entry of its own. Until then the cap refuses every
-/// NFT past it, a completing one included, so a wallet that fills its cap
-/// with one collection can't have the set. This test turns around with
-/// PIG-145.
+/// Spec E-E7: the set comes together across claims, however many
+/// transactions it takes, whatever lies between them and in whichever order
+/// the collections come. The bonus is evaluated with every claim, against
+/// the position's collections and its flag: the claim with the last
+/// collection adds it, and no claim before it or after it does. A wallet
+/// has the bonus once, also when it enters the whole set a second time.
 #[test]
-fn a_wallet_at_the_cap_cannot_complete_the_set_yet() {
+fn the_set_completes_across_claims_and_the_bonus_is_added_once() {
     let mut claims = Claims::new();
-    let pigs = claims.pigs(10);
-    claims.claim(&pigs);
+
+    // A claim for each collection, days apart, with another wallet's claim
+    // in between.
+    let first = [claims.pig()];
+    let sent = claims.claim(&first);
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        claims.entered(0, &first, 1, 0b100)
+    );
+    let other = claims.holder();
+    let theirs = [claims.pig_of(&other.pubkey())];
+    claims.claim_by(&other, &theirs);
+    claims.test.set_time(NOW + DAY);
+
+    let second = [claims.piggy(GIRL_GANG), claims.piggy(GIRL_GANG)];
+    let sent = claims.claim(&second);
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        claims.entered(2, &second, 3, 0b110)
+    );
+    assert!(!claims.position().unwrap().bonus_awarded);
+    claims.test.set_time(NOW + 3 * DAY);
+
+    let third = [claims.piggy(SOL_GANG)];
+    let sent = claims.claim(&third);
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        with_the_bonus(claims.entered(4, &third, 4, FULL_GANG), BONUS)
+    );
+
+    // After it: more of one collection, and then the whole set again.
+    // Neither adds a second bonus, and each NFT is an entry as before.
+    let more = [claims.pig()];
+    let sent = claims.claim(&more);
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        after_the_bonus(claims.entered(8, &more, 5, FULL_GANG))
+    );
+    let again = [
+        claims.piggy(SOL_GANG),
+        claims.piggy(GIRL_GANG),
+        claims.pig(),
+    ];
+    let sent = claims.claim(&again);
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        after_the_bonus(claims.entered(9, &again, 8, FULL_GANG))
+    );
+
+    let range = |start, count| EntryRange { start, count };
+    let position = claims.position().unwrap();
+    assert_eq!(
+        position.ranges(),
+        [
+            range(0, 1),
+            range(2, 2),
+            range(4, 1 + BONUS),
+            range(8, 1),
+            range(9, 3)
+        ]
+    );
+    assert_eq!(
+        (position.entries_claimed, position.bonus_awarded),
+        (8, true)
+    );
+    // Eight entries of the wallet's NFTs, its bonus, and the other's one.
+    // Two positions, and a receipt for each of the nine NFTs.
+    assert_eq!(claims.counts(), (8 + u32::from(BONUS) + 1, 2 + 9));
+
+    // Two claims in one transaction are two claims: the second completes
+    // the set, and the bonus is in its range and in its event.
+    let both = claims.holder();
+    let nfts = [
+        claims.piggy_of(SOL_GANG, &both.pubkey()),
+        claims.pig_of(&both.pubkey()),
+        claims.piggy_of(GIRL_GANG, &both.pubkey()),
+    ];
+    let two = [
+        claim_entries(both.pubkey(), claims.raffle, &nfts[..2]),
+        claim_entries(both.pubkey(), claims.raffle, &nfts[2..]),
+    ];
+    let sent = claims.test.send(&two, &[&both]);
+    let events = sent.events();
+    assert_eq!(events.len(), 2);
+    let [first, second] = [0, 1].map(|claim| decode_event::<EntriesClaimed>(&events[claim].data));
+    assert_eq!(
+        (first.range, first.bonus_entries, first.bonus_awarded),
+        (range(12, 2), 0, false)
+    );
+    assert_eq!(
+        (second.range, second.bonus_entries, second.bonus_awarded),
+        (range(14, 1 + BONUS), BONUS, true)
+    );
+    assert_eq!(second.total_entries, 18);
+}
+
+/// Spec E-E15: the set is what a wallet entered in the raffle, and not what
+/// it holds. A wallet that holds a pig of each collection and enters two of
+/// them has no bonus: a claim proves the NFTs it brings, and the position
+/// knows of no other. It has the bonus once it enters the third.
+///
+/// The same holds the other way round. A collection that a wallet entered
+/// stays entered, with the NFT's receipt, when the NFT has left the wallet.
+/// And an NFT that an earlier holder entered completes nothing for the
+/// wallet that holds it now: it is out of this raffle (spec E-E2).
+#[test]
+fn the_set_is_what_a_wallet_entered_and_not_what_it_holds() {
+    let mut claims = Claims::new();
+    let wallet = claims.wallet.pubkey();
+    let (sol, girl, pig) = (
+        claims.piggy(SOL_GANG),
+        claims.piggy(GIRL_GANG),
+        claims.pig(),
+    );
+    // It holds one of each.
+    for piggy in [&sol, &girl] {
+        assert_eq!(claims.test.tokens(&piggy.accounts[0]), 1);
+    }
+    assert_eq!(core_owner(&claims.test, &pig.mint), wallet);
+
+    // It enters two of the three: two entries, and no bonus.
+    let two = [sol.clone(), girl.clone()];
+    let sent = claims.claim(&two);
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        claims.entered(0, &two, 2, 0b011)
+    );
+    let position = claims.position().unwrap();
+    assert_eq!(
+        (position.collections_seen, position.bonus_awarded),
+        (0b011, false)
+    );
+    assert_eq!(claims.receipt(&pig), None);
+    assert_eq!(claims.counts(), (2, 3));
+
+    // It sells the Piggy of SOL Gang's that it entered, to a buyer with a
+    // Piggy of Girl Gang's and a pig of its own. The wallet holds no
+    // Piggy of SOL Gang's any more.
+    let buyer = claims.holder();
+    let create = create_associated_token_account(&claims.test, &sol.mint, &buyer.pubkey());
+    claims.test.send(&[create], &[]);
+    let bought = Nft::token(SOL_GANG, &buyer.pubkey(), &sol.mint);
+    claims.move_nft(sol.mint, bought.accounts[0]);
+    assert_eq!(
+        (
+            claims.test.tokens(&sol.accounts[0]),
+            claims.test.tokens(&bought.accounts[0])
+        ),
+        (0, 1)
+    );
+
+    // The pig that the wallet held all along, entered at last: the set is
+    // the three it entered, and the bonus comes with this claim.
+    let last = [pig];
+    let sent = claims.claim(&last);
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        with_the_bonus(claims.entered(2, &last, 3, FULL_GANG), BONUS)
+    );
+
+    // The buyer holds one of each too. The Piggy of SOL Gang's that it
+    // bought is entered, in the seller's name: it fails the buyer's claim,
+    // and counts for nothing in the buyer's set.
+    let theirs = [
+        claims.piggy_of(GIRL_GANG, &buyer.pubkey()),
+        claims.pig_of(&buyer.pubkey()),
+    ];
+    let all_three = [theirs[0].clone(), theirs[1].clone(), bought.clone()];
+    assert_eq!(
+        claims.refused_by(&buyer, &all_three),
+        u32::from(RaffleError::NftAlreadyEntered)
+    );
+    assert!(claims.nothing_at(&buyer.pubkey(), &theirs));
+    let sent = claims.claim_by(&buyer, &theirs);
+    let event = sent.event::<EntriesClaimed>();
+    assert_eq!(
+        (
+            event.collections_seen,
+            event.bonus_entries,
+            event.bonus_awarded
+        ),
+        (0b110, 0, false)
+    );
+    assert_eq!(
+        claims.refused_by(&buyer, std::slice::from_ref(&bought)),
+        u32::from(RaffleError::NftAlreadyEntered)
+    );
+    // A Piggy of SOL Gang's that nobody entered completes the buyer's set.
+    let fresh = [claims.piggy_of(SOL_GANG, &buyer.pubkey())];
+    let sent = claims.claim_by(&buyer, &fresh);
+    let event = sent.event::<EntriesClaimed>();
+    assert_eq!(
+        (event.range.count, event.bonus_entries, event.bonus_awarded),
+        (1 + BONUS, BONUS, true)
+    );
+    assert_eq!(claims.receipt(&sol).unwrap().wallet, wallet);
+}
+
+/// Spec E-E16: a wallet at its cap still completes the Full Gang set, or a
+/// wallet that filled its cap with one collection could never have the
+/// bonus. The NFTs that complete the set are entered past the cap: each
+/// gets its receipt and is no entry of its own, the cap's count stays where
+/// it was, and the claim's range is the bonus alone. After it the wallet
+/// enters nothing more.
+#[test]
+fn a_wallet_at_the_cap_completes_the_set_for_the_bonus_alone() {
+    let mut claims = Claims::new();
+    let wallet = claims.wallet.pubkey();
+    let exceeded = u32::from(RaffleError::EntryCapExceeded);
+    let pigs = claims.pigs(11);
+    claims.claim(&pigs[..10]);
     let at_the_cap = claims.position().unwrap();
     assert_eq!(
         (at_the_cap.entries_claimed, at_the_cap.collections_seen),
         (MAX_ENTRY_CAP, 0b100)
     );
-    let completing = [claims.piggy(SOL_GANG), claims.piggy(GIRL_GANG)];
+    assert_eq!(at_the_cap.allowance(MAX_ENTRY_CAP), 0);
+    assert_eq!(claims.counts(), (10, 11));
+    // One more of the collection it has entered is past the cap, as before.
+    assert_eq!(claims.refused(&pigs[10..]), exceeded);
 
-    for claim in [&completing[..], &completing[..1], &completing[1..]] {
+    let completing = [claims.piggy(SOL_GANG), claims.piggy(GIRL_GANG)];
+    let receipt_rent = rent(&claims.test, EntryReceipt::SPACE);
+    let lamports_before = claims.test.lamports(&wallet);
+
+    let sent = claims.claim(&completing);
+
+    // No entry for either NFT, and the bonus: three entries behind the ten.
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        EntriesClaimed {
+            raffle: claims.raffle,
+            wallet,
+            range: EntryRange {
+                start: 10,
+                count: BONUS
+            },
+            bonus_entries: BONUS,
+            entries_claimed: MAX_ENTRY_CAP,
+            collections_seen: FULL_GANG,
+            bonus_awarded: true,
+            total_entries: 13,
+            nfts: vec![completing[0].mint, completing[1].mint],
+        }
+    );
+    let position = claims.position().unwrap();
+    assert_eq!(
+        position,
+        EntryPosition {
+            collections_seen: FULL_GANG,
+            bonus_awarded: true,
+            range_count: 2,
+            ranges: padded(&[
+                EntryRange {
+                    start: 0,
+                    count: 10
+                },
+                EntryRange {
+                    start: 10,
+                    count: BONUS
+                }
+            ]),
+            ..at_the_cap
+        }
+    );
+    assert!(position.holds_entry(12) && !position.holds_entry(13));
+    // Each has its receipt, like an NFT that is an entry, and the wallet
+    // paid the rent of the two.
+    for nft in &completing {
+        let (_, bump) = pda::entry_receipt(&claims.raffle, &nft.mint);
         assert_eq!(
-            claims.refused(claim),
-            u32::from(RaffleError::EntryCapExceeded)
+            claims.receipt(nft),
+            Some(EntryReceipt {
+                bump,
+                raffle: claims.raffle,
+                wallet,
+                nft: nft.mint,
+            })
         );
     }
-    assert_eq!(claims.position(), Some(at_the_cap));
-    for nft in &completing {
-        assert_eq!(claims.receipt(nft), None);
+    assert_eq!(
+        lamports_before - claims.test.lamports(&wallet),
+        2 * receipt_rent
+    );
+    // Thirteen entries, the most a wallet has, and thirteen accounts: its
+    // position and twelve receipts.
+    assert_eq!(claims.counts(), (13, 13));
+
+    // The cap is full and the set complete: nothing more enters, of any
+    // collection, alone or as another set.
+    let more = [
+        claims.piggy(SOL_GANG),
+        claims.piggy(GIRL_GANG),
+        pigs[10].clone(),
+    ];
+    for claim in [&more[..1], &more[1..2], &more[2..], &more[..2], &more[..]] {
+        assert_eq!(claims.refused(claim), exceeded);
     }
+    assert_eq!(claims.position(), Some(position));
+    assert_eq!(claims.counts(), (13, 13));
+
+    // A cap that two collections filled: one NFT of the third completes
+    // the set, in a claim of its own.
+    let other = claims.holder();
+    let mut filled: Vec<Nft> = (0..9).map(|_| claims.pig_of(&other.pubkey())).collect();
+    filled.push(claims.piggy_of(GIRL_GANG, &other.pubkey()));
+    claims.claim_by(&other, &filled);
+    let last = [claims.piggy_of(SOL_GANG, &other.pubkey())];
+    let sent = claims.claim_by(&other, &last);
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        EntriesClaimed {
+            raffle: claims.raffle,
+            wallet: other.pubkey(),
+            range: EntryRange {
+                start: 23,
+                count: BONUS
+            },
+            bonus_entries: BONUS,
+            entries_claimed: MAX_ENTRY_CAP,
+            collections_seen: FULL_GANG,
+            bonus_awarded: true,
+            total_entries: 26,
+            nfts: vec![last[0].mint],
+        }
+    );
+}
+
+/// Past its allowance a claim is taken for the bonus and for nothing else
+/// (spec E-E1, E-E16): it has to complete the set, and each NFT past the
+/// allowance has to be needed for that, as the claim's only one of a
+/// collection that the wallet hasn't entered. A claim that leaves the set
+/// short is past the cap like any other, and so is one with an NFT to
+/// spare. Each fails whole, before an NFT is read, and leaves nothing
+/// behind. An NFT that completes a set is proved like any other.
+#[test]
+fn past_the_cap_a_claim_has_to_complete_the_set_and_no_more() {
+    let mut claims = Claims::new();
+    let wallet = claims.wallet.pubkey();
+    let exceeded = u32::from(RaffleError::EntryCapExceeded);
+    let pigs = claims.pigs(11);
+    claims.claim(&pigs[..10]);
+    let at_the_cap = (claims.counts(), claims.position());
+    let (sol, girl) = (claims.piggy(SOL_GANG), claims.piggy(GIRL_GANG));
+    let (another_sol, another_girl) = (claims.piggy(SOL_GANG), claims.piggy(GIRL_GANG));
+
+    for refused in [
+        // One of the two collections that are missing: the set stays short.
+        vec![sol.clone()],
+        vec![girl.clone()],
+        // Both, and one to spare: of a collection that the claim already
+        // brings, or of the one that the wallet has entered.
+        vec![sol.clone(), another_sol.clone(), girl.clone()],
+        vec![sol.clone(), girl.clone(), another_girl.clone()],
+        vec![sol.clone(), girl.clone(), pigs[10].clone()],
+        vec![pigs[10].clone(), girl.clone(), sol.clone()],
+        // Two of one collection, which complete nothing.
+        vec![sol.clone(), another_sol.clone()],
+    ] {
+        assert_eq!(claims.refused(&refused), exceeded, "{refused:?}");
+        assert_eq!((claims.counts(), claims.position()), at_the_cap);
+        for nft in &refused {
+            assert_eq!(claims.receipt(nft), None);
+        }
+    }
+
+    // The cap is checked on the claim's rule indexes, before any of its
+    // NFTs is read. One that isn't an NFT is past the cap alone, and with
+    // the other collection next to it the claim gets as far as its
+    // accounts, of which it has none.
+    let nowhere = |rule_index| Nft {
+        rule_index,
+        mint: Pubkey::default(),
+        accounts: Vec::new(),
+    };
+    assert_eq!(claims.refused(&[nowhere(SOL_GANG)]), exceeded);
+    assert_eq!(
+        claims.refused(&[nowhere(SOL_GANG), nowhere(GIRL_GANG)]),
+        u32::from(ErrorCode::AccountNotEnoughKeys)
+    );
+    // An index that names no rule completes no set: with it, the two that
+    // do are one NFT too many.
+    assert_eq!(
+        claims.refused(&[sol.clone(), girl.clone(), nowhere(3)]),
+        exceeded
+    );
+
+    // An NFT that completes a set is proved like one that is an entry: a
+    // look-alike fails its rule, and a Piggy that its seller entered is out
+    // of the raffle.
+    let look_alike = claims.look_alike(LookAlike {
+        symbol: Some("PSGX"),
+        ..LookAlike::default()
+    });
+    assert_eq!(
+        claims.refused(&[look_alike, girl.clone()]),
+        u32::from(RaffleError::MembershipRuleNotMet)
+    );
+    let seller = claims.holder();
+    let sellers = claims.piggy_of(SOL_GANG, &seller.pubkey());
+    claims.claim_by(&seller, std::slice::from_ref(&sellers));
+    let used = claims.buy(&seller, &sellers);
+    assert_eq!(
+        claims.refused(&[used, girl.clone()]),
+        u32::from(RaffleError::NftAlreadyEntered)
+    );
+    assert_eq!(claims.position(), at_the_cap.1);
+    assert_eq!(claims.receipt(&girl), None);
+
+    // The two that complete it, in either order: here the Piggy of Girl
+    // Gang's first.
+    let sent = claims.claim(&[girl.clone(), sol.clone()]);
+    let event = sent.event::<EntriesClaimed>();
+    assert_eq!(
+        (
+            event.range.count,
+            event.bonus_entries,
+            event.entries_claimed
+        ),
+        (BONUS, BONUS, MAX_ENTRY_CAP)
+    );
+    assert_eq!(event.nfts, [girl.mint, sol.mint]);
+    assert_eq!(claims.receipt(&sol).unwrap().wallet, wallet);
+}
+
+/// A claim can use up the wallet's allowance and complete the set in one:
+/// as many of its NFTs as the allowance has left are entries, and the ones
+/// that complete the set come on top of them. Which NFT stands where in
+/// the claim makes no difference: each wallet here sends the same four in
+/// another order.
+#[test]
+fn a_claim_fills_the_cap_and_completes_the_set_past_it() {
+    let mut claims = Claims::new();
+    let receipt_rent = rent(&claims.test, EntryReceipt::SPACE);
+    // Where each of the four stands: two pigs, a Piggy of SOL Gang's and
+    // one of Girl Gang's.
+    let orders = [[0, 1, 2, 3], [2, 3, 0, 1], [2, 0, 3, 1], [3, 1, 0, 2]];
+    let mut start = 0;
+
+    for order in orders {
+        let holder = claims.holder();
+        let wallet = holder.pubkey();
+        // Eight pigs entered: an allowance of two.
+        let entered: Vec<Nft> = (0..8).map(|_| claims.pig_of(&wallet)).collect();
+        claims.claim_by(&holder, &entered);
+        start += 8;
+        let four = [
+            claims.pig_of(&wallet),
+            claims.pig_of(&wallet),
+            claims.piggy_of(SOL_GANG, &wallet),
+            claims.piggy_of(GIRL_GANG, &wallet),
+        ];
+        let claim = order.map(|place: usize| four[place].clone());
+        // A fifth is one to spare, wherever it stands.
+        let spare = claims.pig_of(&wallet);
+        for with_a_spare in [
+            [&claim[..], std::slice::from_ref(&spare)].concat(),
+            [std::slice::from_ref(&spare), &claim[..]].concat(),
+        ] {
+            assert_eq!(
+                claims.refused_by(&holder, &with_a_spare),
+                u32::from(RaffleError::EntryCapExceeded)
+            );
+        }
+        let lamports_before = claims.test.lamports(&wallet);
+
+        let sent = claims.claim_by(&holder, &claim);
+
+        // Two entries, which take the wallet to its cap, and the bonus.
+        assert_eq!(
+            sent.event::<EntriesClaimed>(),
+            EntriesClaimed {
+                raffle: claims.raffle,
+                wallet,
+                range: EntryRange {
+                    start,
+                    count: 2 + BONUS
+                },
+                bonus_entries: BONUS,
+                entries_claimed: MAX_ENTRY_CAP,
+                collections_seen: FULL_GANG,
+                bonus_awarded: true,
+                total_entries: start + 2 + u32::from(BONUS),
+                nfts: claim.iter().map(|nft| nft.mint).collect(),
+            },
+            "{order:?}"
+        );
+        start += 2 + u32::from(BONUS);
+        // A receipt for each of the four, entry or not.
+        for nft in &claim {
+            assert_eq!(claims.receipt(nft).unwrap().wallet, wallet);
+        }
+        assert_eq!(
+            lamports_before - claims.test.lamports(&wallet),
+            4 * receipt_rent
+        );
+        assert_eq!(claims.receipt(&spare), None);
+        let position = claims.position_of(&wallet).unwrap();
+        assert_eq!(position.ranges().len(), 2);
+        assert_eq!(position.allowance(MAX_ENTRY_CAP), 0);
+    }
+    // Four wallets with thirteen entries each, a position each and twelve
+    // receipts each.
+    assert_eq!(claims.counts(), (4 * 13, 4 * 13));
+}
+
+/// A row of the spec's worked examples (§5), as docs/instructions.md lists
+/// it: the wallet, and the spec's "Per-NFT", "Bonus", "Total" and "Txs".
+struct WorkedExample {
+    wallet: &'static str,
+    per_nft: u8,
+    bonus: u8,
+    total: u32,
+    transactions: usize,
+}
+
+const WORKED_EXAMPLES: [WorkedExample; 6] = [
+    WorkedExample {
+        wallet: "holds 3 SOL Gang",
+        per_nft: 3,
+        bonus: 0,
+        total: 3,
+        transactions: 1,
+    },
+    WorkedExample {
+        wallet: "holds 200 Piggy Gang",
+        per_nft: 10,
+        bonus: 0,
+        total: 10,
+        transactions: 2,
+    },
+    WorkedExample {
+        wallet: "holds 4 SOL Gang, 3 Girl Gang and 2 Piggy Gang",
+        per_nft: 9,
+        bonus: 3,
+        total: 12,
+        transactions: 2,
+    },
+    WorkedExample {
+        wallet: "holds 120 SOL Gang, 40 Girl Gang and 40 Piggy Gang",
+        per_nft: 10,
+        bonus: 3,
+        total: 13,
+        transactions: 2,
+    },
+    WorkedExample {
+        wallet: "entered 10 SOL Gang, then buys 1 Girl Gang and 1 Piggy Gang",
+        per_nft: 10,
+        bonus: 3,
+        total: 13,
+        transactions: 3,
+    },
+    WorkedExample {
+        wallet: "holds 10 pigs, 3 of which their seller entered",
+        per_nft: 7,
+        bonus: 0,
+        total: 7,
+        transactions: 2,
+    },
+];
+
+/// The spec's worked examples (§5), under its cap of 10 and its bonus of 3:
+/// each row's wallet enters what the row says, in the row's number of
+/// transactions, and has the row's per-NFT entries, bonus and total. A
+/// transaction takes up to six NFTs here, as the spec counted, though the
+/// program takes more (docs/instructions.md, section 8).
+///
+/// The wallets share one raffle: their entries are the raffle's, one index
+/// each, and every account is counted.
+#[test]
+fn the_specs_worked_examples_reproduce() {
+    let mut claims = Claims::new();
+    let raffle = claims.stored_raffle();
+    assert_eq!((raffle.entry_cap, raffle.full_gang_bonus), (10, 3));
+    let exceeded = u32::from(RaffleError::EntryCapExceeded);
+    let already = u32::from(RaffleError::NftAlreadyEntered);
+    // The wallet claims with each of `transactions` in turn, and every NFT
+    // of them has its receipt. The bonus entries that the claims' events
+    // add up to.
+    let claim_each = |claims: &mut Claims, transactions: &[&[Nft]]| -> u8 {
+        let wallet = claims.wallet.pubkey();
+        let mut bonus = 0;
+        for nfts in transactions {
+            let sent = claims.claim(nfts);
+            bonus += sent.event::<EntriesClaimed>().bonus_entries;
+            for nft in *nfts {
+                assert_eq!(claims.receipt(nft).unwrap().wallet, wallet);
+            }
+        }
+        bonus
+    };
+    let piggies = |claims: &mut Claims, rule_index: u8, count: usize| -> Vec<Nft> {
+        (0..count).map(|_| claims.piggy(rule_index)).collect()
+    };
+    // Holds the wallet to its row, by what its position holds and by the
+    // `bonus` that its claims' events added up to, and the row to the
+    // document's. The next row has a wallet of its own.
+    let mut wallets = Vec::new();
+    let mut row_is = |claims: &mut Claims, row: usize, bonus: u8| {
+        let example = &WORKED_EXAMPLES[row];
+        let wallet = example.wallet;
+        let position = claims.position().unwrap();
+        // A range for each transaction, and the total is what they hold.
+        let total: u32 = position
+            .ranges()
+            .iter()
+            .map(|range| u32::from(range.count))
+            .sum();
+        assert_eq!(position.entries_claimed, example.per_nft, "{wallet}");
+        assert_eq!(bonus, example.bonus, "{wallet}");
+        assert_eq!(position.bonus_awarded, example.bonus > 0, "{wallet}");
+        assert_eq!(total, example.total, "{wallet}");
+        assert_eq!(
+            total,
+            u32::from(example.per_nft) + u32::from(example.bonus),
+            "{wallet}"
+        );
+        assert_eq!(position.ranges().len(), example.transactions, "{wallet}");
+        let documented = format!(
+            "| {wallet} | {} | {} | {} |",
+            example.per_nft, example.bonus, example.total
+        );
+        assert!(INSTRUCTIONS.contains(&documented), "{documented}");
+
+        wallets.push(claims.wallet.pubkey());
+        claims.wallet = claims.test.stranger();
+    };
+
+    // 3 SOL Gang: the simple case, in one transaction.
+    let sol = piggies(&mut claims, SOL_GANG, 3);
+    let bonus = claim_each(&mut claims, &[&sol]);
+    row_is(&mut claims, 0, bonus);
+
+    // 200 Piggy Gang: a whale, capped. The service picks the first ten in
+    // mint order: twelve stand for the 200 here, and the eleventh is past
+    // the cap, with or without the twelfth.
+    let pigs = claims.pigs(12);
+    let bonus = claim_each(&mut claims, &[&pigs[..6], &pigs[6..10]]);
+    for more in [&pigs[10..11], &pigs[10..]] {
+        assert_eq!(claims.refused(more), exceeded);
+    }
+    row_is(&mut claims, 1, bonus);
+
+    // 4 SOL + 3 Girl + 2 Gang: the Full Gang set under the cap. The bonus
+    // comes with the second transaction, which brings the third collection.
+    let (sol, girl, pigs) = (
+        piggies(&mut claims, SOL_GANG, 4),
+        piggies(&mut claims, GIRL_GANG, 3),
+        claims.pigs(2),
+    );
+    let (first, second) = (
+        [&sol[..], &girl[..2]].concat(),
+        [&girl[2..], &pigs[..]].concat(),
+    );
+    let bonus = claim_each(&mut claims, &[&first, &second]);
+    row_is(&mut claims, 2, bonus);
+
+    // 120 SOL + 40 Girl + 40 Gang: the most a wallet can have. The first
+    // ten in mint order are SOL Gang's here, which leaves the service two
+    // collections to complete: a pig of each, past the cap, behind the last
+    // four of the ten. An eleventh Piggy of SOL Gang's is one too many next
+    // to them, and after them.
+    let sol = piggies(&mut claims, SOL_GANG, 11);
+    let completing = [claims.piggy(GIRL_GANG), claims.pig()];
+    let last = [&sol[6..10], &completing[..]].concat();
+    let one_too_many = [&sol[6..], &completing[..]].concat();
+    let first = claim_each(&mut claims, &[&sol[..6]]);
+    assert_eq!(claims.refused(&one_too_many), exceeded);
+    let second = claim_each(&mut claims, &[&last]);
+    assert_eq!((first, second), (0, 3));
+    assert_eq!(claims.refused(&sol[10..]), exceeded);
+    row_is(&mut claims, 3, first + second);
+
+    // 10 SOL entered, then buys 1 Girl + 1 Gang: at the cap, the two that
+    // it buys complete the set in a third transaction, for the bonus and
+    // no entry of their own (spec E-E16).
+    let sol = piggies(&mut claims, SOL_GANG, 10);
+    let seller = claims.holder();
+    let for_sale = [
+        claims.piggy_of(GIRL_GANG, &seller.pubkey()),
+        claims.pig_of(&seller.pubkey()),
+    ];
+    let entered = claim_each(&mut claims, &[&sol[..6], &sol[6..]]);
+    let at_the_cap = claims.position().unwrap();
+    assert_eq!(
+        (
+            entered,
+            at_the_cap.entries_claimed,
+            at_the_cap.allowance(10)
+        ),
+        (0, 10, 0)
+    );
+    let bought = for_sale.map(|nft| claims.buy(&seller, &nft));
+    let bonus = claim_each(&mut claims, &[&bought]);
+    assert_eq!(
+        claims.position().unwrap().ranges().last(),
+        Some(&EntryRange {
+            start: claims.counts().0 - 3,
+            count: 3
+        })
+    );
+    row_is(&mut claims, 4, bonus);
+
+    // 10 pigs, 3 already used by their seller: the three are out of the
+    // raffle, and take nothing off the wallet's own allowance (spec E-E2).
+    let seller = claims.holder();
+    let used: Vec<Nft> = (0..3).map(|_| claims.pig_of(&seller.pubkey())).collect();
+    claims.claim_by(&seller, &used);
+    let used: Vec<Nft> = used.iter().map(|pig| claims.buy(&seller, pig)).collect();
+    let fresh = claims.pigs(7);
+    assert_eq!(claims.refused(&[&used[..], &fresh[..]].concat()), already);
+    let bonus = claim_each(&mut claims, &[&fresh[..4], &fresh[4..]]);
+    assert_eq!(claims.position().unwrap().allowance(10), 3);
+    row_is(&mut claims, 5, bonus);
+    assert_eq!(wallets.len(), WORKED_EXAMPLES.len());
+    wallets.push(seller.pubkey());
+
+    // The six wallets and the seller of the last row hold every entry of
+    // the raffle between them, each index once.
+    let positions: Vec<EntryPosition> = wallets
+        .iter()
+        .map(|wallet| claims.position_of(wallet).unwrap())
+        .collect();
+    let (total_entries, open_entry_accounts) = claims.counts();
+    assert_eq!(total_entries, 3 + 10 + 12 + 13 + 13 + 7 + 3);
+    for index in 0..total_entries {
+        let holders = positions
+            .iter()
+            .filter(|position| position.holds_entry(index))
+            .count();
+        assert_eq!(holders, 1, "{index}");
+    }
+    assert!(!positions
+        .iter()
+        .any(|position| position.holds_entry(total_entries)));
+    // Seven positions, and a receipt for each NFT that was entered: the
+    // bonus is no account.
+    let receipts = 3 + 10 + 9 + 12 + 12 + 7 + 3;
+    assert_eq!(open_entry_accounts, 7 + receipts);
+}
+
+/// Spec D14 and E-A2: the bonus is the raffle's own, the config's when the
+/// raffle was created, and a claim reads no other. A config whose bonus
+/// changes afterwards changes no raffle that exists, and the raffles
+/// created after the change add the new one. The bonus comes on top of any
+/// cap: a GM raffle's one entry too.
+///
+/// A raffle whose bonus is zero still has a set to complete, which then
+/// adds nothing: at the cap, the claim that completes it adds no entry at
+/// all, and no range.
+#[test]
+fn the_bonus_is_the_raffles_own() {
+    let mut claims = Claims::new();
+    let deployer = claims.deployer.insecure_clone();
+    let wallet = claims.wallet.insecure_clone();
+    let first = claims.raffle;
+    let with_bonus = |claims: &mut Claims, full_gang_bonus: u8| {
+        let update = ConfigUpdate {
+            full_gang_bonus: Some(full_gang_bonus),
+            ..ConfigUpdate::default()
+        };
+        claims
+            .test
+            .send(&[update_config(deployer.pubkey(), update)], &[&deployer]);
+    };
+    let raffle_with = |claims: &mut Claims, nonce, entry_cap, full_gang_bonus| {
+        let terms = RaffleTerms {
+            entry_cap,
+            full_gang_bonus,
+            ..terms(NOW)
+        };
+        raffle_on(&mut claims.test, &deployer, nonce, &terms)
+    };
+
+    // The config's bonus goes from three to five, and then to none, with a
+    // raffle created under each: the last two are GM raffles, with a cap of
+    // one.
+    with_bonus(&mut claims, 5);
+    let five = raffle_with(&mut claims, NONCE + 1, 10, 5);
+    let gm = raffle_with(&mut claims, NONCE + 2, 1, 5);
+    with_bonus(&mut claims, 0);
+    let none = raffle_with(&mut claims, NONCE + 3, 1, 0);
+    assert_eq!(claims.test.config().full_gang_bonus, 0);
+    let bonuses =
+        [first, five, gm, none].map(|raffle| claims.test.raffle(&raffle).unwrap().full_gang_bonus);
+    assert_eq!(bonuses, [BONUS, 5, 5, 0]);
+
+    let gang = [
+        claims.piggy(SOL_GANG),
+        claims.piggy(GIRL_GANG),
+        claims.pig(),
+    ];
+    let claim = |claims: &mut Claims, raffle, nfts: &[Nft]| {
+        let sent = claims
+            .test
+            .send(&[claim_entries(wallet.pubkey(), raffle, nfts)], &[&wallet]);
+        sent.event::<EntriesClaimed>()
+    };
+
+    // The same set in each raffle with a cap of ten: three entries, and
+    // the raffle's own bonus.
+    for (raffle, bonus) in [(first, BONUS), (five, 5)] {
+        let event = claim(&mut claims, raffle, &gang);
+        assert_eq!(
+            (event.range, event.bonus_entries, event.bonus_awarded),
+            (
+                EntryRange {
+                    start: 0,
+                    count: 3 + bonus
+                },
+                bonus,
+                true
+            )
+        );
+        assert_eq!(event.total_entries, 3 + u32::from(bonus));
+    }
+
+    // A GM raffle: one entry, and the bonus on top of it, in one claim.
+    // The two NFTs past the cap have their receipts.
+    let event = claim(&mut claims, gm, &gang);
+    assert_eq!(
+        (
+            event.range.count,
+            event.bonus_entries,
+            event.entries_claimed
+        ),
+        (1 + 5, 5, 1)
+    );
+    for nft in &gang {
+        assert!(claims.test.entry_receipt(&gm, &nft.mint).is_some());
+    }
+    let stored = claims.test.raffle(&gm).unwrap();
+    assert_eq!((stored.total_entries, stored.open_entry_accounts), (6, 4));
+    // Or in two: the entry, and then the set for the bonus alone.
+    let other = claims.holder();
+    let theirs = [
+        claims.pig_of(&other.pubkey()),
+        claims.piggy_of(SOL_GANG, &other.pubkey()),
+        claims.piggy_of(GIRL_GANG, &other.pubkey()),
+    ];
+    let their_claim = |claims: &mut Claims, raffle, nfts: &[Nft]| {
+        try_claim(&mut claims.test, &other, raffle, nfts)
+    };
+    assert_eq!(their_claim(&mut claims, gm, &theirs[..1]), Ok(()));
+    assert_eq!(
+        their_claim(&mut claims, gm, &theirs[1..2]),
+        Err(u32::from(RaffleError::EntryCapExceeded))
+    );
+    assert_eq!(their_claim(&mut claims, gm, &theirs[1..]), Ok(()));
+    let position = claims.test.entry_position(&gm, &other.pubkey()).unwrap();
+    assert_eq!(
+        position.ranges(),
+        [
+            EntryRange { start: 6, count: 1 },
+            EntryRange { start: 7, count: 5 }
+        ]
+    );
+
+    // No bonus: the wallet's one entry, and then the set, which is marked
+    // and adds nothing. The claim's range is empty, the position gains
+    // none, and the raffle counts the two receipts and no entry.
+    let event = claim(&mut claims, none, &gang[..1]);
+    assert_eq!((event.range.count, event.bonus_awarded), (1, false));
+    let event = claim(&mut claims, none, &gang[1..]);
+    assert_eq!(
+        event,
+        EntriesClaimed {
+            raffle: none,
+            wallet: wallet.pubkey(),
+            range: EntryRange { start: 1, count: 0 },
+            bonus_entries: 0,
+            entries_claimed: 1,
+            collections_seen: FULL_GANG,
+            bonus_awarded: true,
+            total_entries: 1,
+            nfts: vec![gang[1].mint, gang[2].mint],
+        }
+    );
+    let position = claims.test.entry_position(&none, &wallet.pubkey()).unwrap();
+    assert_eq!(position.ranges(), [EntryRange { start: 0, count: 1 }]);
+    assert!(position.bonus_awarded);
+    let stored = claims.test.raffle(&none).unwrap();
+    assert_eq!((stored.total_entries, stored.open_entry_accounts), (1, 4));
 }
 
 // The raffle's counts.
@@ -1597,6 +2590,30 @@ fn a_raffle_whose_counts_are_full_takes_no_further_claim() {
     assert!(claims.nothing_at(&other.pubkey(), &[theirs]));
     claims.claim(&pigs[1..2]);
     assert_eq!(claims.counts(), (2, u32::MAX));
+
+    // The bonus is entries like the rest, and counted like them. A set
+    // whose three NFTs fit and whose bonus doesn't is refused whole, and one
+    // that fits with its bonus takes the last index there is.
+    let gang = [
+        claims.piggy_of(SOL_GANG, &other.pubkey()),
+        claims.piggy_of(GIRL_GANG, &other.pubkey()),
+        claims.pig_of(&other.pubkey()),
+    ];
+    let with_the_bonus = 3 + u32::from(BONUS);
+    with_counts(&mut claims, u32::MAX - with_the_bonus + 1, 0);
+    assert_eq!(claims.refused_by(&other, &gang), full);
+    assert!(claims.nothing_at(&other.pubkey(), &gang));
+    with_counts(&mut claims, u32::MAX - with_the_bonus, 0);
+    let sent = claims.claim_by(&other, &gang);
+    let event = sent.event::<EntriesClaimed>();
+    assert_eq!(
+        (event.range.count, event.bonus_entries, event.total_entries),
+        (6, BONUS, u32::MAX)
+    );
+    assert!(claims
+        .position_of(&other.pubkey())
+        .unwrap()
+        .holds_entry(u32::MAX - 1));
 }
 
 // What makes an NFT a Piggy.
@@ -2070,18 +3087,19 @@ fn a_wallet_claims_with_a_core_asset_of_the_rules_collection() {
             claims.piggy(GIRL_GANG),
         ]
     };
+    // The first of them completes the wallet's Full Gang set, for the bonus.
     let in_the_middle = gang(&mut claims);
     let sent = claims.claim(&in_the_middle);
     assert_eq!(
         sent.event::<EntriesClaimed>(),
-        claims.entered(1, &in_the_middle, 4, FULL_GANG)
+        with_the_bonus(claims.entered(1, &in_the_middle, 4, FULL_GANG), BONUS)
     );
     let [sol, pig, girl] = gang(&mut claims);
     let first = [pig, girl, sol];
     let sent = claims.claim(&first);
     assert_eq!(
         sent.event::<EntriesClaimed>(),
-        claims.entered(4, &first, 7, FULL_GANG)
+        after_the_bonus(claims.entered(4 + u32::from(BONUS), &first, 7, FULL_GANG))
     );
 }
 
@@ -4206,12 +5224,8 @@ fn mainnets_core_rule_admits_a_mainnet_pig() {
 // The fixture set's stand-ins.
 
 /// Where `scripts/fixtures/localnet.sh` writes the stand-ins' dumps: among
-/// the claim spike's fixtures, until the spike goes (docs/instructions.md,
-/// section 9).
-const STAND_INS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../claim-spike/tests/fixtures/stand-ins"
-);
+/// the fixtures here.
+const STAND_INS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/stand-ins");
 
 /// The fixture set's membership rules, in the form its manifest has them.
 fn fixture_rules(json: &serde_json::Value) -> [MembershipRule; 3] {
@@ -4313,10 +5327,13 @@ const BATCH: usize = 8;
 const CORE_BATCH: usize = 12;
 const MIXED_BATCH: (usize, usize) = (6, 3);
 
-/// The ten NFTs that cost a claim the most compute and still fit one
-/// transaction: a Token Metadata NFT costs more than a Core asset, and four
-/// are as many as six Core assets leave room for.
-const DEAREST_BATCH: (usize, usize) = (4, 6);
+/// The claim that costs the most compute and still fits one transaction,
+/// under rules like mainnet's, which have one Core collection: a wallet's
+/// eleven NFTs, ten for the cap and one that completes the Full Gang set
+/// past it. A set has a Piggy of each Token Metadata collection, so two of
+/// the eleven are Token Metadata NFTs, and nine Core assets leave room for
+/// no third.
+const DEAREST_CLAIM: (usize, usize) = (2, 9);
 
 /// What a compute-unit limit has to cover of a claim, where nothing
 /// simulated it (PIG-133 §4.4).
@@ -4459,26 +5476,39 @@ fn a_claims_transaction_is_pig_133s_rule_and_the_events_accounts() {
     }
     assert_eq!(bytes((5, 5)), MAX_TRANSACTION_BYTES + 3);
 
-    // What the cap allows of a wallet in a raffle: ten NFTs, since no claim
-    // completes the Full Gang set past the cap yet (PIG-145). Ten Core
-    // assets are one transaction. Ten Token Metadata NFTs are two, of which
-    // the first takes eight, and any ten are two at the most.
+    // What a wallet enters in a raffle at the most: the ten NFTs of the
+    // cap, and two more that complete the Full Gang set past it, in its
+    // last claim. Ten Core assets are one transaction. Ten Token Metadata
+    // NFTs are two, of which the first takes eight, and any ten are two at
+    // the most.
     let cap = usize::from(MAX_ENTRY_CAP);
     assert!(fits((0, cap)) && !fits((cap, 0)));
-    let mut in_one = Vec::new();
     for tm in 0..=cap {
         let core = cap - tm;
-        if fits((tm, core)) {
-            in_one.push((tm, core));
-        }
         // What doesn't fit one goes in two: up to eight Token Metadata
         // NFTs, and then the rest.
         let first = tm.min(BATCH);
         assert!(fits((first, 0)) && fits((tm - first, core)), "{tm}");
+        // The two that complete the set need no third: they go with the
+        // rest, or are a claim of their own behind ten that fit one,
+        // whichever kinds the two are of.
+        for (more_tm, more_core) in [(2, 0), (1, 1), (0, 2)] {
+            let with_the_rest = fits((tm - first + more_tm, core + more_core));
+            let on_their_own = fits((tm, core)) && fits((more_tm, more_core));
+            assert!(with_the_rest || on_their_own, "{tm}, and {more_tm}");
+        }
     }
-    // Of the tens that fit one transaction, the one with the most Token
-    // Metadata NFTs costs the most compute.
-    assert_eq!(in_one.last(), Some(&DEAREST_BATCH));
+    // The largest claim there is under rules like mainnet's, with one Core
+    // collection, that fits one transaction: eleven NFTs, of which one
+    // completes the set past the cap. Its set has two Token Metadata NFTs
+    // at the least, and nine Core assets leave room for those two. A
+    // wallet's twelve are ten of one collection and one of each other,
+    // which is too many bytes whichever collection the ten are of.
+    assert!(fits(DEAREST_CLAIM) && !fits((DEAREST_CLAIM.0 + 1, DEAREST_CLAIM.1 - 1)));
+    assert_eq!(DEAREST_CLAIM.0 + DEAREST_CLAIM.1, cap + 1);
+    for twelve in [(cap + 1, 1), (2, cap)] {
+        assert!(!fits(twelve), "{twelve:?}");
+    }
 }
 
 /// What a claim's compute comes to with the receipts (PIG-133 §4). A
@@ -4526,7 +5556,13 @@ fn a_claims_compute_is_its_receipts_and_stays_within_pig_133s_limit() {
             ]
         })
         .collect();
-    let dearest: Vec<Nft> = [&piggies[..DEAREST_BATCH.0], &pigs[..DEAREST_BATCH.1]].concat();
+    // A Piggy of each Token Metadata collection and nine pigs: ten entries,
+    // and the eleventh NFT completes the set past the cap.
+    let dearest: Vec<Nft> = [&piggies[..DEAREST_CLAIM.0], &pigs[..DEAREST_CLAIM.1]].concat();
+    assert_eq!(
+        (dearest[0].rule_index, dearest[1].rule_index),
+        (SOL_GANG, GIRL_GANG)
+    );
     // An NFT enters a raffle once, and a wallet ten of them: each claim
     // that is measured has a raffle of its own, or says that it hasn't.
     let mut nonce = NONCE;
@@ -4558,21 +5594,23 @@ fn a_claims_compute_is_its_receipts_and_stays_within_pig_133s_limit() {
     let found_at_once = |(units, searching): (u64, u64)| units - searching;
 
     // PIG-133's batch of Token Metadata NFTs, the most Core assets that the
-    // cap allows, its mix, and the dearest ten that fit a transaction, each
-    // a wallet's first claim in a raffle.
+    // cap allows, its mix, and the dearest claim that fits a transaction,
+    // each a wallet's first claim in a raffle. The last two complete the
+    // Full Gang set, and add the bonus.
     let first = [&piggies[..], &pigs[..], &in_turn[..], &dearest[..]].map(|nfts| {
         let raffle = next_raffle(&mut claims);
         measure(&mut claims, raffle, nfts)
     });
-    let [tm_batch, core_batch, mixed_batch, dearest_batch] = first.map(found_at_once);
+    let [tm_batch, core_batch, mixed_batch, dearest_claim] = first.map(found_at_once);
 
-    // One NFT of each kind, as a wallet's first claim, and the next one as
-    // its second: what a claim costs before its first NFT, what an NFT adds,
-    // and what opening the position costs.
+    // One NFT of each kind, as a wallet's first claim, and the next one of
+    // its collection as its second: what a claim costs before its first NFT,
+    // what an NFT adds, and what opening the position costs.
     let raffle = next_raffle(&mut claims);
     assert_eq!(claims.test.entry_position(&raffle, &wallet), None);
     let one_tm = found_at_once(measure(&mut claims, raffle, &piggies[..1]));
-    let next_tm = found_at_once(measure(&mut claims, raffle, &piggies[1..2]));
+    assert_eq!(piggies[2].rule_index, piggies[0].rule_index);
+    let next_tm = found_at_once(measure(&mut claims, raffle, &piggies[2..3]));
     assert_eq!(
         claims
             .test
@@ -4603,7 +5641,7 @@ fn a_claims_compute_is_its_receipts_and_stays_within_pig_133s_limit() {
         "claim_entries, with every address found at the first try:\n\
          {BATCH} Token Metadata NFTs took {tm_batch} compute units, {} Core assets {core_batch}, \
          {} Token Metadata NFTs with {} Core assets {mixed_batch}, and {} with {} \
-         {dearest_batch}\n\
+         {dearest_claim}\n\
          one Token Metadata NFT took {one_tm}, and each further one {per_tm}; one Core asset \
          {one_core}, and each further one {per_core}\n\
          opening the position took {opening_tm} of a first claim\n\
@@ -4611,39 +5649,45 @@ fn a_claims_compute_is_its_receipts_and_stays_within_pig_133s_limit() {
         pigs.len(),
         MIXED_BATCH.0,
         MIXED_BATCH.1,
-        DEAREST_BATCH.0,
-        DEAREST_BATCH.1,
+        DEAREST_CLAIM.0,
+        DEAREST_CLAIM.1,
     );
 
     // The same batch costs the same, whatever its addresses are, once the
     // searches are taken out of it.
     assert_eq!(prefunded, tm_batch);
-    assert_eq!(opening_tm, opening_core);
+    // Opening the position costs the same next to an NFT of either kind,
+    // but for the few units by which counting a claim's collections differs
+    // from one rule's place to another's.
+    assert!(
+        opening_tm.abs_diff(opening_core) < 10,
+        "{opening_tm}, {opening_core}"
+    );
     // A cluster's programs may cost more than the ones LiteSVM runs, so the
     // bars are well above what the tests see.
-    for batch in [tm_batch, core_batch, mixed_batch, dearest_batch] {
+    for batch in [tm_batch, core_batch, mixed_batch, dearest_claim] {
         assert!(batch < 90_000, "{batch}");
-        assert!(batch <= dearest_batch, "{batch}");
+        assert!(batch <= dearest_claim, "{batch}");
     }
     assert!(per_core < per_tm && per_tm < 10_000, "{per_core}, {per_tm}");
 
     // PIG-133 §4.4: without a simulation, a claim asks for 150,000 units.
-    // The dearest claim has eleven addresses to find, ten receipts' and the
-    // position's, and needs a further try for each on average. The limit
-    // leaves it room for 40.
+    // The dearest claim has twelve addresses to find, eleven receipts' and
+    // the position's, and needs a further try for each on average. The
+    // limit leaves it room for 40.
     const SPARE_TRIES: u64 = 40;
     assert!(
-        dearest_batch + SPARE_TRIES * UNITS_PER_TRY < FALLBACK_COMPUTE_LIMIT,
-        "{dearest_batch}"
+        dearest_claim + SPARE_TRIES * UNITS_PER_TRY < FALLBACK_COMPUTE_LIMIT,
+        "{dearest_claim}"
     );
-    // Fewer than one such claim in fifty thousand needs that many. A try
-    // finds an address half the time, so the further tries of eleven
-    // searches are the tails before the eleventh head: 40 or more of them
-    // is at most ten heads in fifty tosses.
-    let searches = u64::try_from(DEAREST_BATCH.0 + DEAREST_BATCH.1 + 1).unwrap();
+    // Fewer than one such claim in thirty thousand needs that many. A try
+    // finds an address half the time, so the further tries of twelve
+    // searches are the tails before the twelfth head: 40 or more of them
+    // is at most eleven heads in 51 tosses.
+    let searches = u64::try_from(DEAREST_CLAIM.0 + DEAREST_CLAIM.1 + 1).unwrap();
     let tosses = SPARE_TRIES + searches - 1;
-    assert_eq!((searches, tosses), (11, 50));
-    let at_most_ten_heads: u128 = (0..searches)
+    assert_eq!((searches, tosses), (12, 51));
+    let at_most_eleven_heads: u128 = (0..searches)
         .map(|heads| {
             // The ways to have `heads` heads among the tosses.
             (0..heads).fold(1_u128, |ways, drawn| {
@@ -4651,10 +5695,10 @@ fn a_claims_compute_is_its_receipts_and_stays_within_pig_133s_limit() {
             })
         })
         .sum();
-    assert!(at_most_ten_heads * 50_000 < 1_u128 << tosses);
+    assert!(at_most_eleven_heads * 30_000 < 1_u128 << tosses);
     for figure in [
         format!("room for {SPARE_TRIES} further tries"),
-        "fewer than one claim in fifty thousand".to_owned(),
+        "fewer than one claim in thirty thousand".to_owned(),
     ] {
         assert!(INSTRUCTIONS.contains(&figure), "{figure}");
     }

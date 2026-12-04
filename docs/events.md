@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered and the range they are. No claim awards the Full Gang bonus yet, so its two fields for the bonus are zero and false (section 7). Every other one lands with its instruction's issue. |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus (section 7). Every other one lands with its instruction's issue. |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -204,7 +204,7 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 
 ### EntriesClaimed
 
-`claim_entries` entered `nfts` for `wallet`: an entry and a new `EntryReceipt` for each. No claim awards the Full Gang bonus yet (PIG-145). Until one does, `bonus_entries` is zero and `bonus_awarded` false, and `range` has an entry for each NFT and no other (section 7).
+`claim_entries` entered `nfts` for `wallet`: a new `EntryReceipt` for each, and an entry for each while the wallet had allowance under the raffle's cap. The claim that completed the wallet's Full Gang set has the raffle's bonus at the end of its `range` (section 7).
 
 | Offset | Field | Type | Bytes | Notes |
 | ---: | --- | --- | ---: | --- |
@@ -215,7 +215,7 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 | 77 | `bonus_entries` | `u8` | 1 | How many of the range's entries are the Full Gang bonus: zero unless this claim completed the set |
 | 78 | `entries_claimed` | `u8` | 1 | The position's per-NFT entries so far, which the cap limits |
 | 79 | `collections_seen` | `u8` | 1 | The position's bitmask: `0b111` is the Full Gang set |
-| 80 | `bonus_awarded` | `bool` | 1 | |
+| 80 | `bonus_awarded` | `bool` | 1 | The position's flag: set by the claim that completed the set, and in every claim after it |
 | 81 | `total_entries` | `u32` | 4 | The raffle's entries so far: where `range` ends |
 | 85 | `nfts` | `Vec<Pubkey>` | 4 + 32 × count | The NFTs entered, in the order the claim gave them: a Token Metadata mint or a Core asset each, and one new `EntryReceipt` each |
 | | **total** | | **at least 89** | |
@@ -332,7 +332,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 
 - **A raffle, for good.** `RaffleCreated` has what the Raffle account holds from create and never changes, plus the description, which the account doesn't hold. The rules page reads `rules_uri`, `rules_hash`, `title` and `prize_amount` from it once the account is closed (rules §3).
 - **The same values in instruction data.** A create's arguments carry the title, the description, `rules_uri` and `rules_hash` too, so they can be read from either place. A reader that takes the events needs to decode no instruction.
-- **Entries.** Each `EntriesClaimed` gives the receipts (`raffle`, each of `nfts`, `wallet`), the range the position gained, and the position's and the raffle's totals after it. The wallet's ranges are every claim's `range` with a `count` above zero.
+- **Entries.** Each `EntriesClaimed` gives the receipts (`raffle`, each of `nfts`, `wallet`), the range the position gained, and the position's and the raffle's totals after it. The wallet's ranges are every claim's `range` with a `count` above zero, and its entries what they count: its `entries_claimed`, and the raffle's bonus once `bonus_awarded` is set.
 - **The draw.** `DrawRequested` has every attempt, and `WinnerDrawn` the result. Anyone can check it: `winner_index` is the first 8 bytes of `vrf_randomness` as a little-endian `u64`, modulo `total_entries`, and one of the winner's ranges holds it.
 - **Who took the prize.** `PrizeClaimed` is the winner's claim. `PrizeReclaimed` is one of three returns to the creator:
 
@@ -385,16 +385,16 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - Every field named like one of the Raffle's is read from the Raffle once it is written: its terms and its copy of `Config` among them. `draw_fee_lamports` is what the creator paid, not what the vault holds.
   - `description` is the create's own argument, as it was given: at most 100 bytes, and empty when the creator gave none. It is in the event and in the instruction's data, and in no account. The limit is what the largest create leaves in a Squads vault transaction ([instructions](instructions.md), section 3).
 - **`claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145).**
-  - Landed, but for the Full Gang bonus. The event says what a claim entered, and what its accounts then hold ([instructions](instructions.md), section 3):
+  - Landed. The event says what a claim entered, and what its accounts then hold ([instructions](instructions.md), section 3):
     - `nfts` are the mints and assets it entered, in the order of `rule_indexes`, and each has its receipt from this claim. A Token Metadata pig's mint comes from its token account, since the claim isn't passed the mint (PIG-133 §6). A Core pig's is the address of the asset it brought.
-    - `range.start` is the raffle's `total_entries` before the claim, and `range.count` the entries it added: one for each NFT.
-    - `entries_claimed` and `collections_seen` are the position's after the claim, and `total_entries` the raffle's: where `range` ends.
-    - `bonus_entries` is zero and `bonus_awarded` false, in every claim.
+    - `range.start` is the raffle's `total_entries` before the claim, and `range.count` the entries it added: one for each NFT while the wallet had allowance under the cap, and the bonus where the claim completed the set.
+    - `entries_claimed`, `collections_seen` and `bonus_awarded` are the position's after the claim, and `total_entries` the raffle's: where `range` ends.
+    - `bonus_entries` is the raffle's `full_gang_bonus` in the claim that completed the wallet's Full Gang set, and zero in every other. A wallet has one such claim in a raffle at the most.
   - A claim that fails emits nothing: it entered nothing.
-  - PIG-145 changes no field. The claim that completes the Full Gang set then has the bonus in `bonus_entries`, a `range` that many entries longer than its NFTs, and `bonus_awarded` set from there on. A claim past the cap that only completes the set has a range of the bonus alone, and a claim that adds no entry a `count` of zero.
+  - PIG-145 landed the bonus, and changed no field. `nfts` can be more than the entries of theirs: the claim that completed the set past the wallet's cap entered NFTs for a receipt and no entry. `range.count` less `bonus_entries` is how many of a claim's `nfts` are entries. At the cap that claim's range is the bonus alone, and in a raffle whose bonus is zero its `count` is zero.
   - The event authority adds 34 bytes to the transaction, so PIG-133's rule becomes `400 + 100 × Token Metadata + 67 × Core ≤ 1,232`. 8 Token Metadata pigs or 12 Core pigs still fit. A mix has 34 bytes less: 5 of each no longer share a transaction. PIG-76's chunking rule follows: `100 × Token Metadata + 67 × Core ≤ 832`. No claim the cap allows needs a third transaction.
   - The claim's tests measure the real instruction, with the position, the receipts and the event: 400 bytes before the first NFT, 100 for each Token Metadata NFT and 67 for each Core asset, which is that rule to the byte ([instructions](instructions.md), section 3). They hold PIG-133's three batches to it: 8 Token Metadata NFTs, 12 Core assets, and its mix of 6 and 3.
-  - With the receipts and the event, a claim of 8 Token Metadata NFTs used about 67,300 compute units in the tests, and one of 10 Core assets about 72,800: before the 1,500 units that each further try for a bump adds, which vary from one claim to the next (PIG-133 §4.4).
+  - With the receipts and the event, a claim of 8 Token Metadata NFTs used about 67,700 compute units in the tests, and one of 10 Core assets about 73,200: before the 1,500 units that each further try for a bump adds, which vary from one claim to the next (PIG-133 §4.4).
 - **The draw (PIG-83, PIG-146, PIG-152).**
   - Every request emits `DrawRequested`, with the same `draw_requested_at`.
   - `vrf_request` is the provider's request account in both events: ORAO's, derived from `vrf_seed`.

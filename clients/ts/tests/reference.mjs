@@ -24,7 +24,7 @@ export function pascalCase(name) {
   return camel[0].toUpperCase() + camel.slice(1);
 }
 
-/** `RaffleCreated` and `claim_spike` as the client names their constants. */
+/** `RaffleCreated` and `claim_entries` as the client names their constants. */
 export function constantCase(name) {
   return name
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")

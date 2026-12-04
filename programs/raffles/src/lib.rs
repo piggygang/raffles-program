@@ -118,7 +118,8 @@ pub mod raffles {
     }
 
     /// Claims entries in a raffle with a batch of the signer's NFTs, while
-    /// the raffle is live: one entry for each. `rule_indexes` names, for
+    /// the raffle is live: one entry for each, up to the raffle's entry cap,
+    /// and the Full Gang bonus for the full set. `rule_indexes` names, for
     /// each NFT, the raffle's membership rule that it is claimed under, and
     /// the NFTs' accounts follow the instruction's own in that order: for a
     /// Token Metadata NFT, the signer's token account and the NFT's metadata
@@ -144,7 +145,12 @@ pub mod raffles {
     /// creator can't enter it. The signer pays the rent of the position and
     /// of the receipts, which returns to it when they are closed.
     ///
-    /// The Full Gang bonus isn't awarded yet.
+    /// The claim with which the signer has entered an NFT under each of the
+    /// raffle's three membership rules completes the Full Gang set, and adds
+    /// the raffle's bonus to its range, once. Only that claim can have more
+    /// NFTs than the signer has left under the cap: each NFT past it has to
+    /// be the claim's only one of a rule that the signer hasn't entered an
+    /// NFT under, and gets its receipt without an entry of its own.
     pub fn claim_entries<'info>(
         ctx: Context<'info, ClaimEntries<'info>>,
         rule_indexes: Vec<u8>,
