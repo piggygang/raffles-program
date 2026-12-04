@@ -2,15 +2,15 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle`, PIG-142 for `create_core_raffle`, PIG-84, PIG-143, PIG-144 and PIG-145 for `claim_entries`, PIG-83 for `request_draw`, PIG-146 for `fulfill_draw`, PIG-152 for asking again and for `cancel_raffle` |
-| Date | 2026-11-17, 2026-11-28 for the registries, 2026-11-30 for `create_raffle`, 2026-12-02 for `create_core_raffle`, 2026-12-03 for `claim_entries`, and 2026-12-04 for what a claim enters, for the Full Gang bonus, for `request_draw`, for `fulfill_draw`, and for asking again and the cancels |
+| Issue | PIG-81 for the config and its authority, PIG-140 for the registries, PIG-85 and PIG-141 for `create_raffle`, PIG-142 for `create_core_raffle`, PIG-84, PIG-143, PIG-144 and PIG-145 for `claim_entries`, PIG-83 for `request_draw`, PIG-146 for `fulfill_draw`, PIG-152 for asking again and for `cancel_raffle`, PIG-82 for the prize's claim and its reclaim |
+| Date | 2026-11-17, 2026-11-28 for the registries, 2026-11-30 for `create_raffle`, 2026-12-02 for `create_core_raffle`, 2026-12-03 for `claim_entries`, and 2026-12-04 for what a claim enters, for the Full Gang bonus, for `request_draw`, for `fulfill_draw`, for asking again and the cancels, and for the prize's claim and its reclaim |
 | Code | `programs/raffles/src/instructions`, `state/config.rs`, `state/membership_rule.rs`, `state/creator_entry.rs`, `state/prize_entry.rs`, `state/raffle.rs`, `state/entry_position.rs`, `state/entry_receipt.rs`, `vrf.rs` and `error.rs` |
-| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. `create_core_raffle`, the same for a Metaplex Core asset, which the Raffle comes to own. `claim_entries`: when a raffle takes a claim and from whom, how a claim's batch of NFTs is read, what makes a Token Metadata NFT or a Core asset a Piggy that its wallet holds, and what entering one writes: its receipt, the wallet's position under the raffle's cap, the Full Gang bonus for the full set, and the raffle's counts. `request_draw`: when a raffle's draw opens and to whom, what it asks ORAO for and with which seed, who pays for it, what it writes, and when it asks again. `fulfill_draw`: when a raffle's winner is recorded and by whom, how ORAO's answer picks the winning entry, which position wins, and what the bias of the pick is. `cancel_raffle`: when the authority cancels a raffle, the break-glass cancel of a draw that is stuck among them, and what it records. Every other instruction lands with its own issue, and gets its section here. |
-| Built on | Spec 1.6 §5 to §8, §10 and §11, registries §3 to §7, holder-proof §3 to §5, prize escrow §3 to §5, rules §2 to §7, the PIG-114 and PIG-133 spikes, the [account model](account-model.md) and the [events](events.md) |
+| Status | The config and its authority: `init_config`, `update_config`, `set_authority` and `accept_authority`. The two registries: `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. `create_raffle`, for a token prize: who may create, what admits the prize, the raffle's terms and its copy of `Config`, the prize's escrow and the draw fee. `create_core_raffle`, the same for a Metaplex Core asset, which the Raffle comes to own. `claim_entries`: when a raffle takes a claim and from whom, how a claim's batch of NFTs is read, what makes a Token Metadata NFT or a Core asset a Piggy that its wallet holds, and what entering one writes: its receipt, the wallet's position under the raffle's cap, the Full Gang bonus for the full set, and the raffle's counts. `request_draw`: when a raffle's draw opens and to whom, what it asks ORAO for and with which seed, who pays for it, what it writes, and when it asks again. `fulfill_draw`: when a raffle's winner is recorded and by whom, how ORAO's answer picks the winning entry, which position wins, and what the bias of the pick is. `cancel_raffle`: when the authority cancels a raffle, the break-glass cancel of a draw that is stuck among them, and what it records. `claim_prize` and `claim_core_prize`: the winner's claim of a token or of a Core asset within the claim window. `reclaim_prize` and `reclaim_core_prize`: the return of a prize to its creator, which anyone asks for, after an end without an entry, a claim window that closed, or a cancel. Every other instruction lands with its own issue, and gets its section here. |
+| Built on | Spec 1.6 §5 to §11, registries §3 to §7, holder-proof §3 to §5, prize escrow §2 to §6, rules §2 to §7, the PIG-114 and PIG-133 spikes, the [account model](account-model.md) and the [events](events.md) |
 
 ## Summary
 
-- **Fourteen instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on. `creator_add` and `creator_remove` keep the Creator Registry, and `allowlist_add` and `allowlist_remove` the Prize Allowlist. `create_raffle` creates a raffle and escrows its prize, a token, and `create_core_raffle` does the same for a Metaplex Core asset. `claim_entries` enters a batch of a wallet's NFTs in a raffle, each for an entry while the raffle's cap lasts. `request_draw` requests the randomness that an ended raffle's winner is drawn from, and asks again where it doesn't come, and `fulfill_draw` records the winner once the randomness is there. `cancel_raffle` is the authority's cancel of a raffle (section 2).
+- **Eighteen instructions.** `init_config` creates `Config`, `update_config` changes its settings, and `set_authority` with `accept_authority` hands the authority on. `creator_add` and `creator_remove` keep the Creator Registry, and `allowlist_add` and `allowlist_remove` the Prize Allowlist. `create_raffle` creates a raffle and escrows its prize, a token, and `create_core_raffle` does the same for a Metaplex Core asset. `claim_entries` enters a batch of a wallet's NFTs in a raffle, each for an entry while the raffle's cap lasts. `request_draw` requests the randomness that an ended raffle's winner is drawn from, and asks again where it doesn't come, and `fulfill_draw` records the winner once the randomness is there. `cancel_raffle` is the authority's cancel of a raffle. `claim_prize` pays a raffle's prize to its winner, and `reclaim_prize` returns it to its creator: `claim_core_prize` and `reclaim_core_prize` do the same for a Core asset (section 2).
 - **Only the program's upgrade authority can run `init_config`.** It is the one key known to be ours when the program is deployed, so nobody can create the config ahead of us (section 3).
 - **`update_config` changes the settings it names and no other.** A pause is 7 bytes of arguments, and can't undo a change that landed while it waited for its signatures (section 4).
 - **The authority moves in two steps.** The successor has to sign before it is the authority, so an address that can't sign never becomes one (section 7).
@@ -37,10 +37,14 @@
 - **A request that ORAO doesn't answer is asked for again.** Anyone sends `request_draw` again once 750 slots, about five minutes, have passed since the raffle's latest request, and only while ORAO hasn't answered that one: an answer that is out stands. The new request has a seed of its own, the draw takes its answer and no earlier one, and the vault pays for it as for the first (section 3).
 - **The authority cancels a raffle before its draw is requested.** `cancel_raffle` records a reason, a `CancelReason`, and the raffle is Cancelled: its entries are void, and it is never drawn (section 3).
 - **Once a draw is requested, the only cancel is the break-glass cancel.** Seven days after the first request, the authority cancels a raffle whose draw is stuck, for the reason `DrawStuck`, while ORAO hasn't answered its latest request. A raffle whose answer is out has a winner that anyone can record, and the authority doesn't drop it (section 3).
-- **Nothing follows the draw or the cancel yet.** A raffle takes entries, has its draw requested and its winner recorded, or is cancelled, and no instruction returns a prize or closes an entry account. Until they land, this build isn't one to deploy (section 3).
+- **The winner claims its prize within 30 days of the draw.** `claim_prize` pays a token to the winner's associated token account, which the winner pays for where it has none, and `claim_core_prize` makes the winner a Core asset's owner. The raffle is Settled, with its prize out (section 3).
+- **Anyone returns a prize to its creator, and to nobody else** (spec D21). Once a raffle has ended without an entry, once its winner's claim window has closed, or once it is cancelled, `reclaim_prize` or `reclaim_core_prize` pays the prize to `Raffle.creator`, whoever asks. The crank settles every raffle so, and a DAO Drop's prize goes back to its vault without a proposal (section 3).
+- **A prize leaves escrow once, to the winner or to the creator.** The claim and the reclaim are the only ways out, and each sets `prize_out`, which `close_raffle` waits for. A token's whole escrow goes, and a Core asset's collection is the one it names when it moves (section 3).
+- **What can hold a prize back is what could at the create** (spec E-S10). A token's issuer can freeze an account, and a Core collection's update authority can add an oracle that refuses. The window runs on, and the same claim or reclaim goes through once the block lifts (section 3).
+- **Nothing closes an entry account or a raffle yet.** `close_entry_accounts` and `close_raffle` are PIG-147 and PIG-153. Until they land, this build isn't one to deploy: an entrant's rent would stay in its accounts (section 3).
 - **A config edit reaches later raffles only,** and so does a registry change. A raffle copies the rules, the bonus and the bounds when it is created, with the cap its creator set, and keeps no reference to an entry. The pause flag and the authority are read live (section 5).
 - **Each instruction emits one event,** as an inner instruction ([events](events.md)).
-- **The authority's nine stay open while the program is paused,** `cancel_raffle` among them, and so does `fulfill_draw`: an answer that is out stands. The two creates, `claim_entries` and `request_draw` are blocked, a later request included, and a pause moves no clock (section 5).
+- **The authority's nine stay open while the program is paused,** `cancel_raffle` among them, and so does `fulfill_draw`: an answer that is out stands. So do the claims and the reclaims: a pause never holds a prize back. The two creates, `claim_entries` and `request_draw` are blocked, a later request included, and a pause moves no clock (section 5).
 - **The tests hold the tables here to the code.** An instruction, an account, an argument or an error can't differ between the two (section 10).
 - **Where the design documents left a choice, section 8 records it,** and section 9 lists what each later issue has to keep true.
 
@@ -50,28 +54,29 @@
 - **The accounts** come in the order of the instruction's table in section 3. The IDL has the same order, and both released clients build from it ([releases](releases.md)).
 - **`claim_entries` takes more accounts than its table has:** those of each NFT it claims with, after its own, the NFT's receipt among them. The IDL doesn't list them, so a caller appends them to what a client builds (section 3).
 - **An instruction that emits ends with two accounts:** the event authority and the program itself ([events](events.md), section 1). The TypeScript client fills both in, and the Rust client has `pda::event_authority`.
-- **"Signer" means a signature the runtime vouches for.** A wallet signs the transaction. A program's address, such as a Squads vault, signs when its program calls the instruction for it (section 7). `request_draw` and `fulfill_draw` have no signer: whoever pays the transaction's fee sends them.
-- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. A registry entry's address derives from the instruction's arguments ([account model](account-model.md), section 2), and `allowlist_add`'s `prize` is the account at its `address` argument. `create_raffle` derives the raffle from its creator and its `nonce`, the vault from the raffle, and the creator's entry, the prize's metadata and the escrow from its other accounts. `create_core_raffle` derives the raffle, the vault and the creator's entry the same way, and takes `prize_collection` at the address its `prize_entry` names. `claim_entries` takes the raffle at the address of the raffle's own creator and nonce, the wallet's position at the address of the raffle and the wallet, and each NFT's receipt at the address of the raffle and the NFT. `request_draw` takes the raffle the same way, the raffle's vault at the address of the raffle, the SlotHashes sysvar and ORAO's network state at their own addresses, and ORAO's request account at ORAO's address for the request's seed. A later request takes the latest one's too, at ORAO's address for the raffle's `vrf_seed`. `fulfill_draw` takes the raffle the same way, ORAO's request account at ORAO's address for the raffle's `vrf_seed`, and the winner's position at the address of the raffle and the position's own wallet. `cancel_raffle` takes the raffle the same way, and for a raffle that is Drawing ORAO's request account at ORAO's address for the raffle's `vrf_seed`. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
-- **An optional account that isn't passed** is the program's own address in its place: Anchor's convention, which both clients follow. `create_raffle` has two, and `create_core_raffle`, `request_draw` and `cancel_raffle` one each. That address in an optional account's place also counts as the program being among the accounts.
+- **"Signer" means a signature the runtime vouches for.** A wallet signs the transaction. A program's address, such as a Squads vault, signs when its program calls the instruction for it (section 7). `request_draw` and `fulfill_draw` have no signer: whoever pays the transaction's fee sends them. A reclaim's signer is anyone, and pays for what the reclaim creates.
+- **Addresses are checked.** `Config`, `program_data` and the event authority each have one address, and another account in its place fails the instruction. A registry entry's address derives from the instruction's arguments ([account model](account-model.md), section 2), and `allowlist_add`'s `prize` is the account at its `address` argument. `create_raffle` derives the raffle from its creator and its `nonce`, the vault from the raffle, and the creator's entry, the prize's metadata and the escrow from its other accounts. `create_core_raffle` derives the raffle, the vault and the creator's entry the same way, and takes `prize_collection` at the address its `prize_entry` names. `claim_entries` takes the raffle at the address of the raffle's own creator and nonce, the wallet's position at the address of the raffle and the wallet, and each NFT's receipt at the address of the raffle and the NFT. `request_draw` takes the raffle the same way, the raffle's vault at the address of the raffle, the SlotHashes sysvar and ORAO's network state at their own addresses, and ORAO's request account at ORAO's address for the request's seed. A later request takes the latest one's too, at ORAO's address for the raffle's `vrf_seed`. `fulfill_draw` takes the raffle the same way, ORAO's request account at ORAO's address for the raffle's `vrf_seed`, and the winner's position at the address of the raffle and the position's own wallet. `cancel_raffle` takes the raffle the same way, and for a raffle that is Drawing ORAO's request account at ORAO's address for the raffle's `vrf_seed`. The claims and the reclaims take the raffle the same way, and the prize at the raffle's own `prize_mint`: a token's mint or a Core asset. The two of a token take the escrow at the Raffle's associated token address for the mint, and the account the prize goes to at the winner's or the creator's. A reclaim takes the creator at the raffle's own `creator`. The program itself only has to be among the instruction's accounts: the runtime needs it there for the event.
+- **An optional account that isn't passed** is the program's own address in its place: Anchor's convention, which both clients follow. `create_raffle` has two, and `create_core_raffle`, `request_draw`, `cancel_raffle`, `claim_core_prize` and `reclaim_core_prize` one each. That address in an optional account's place also counts as the program being among the accounts.
 - **Errors.** The program's own start at 6000 (section 6). Anchor's account checks keep Anchor's numbers:
 
   - 102 `InstructionDidNotDeserialize`: the data doesn't read as the instruction's arguments. For a create, a string that isn't UTF-8, or data that stops short. For a claim, data that stops short of its rule indexes, for a request, of its slot, and for a cancel, of its reason. Data that announces a string or a list of more bytes than the program's memory holds, 32 KiB, never gets that far: Borsh sets the memory aside before it reads them, and the program stops in the runtime, with `ProgramFailedToComplete` and no number.
   - 3005 `AccountNotEnoughKeys`: the instruction has fewer accounts than it takes. For a claim, fewer than its NFTs bring (section 3).
   - 3010 `AccountNotSigner`: an account that has to sign didn't.
-  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet, or a remove names an entry that doesn't exist. For a create, there is no `PrizeEntry` at `prize_entry`. For a claim, a request or a cancel, there is nothing at `raffle`, and for `fulfill_draw` nothing at `raffle` or at `entry_position`.
-  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's. For a remove, the entry's address holds lamports that someone sent there, and no entry. For a create, `prize_entry` isn't the program's. For `create_raffle`, `prize_mint` or `creator_token` isn't the classic Token program's: a Token-2022 mint, for one. For a claim, a request, `fulfill_draw` or a cancel, `raffle` isn't the program's, and for `fulfill_draw` `entry_position` isn't either.
-  - 3002 `AccountDiscriminatorMismatch`: the account in `Config`'s place, or in an entry's for a remove, is the program's but of another type. So is the one in `prize_entry`'s place for a create, the one in `raffle`'s for a claim, a request, `fulfill_draw` or a cancel, and the one in `entry_position`'s for `fulfill_draw`.
+  - 3012 `AccountNotInitialized`: `Config` doesn't exist yet, or a remove names an entry that doesn't exist. For a create, there is no `PrizeEntry` at `prize_entry`. For a claim, a request or a cancel, there is nothing at `raffle`, and for `fulfill_draw` nothing at `raffle` or at `entry_position`. For a claim or a reclaim of a prize, there is nothing at `raffle`, or for a token's nothing at `escrow`.
+  - 3007 `AccountOwnedByWrongProgram`: the account in `Config`'s place isn't the program's, or the one in `program_data`'s isn't the loader's. For a remove, the entry's address holds lamports that someone sent there, and no entry. For a create, `prize_entry` isn't the program's. For `create_raffle`, `prize_mint` or `creator_token` isn't the classic Token program's: a Token-2022 mint, for one. For a claim, a request, `fulfill_draw` or a cancel, `raffle` isn't the program's, and for `fulfill_draw` `entry_position` isn't either. For a claim or a reclaim of a prize, `raffle` isn't the program's, or for a token's `prize_mint` isn't the classic Token program's: a Core raffle's asset, for one.
+  - 3002 `AccountDiscriminatorMismatch`: the account in `Config`'s place, or in an entry's for a remove, is the program's but of another type. So is the one in `prize_entry`'s place for a create, the one in `raffle`'s for a claim, a request, `fulfill_draw`, a cancel or a claim or reclaim of a prize, and the one in `entry_position`'s for `fulfill_draw`.
   - 3011 `AccountNotSystemOwned`: the account in `vault`'s place for a create or a request isn't the system program's.
-  - 2000 `ConstraintMut`: an account that the instruction writes without creating it isn't passed as writable. For a create that is the creator and the vault, with the creator's token account for `create_raffle` and the asset for `create_core_raffle`. For a claim it is the raffle, and the wallet with its position once the position exists. A claim also gives it for an NFT's receipt, which it creates itself (section 3). For a request it is the raffle, its vault, and ORAO's three: its network state, its treasury and the request account. For `fulfill_draw` and a cancel it is the raffle.
+  - 2000 `ConstraintMut`: an account that the instruction writes without creating it isn't passed as writable. For a create that is the creator and the vault, with the creator's token account for `create_raffle` and the asset for `create_core_raffle`. For a claim it is the raffle, and the wallet with its position once the position exists. A claim also gives it for an NFT's receipt, which it creates itself (section 3). For a request it is the raffle, its vault, and ORAO's three: its network state, its treasury and the request account. For `fulfill_draw` and a cancel it is the raffle. For a claim or a reclaim of a prize it is the signer, the raffle, and the prize: a token's escrow and the token account the prize goes to, or a Core asset.
   - 2005 `ConstraintRentExempt`: for a claim, the wallet's position exists and holds less than the rent of one is today (section 3).
-  - 2006 `ConstraintSeeds`: the account in `Config`'s place is a config at another address, or the one in an entry's place isn't at the address the arguments derive. For `init_config`, any other address. For a create, an account that isn't at the address its row derives. For a claim, a `Raffle` that isn't at the address of its own creator and nonce, a position that isn't the wallet's in the raffle, or a receipt that isn't the NFT's in the raffle. For a request, a `Raffle` that isn't at that address, a vault that isn't the raffle's, a request account that isn't ORAO's for the request's seed, or, for a later request, a previous one that isn't ORAO's for the raffle's `vrf_seed`. For `fulfill_draw`, a `Raffle` that isn't at that address, a position that isn't at the address of the raffle and its own wallet, or a request account that isn't ORAO's for the raffle's `vrf_seed`. For a cancel, a `Raffle` that isn't at that address, or, for the break-glass cancel, a request account that isn't ORAO's for the raffle's `vrf_seed`.
-  - 2012 `ConstraintAddress`: `program_data` isn't this program's ProgramData account, the event authority isn't the program's, `allowlist_add`'s `prize` isn't the account at `address`, `create_core_raffle`'s `prize_collection` isn't the account at its entry's `address`, or `request_draw`'s `slot_hashes` isn't the sysvar or its `vrf_network_state` isn't ORAO's.
-  - 2014 `ConstraintTokenMint` and 2015 `ConstraintTokenOwner`: a token account that `create_raffle` takes isn't of the prize's mint, or isn't its owner's.
-  - 3014 `AccountNotAssociatedTokenAccount`: the token account in `escrow`'s place is the Raffle's, and not its associated one.
+  - 2006 `ConstraintSeeds`: the account in `Config`'s place is a config at another address, or the one in an entry's place isn't at the address the arguments derive. For `init_config`, any other address. For a create, an account that isn't at the address its row derives. For a claim, a `Raffle` that isn't at the address of its own creator and nonce, a position that isn't the wallet's in the raffle, or a receipt that isn't the NFT's in the raffle. For a request, a `Raffle` that isn't at that address, a vault that isn't the raffle's, a request account that isn't ORAO's for the request's seed, or, for a later request, a previous one that isn't ORAO's for the raffle's `vrf_seed`. For `fulfill_draw`, a `Raffle` that isn't at that address, a position that isn't at the address of the raffle and its own wallet, or a request account that isn't ORAO's for the raffle's `vrf_seed`. For a cancel, a `Raffle` that isn't at that address, or, for the break-glass cancel, a request account that isn't ORAO's for the raffle's `vrf_seed`. For a claim or a reclaim of a prize, a `Raffle` that isn't at that address.
+  - 2009 `ConstraintAssociated`: for a claim or a reclaim of a token, the token account in `escrow`'s place is the Raffle's, and not its associated one.
+  - 2012 `ConstraintAddress`: `program_data` isn't this program's ProgramData account, the event authority isn't the program's, `allowlist_add`'s `prize` isn't the account at `address`, `create_core_raffle`'s `prize_collection` isn't the account at its entry's `address`, or `request_draw`'s `slot_hashes` isn't the sysvar or its `vrf_network_state` isn't ORAO's. For a claim or a reclaim of a prize, `prize_mint` or `prize_asset` isn't the raffle's `prize_mint`, or a reclaim's `creator` isn't the raffle's `creator`.
+  - 2014 `ConstraintTokenMint` and 2015 `ConstraintTokenOwner`: a token account that `create_raffle` takes isn't of the prize's mint, or isn't its owner's. So for a claim or a reclaim of a token: the escrow isn't the Raffle's, or the account the prize goes to isn't the winner's or the creator's.
+  - 3014 `AccountNotAssociatedTokenAccount`: the token account in `escrow`'s place for a create is the Raffle's, and not its associated one. So is the one in `winner_token`'s place for a claim, the winner's, and the one in `creator_token`'s for a reclaim, the creator's.
   - 2020 `ConstraintAccountIsNone`: `create_raffle` needs an optional account that wasn't passed, and so do a later request and the break-glass cancel: ORAO's request account for the raffle's `vrf_seed`.
-  - 3008 `InvalidProgramId`: the account in the place of a program that a create, a claim or a request calls is another program: Token-2022, for one.
+  - 3008 `InvalidProgramId`: the account in the place of a program that a create, a claim, a request, or a claim or a reclaim of a prize calls is another program: Token-2022, for one.
 
-  Another program's error keeps that program's number: the system program's and the Token program's, where `create_raffle` calls them, mpl-core's, where `create_core_raffle` does, the system program's again, where a claim has it create an account, and ORAO's, with the system program's under it, where a request has ORAO take its fee and create the request account (section 3).
+  Another program's error keeps that program's number: the system program's and the Token program's, where `create_raffle` calls them, mpl-core's, where `create_core_raffle` does, the system program's again, where a claim has it create an account, and ORAO's, with the system program's under it, where a request has ORAO take its fee and create the request account. A claim or a reclaim of a prize gets the Token program's or mpl-core's where the prize doesn't move, and the system program's where it creates the token account the prize goes to (section 3).
 
   Without the program among its accounts an instruction fails in the runtime, with `MissingAccount` and no number: it can't emit.
 
@@ -93,8 +98,12 @@
 | `request_draw` | `16b408512f15569f` | Nobody: anyone sends it | The raffle's randomness request, and its state with the first. Has ORAO create the request account, which the raffle's vault pays for. | `DrawRequested` |
 | `fulfill_draw` | `882e16332199e8ea` | Nobody: anyone sends it | The raffle's state and its winner: the randomness, the winning entry, the winner and the time | `WinnerDrawn` |
 | `cancel_raffle` | `87bfdf8dc0baeafe` | `Config.authority` | The raffle's state and its `cancel_reason` | `RaffleCancelled` |
+| `claim_prize` | `9de98b79f63eeaeb` | `Raffle.winner` | The raffle's state and `prize_out`. Moves the escrow's tokens to the winner's associated token account, which it creates unless it exists. | `PrizeClaimed` |
+| `claim_core_prize` | `5e3b74e7e5392e07` | `Raffle.winner` | The raffle's state and `prize_out`. Has mpl-core make the winner the asset's owner. | `PrizeClaimed` |
+| `reclaim_prize` | `4af0d7f77ee3f687` | Anyone | The raffle's `prize_out`, and its state unless it is Cancelled. Moves the escrow's tokens to the creator's associated token account, which it creates unless it exists. | `PrizeReclaimed` |
+| `reclaim_core_prize` | `175a6f99eb247ae1` | Anyone | The raffle's `prize_out`, and its state unless it is Cancelled. Has mpl-core make the creator the asset's owner again. | `PrizeReclaimed` |
 
-No instruction closes `Config`. The two creates write a raffle whole, and read the registries and `Config` without writing them. `claim_entries` writes a raffle's two counts and nothing else of it, and `request_draw` the fields of its request, three of them when it asks again, and with the first request the state and `draw_requested_at` too. Both read `Config` without writing it. `fulfill_draw` writes a raffle's state and the four fields of its winner, and reads no `Config`. `cancel_raffle` writes a raffle's state and its reason, and reads `Config` for its authority.
+No instruction closes `Config`. The two creates write a raffle whole, and read the registries and `Config` without writing them. `claim_entries` writes a raffle's two counts and nothing else of it, and `request_draw` the fields of its request, three of them when it asks again, and with the first request the state and `draw_requested_at` too. Both read `Config` without writing it. `fulfill_draw` writes a raffle's state and the four fields of its winner, and reads no `Config`. `cancel_raffle` writes a raffle's state and its reason, and reads `Config` for its authority. The claims and the reclaims of a prize write a raffle's state and `prize_out`, a cancelled raffle's `prize_out` alone, and read no `Config`.
 
 ## 3. Accounts and checks
 
@@ -365,9 +374,9 @@ Anchor does the first eight before the program runs: it reads the arguments and 
 
 It moves `prize_amount` of the prize from `creator_token` to `escrow` and the draw fee from `creator` to `vault`, and emits `RaffleCreated`, which carries the description as well.
 
-- **A raffle takes entries and has its winner drawn, and nothing follows yet** (PIG-82).
-  - `claim_entries` enters a raffle, `request_draw` requests its draw and `fulfill_draw` records its winner (below). No instruction moves a prize: `claim_prize` and `reclaim_prize`, which also returns the prize of a raffle that ended without an entry, are PIG-82.
-  - So this build isn't one to deploy. A prize escrowed with it stays in escrow, and what a request left of its draw fee in the vault, until a program that has those instructions is deployed in its place. That holds for a token and for a Core asset.
+- **A raffle takes entries, has its winner drawn and its prize paid out, and nothing closes yet** (PIG-147, PIG-153).
+  - `claim_entries` enters a raffle, `request_draw` requests its draw and `fulfill_draw` records its winner (below). `claim_prize` pays the prize to the winner, and `reclaim_prize` returns it to the creator: after an end without an entry, a claim window that closed, or a cancel (below).
+  - No instruction closes an entry account or a raffle: `close_entry_accounts` and `close_raffle` are PIG-147 and PIG-153. So this build isn't one to deploy. An entrant's rent would stay in its position and its receipts, and a creator's in the Raffle and its escrow, with what a request left of the draw fee in the vault, until a program that has those instructions is deployed in its place. That holds for a token and for a Core asset.
 - **The registries are read here, and nowhere else.** The create reads both entries and writes neither, and the Raffle holds no reference to them. Removing a creator or delisting a prize gates the next create, and changes nothing for a raffle that exists (spec E-C6, E-C7).
 - **The authority needs no entry, and gets no way around the allowlist** (registries RD4, RD5). The authority is whoever `Config.authority` names when the create runs. The event's `created_by_authority` says which way the creator was admitted, and its `allowlist_kind` and `allowlist_address` which entry admitted the prize.
 - **Either optional account can always be passed.**
@@ -477,7 +486,7 @@ Anchor does the first seven before the program runs, as for `create_raffle`. Fro
   - A creator's nonces are one series. A raffle of an asset and a raffle of a token are both at `[b"raffle", creator, nonce]`, so the two can't share a nonce.
   - The event is `RaffleCreated` for both. Its `escrow_kind` says which create it was, and its `allowlist_kind` is 2 here.
   - It takes no amount: an asset is one of a kind.
-- **Nothing follows a create yet** (PIG-82). `claim_prize` and `reclaim_prize` are what moves an asset out of escrow, and neither is built. Until they are, this build isn't one to deploy: an asset escrowed with it stays the Raffle's.
+- **The asset leaves escrow by `claim_core_prize` or `reclaim_core_prize`** (PIG-82): to the winner, or back to the creator, and to nobody else (below). Nothing closes the Raffle yet (PIG-153).
 - **The Raffle is the escrow.**
   - A Core asset has no token account. mpl-core keeps an asset's owner in the asset's own account, and the create has it write the Raffle's address there: mpl-core's `TransferV1`, signed by the creator (prize escrow §4).
   - Only the program signs for a Raffle. So nobody moves or burns the asset from then on: not the creator, and not the update authority of its collection.
@@ -503,12 +512,13 @@ Anchor does the first seven before the program runs, as for `create_raffle`. Fro
   - The asset is frozen: error 9. Thawed, it is a prize.
   - The royalties of its collection refuse the transfer: error 9. A rule set lists the programs that an asset may move between, or may not. mpl-core asks it about the program that owns the sender and about the one that owns the receiver: a creator's wallet is the system program's, and a Raffle is this program's. So an allow list has to name both, and a rule set that lets an asset into escrow lets it out to a wallet again (prize escrow §5).
 - **What the update authority of the collection can still do** (prize escrow §5, spec E-S10).
-  - It can block the prize, as a token's issuer can freeze an escrow. It can add an oracle that refuses a transfer, change the royalties' rule set, and move the asset into another collection of its own or out of any.
+  - It can block the prize, as a token's issuer can freeze an escrow: it can add an oracle that refuses a transfer, or change the royalties' rule set so that it refuses this program. The claim and the reclaim then fail until the block lifts (`claim_core_prize`, below).
+  - It can also move the asset into another collection of its own, or out of any. That blocks nothing: the claim and the reclaim pass the collection that the asset names by then, or none.
   - It can't take the prize. It moves and burns nothing, before or after any of that, and it gets no permanent delegate onto the asset or its collection.
   - That is what the mpl-core that mainnet runs today does, which the tests run: it takes an oracle only to refuse, and no lifecycle hook at all. An mpl-core that took a plugin which approves a transfer would let whoever adds one take an escrowed asset (section 9).
   - So the authority vouches for a Core collection's update authority when it lists the collection, as it does for a token's issuer (registries §7c). For Piggy Gang that is the team's own key.
 - **A collection is read at every create,** and not when it is listed. One that gains an external plugin admits no further prize, and the raffles that hold its assets run on.
-- **An asset sent to a Raffle's address isn't its prize.** A Raffle's address is known before the raffle exists, and anyone can make it an asset's owner. The prize is the asset the create names, which its creator signs over. Nothing moves any other asset out again (section 9).
+- **An asset sent to a Raffle's address isn't its prize.** A Raffle's address is known before the raffle exists, and anyone can make it an asset's owner. The prize is the asset the create names, which its creator signs over. Nothing moves any other asset out again (`claim_core_prize`, below).
 - **The creator pays 19,991,200 lamports** at today's rate: 4,475,480 for the Raffle, and the draw fee ([account model](account-model.md), section 3). That is a token prize's cost less the escrow's rent. What it pays must leave the creator empty or with an account's own minimum, as for `create_raffle`.
 - **It fits one transaction.**
   - `create_core_raffle`'s data is 72 to 330 bytes: `create_raffle`'s without the amount.
@@ -674,8 +684,8 @@ It emits `EntriesClaimed`, with the NFTs it entered, the range it added, how muc
 - **The accounts it writes are passed as writable:** the wallet, the raffle and the position.
   - Where the position exists, one of them that isn't fails with Anchor's `ConstraintMut`.
   - Where the position is still to be created, the system program is asked to create it. For a wallet or a position that the claim can't write, that fails in the runtime, with `PrivilegeEscalation` and no number.
-- **A claim's accounts stay open for now** (PIG-82, PIG-147).
-  - A raffle takes entries until its end, `request_draw` then requests its draw, and `fulfill_draw` records its winner (below). No instruction moves a prize or closes an entry account: `claim_prize` and `reclaim_prize` are PIG-82, and `close_entry_accounts` is PIG-147.
+- **A claim's accounts stay open for now** (PIG-147).
+  - A raffle takes entries until its end, `request_draw` then requests its draw, `fulfill_draw` records its winner, and the winner claims the prize, or anyone returns it to the creator (below). No instruction closes an entry account: `close_entry_accounts` is PIG-147.
   - So this build still isn't one to deploy (`create_raffle`, above). An entrant's rent would stay in its position and its receipts until a program that closes them is deployed in its place.
 - **A claim is checked against the raffle's own rules** (spec D14, E-A2). The raffle copied `Config`'s three rules when it was created. A claim reads those, and nothing of `Config` but the pause flag. Rules that the authority changes afterwards reach the raffles created after the change: an NFT that was a Piggy stays one in a raffle that exists, and one that became a Piggy isn't one there.
 - **The claim names each NFT's rule** (holder-proof §5).
@@ -807,7 +817,7 @@ Anchor does the first three before the program runs. From 4 on the checks are th
 - **A draw opens at the raffle's end, for a raffle with an entry** (spec §7, E-D1, E-D3).
   - The end is `end_ts`, to the second: the second at which a claim is too late is the one at which a request is in time (spec E-E6).
   - Nothing lapses. A raffle whose draw nobody requested at its end is requested whenever somebody does, and `draw_requested_at` is the time of the request, not of the raffle's end.
-  - A raffle without an entry has nobody to draw. Its prize returns to its creator instead, which is `reclaim_prize`'s (PIG-82). The two never both apply: one entry draws, and none reclaims (spec R17).
+  - A raffle without an entry has nobody to draw. Its prize returns to its creator instead, which is `reclaim_prize`'s (below). The two never both apply: one entry draws, and none reclaims (spec R17).
 - **A raffle's draw opens once** (spec E-D3).
   - The first request moves the raffle to Drawing, and only an Active raffle takes one. A raffle that is Drawn, Settled or Cancelled takes no request: `InvalidTransition`.
   - A second request finds the raffle Drawing, and fails with `VrfRequestTooRecent` until the retry timeout has passed since the first, whatever slot it names. It costs the vault nothing.
@@ -879,7 +889,8 @@ Anchor does the first three before the program runs. From 4 on the checks are th
   - A later request is where a vault runs short: the request it replaces still holds its whole rent. At the create's prices the vault pays for two later requests, and the creator sends the vault what a third costs.
 - **What follows a request** (PIG-146, PIG-152, PIG-82, PIG-147).
   - A raffle that is Drawing waits for ORAO's answer, and `fulfill_draw` then records its winner (below). Where the answer doesn't come, a later request asks again, and seven days after the first request the authority can cancel the raffle as stuck (`cancel_raffle`, below).
-  - No instruction moves a prize or closes an entry account yet. So this build still isn't one to deploy (`create_raffle`, above).
+  - Once it is Drawn, its winner claims the prize within the claim window, and anyone returns it to the creator after that. A cancelled raffle's prize goes back too (below).
+  - No instruction closes an entry account yet. So this build still isn't one to deploy (`create_raffle`, above).
 - **It fits one transaction.**
   - `request_draw`'s data is 16 bytes: the discriminator and the slot.
   - A request as anyone sends it, with the sender paying the fee, is 517 bytes of the 1,232 a transaction has, and 569 with a priority fee: the program's address takes the previous request's place.
@@ -953,7 +964,7 @@ Anchor does the first two before the program runs. From 3 on the checks are the 
   - The raffle's positions are the program's accounts of `EntryPosition`'s discriminator with the raffle at offset 9 ([account model](account-model.md), section 4). The winner's is the one whose ranges hold the entry. The indexer knows it from the `wallet` and the `range` of each `EntriesClaimed`.
 - **A raffle has one winner.** Only a raffle that is Drawing moves to Drawn, so a second `fulfill_draw` fails with `InvalidTransition`, whatever it passes. So does one for a raffle whose draw isn't requested yet, and one for a raffle that is Settled or Cancelled.
 - **A pause doesn't block it** (section 5). ORAO's answer is out once its authorities give it, and anyone can read it. An answer that is out stands: nobody can hold the winner back, the authority included, and wait for a break-glass cancel to take the raffle (PIG-152).
-- **The claim window opens.** `drawn_at` is the cluster time of this instruction, and the winner has `CLAIM_WINDOW_SECS` from then on to claim the prize (PIG-82). The window counts from the draw and not from the raffle's end: a draw can finish long after the end ([account model](account-model.md), section 7).
+- **The claim window opens.** `drawn_at` is the cluster time of this instruction, and the winner has `CLAIM_WINDOW_SECS` from then on to claim the prize (`claim_prize`, below). The window counts from the draw and not from the raffle's end: a draw can finish long after the end ([account model](account-model.md), section 7).
 - **It moves no lamports.** ORAO's answer shrank the request account to 137 bytes, and returned the rent it no longer needs to the vault, the request's client (`request_draw`, above).
 - **It fits one transaction.**
   - `fulfill_draw`'s data is 8 bytes: the discriminator, and no argument.
@@ -1006,7 +1017,7 @@ Anchor does the first five before the program runs: the fourth is the program's 
 - **Before its draw is requested, a raffle is cancelled at any time** (spec E-A1).
   - Live, with entries claimed or without, or ended and waiting for its request. The raffle is Cancelled, and takes no claim, no request and no answer from then on.
   - Its entries are void: nobody wins. They stay counted in `total_entries` and in the positions, and their accounts stay open for `close_entry_accounts`, which returns their rent (PIG-147).
-  - The prize stays in escrow, for `reclaim_prize` to return to the creator (PIG-82), and the draw fee in the vault, for `close_raffle` (PIG-153).
+  - The prize stays in escrow, for `reclaim_prize` to return to the creator at any time, and the raffle stays Cancelled (below). The draw fee stays in the vault, for `close_raffle` (PIG-153).
   - The reason is the authority's to give: `PrizeDefect`, `RulesDefect`, `EntriesCompromised` or `Other`. It is a code, which the app words (spec §12): nothing free-form goes on the chain.
   - An ended raffle whose draw can't be requested, under a pause or with a vault that nobody tops up, is cancelled the same way ([account model](account-model.md), section 7).
 - **Once its draw is requested, a raffle has randomness in flight, and isn't cancelled** (spec E-D7).
@@ -1030,9 +1041,247 @@ Anchor does the first five before the program runs: the fourth is the program's 
   - A caller passes the authority, which signs, and the raffle, with the reason, and for the break-glass cancel ORAO's request account for the raffle's `vrf_seed`: `pda::vrf_request` in Rust, and `findVrfRequestPda` in TypeScript.
   - The IDL gives `Config`'s address, which the `…Async` builder derives, and the builders place the event authority and the program. The raffle's seeds are its own fields, which a builder can't read. A builder that isn't given the request account places the program's address there.
 
+### claim_prize
+
+Pays a raffle's prize, a token, to its winner, and moves the raffle to Settled. The winner sends it, within the claim window. It takes no argument.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `winner` | yes | yes | `Raffle.winner`. It pays the rent of its token account for the prize, where it has none. |
+| 1 | `raffle` | yes | no | The `Raffle` whose prize is claimed, at `[b"raffle", creator, nonce]` of its own creator and nonce |
+| 2 | `prize_mint` | no | no | The prize: the mint at the raffle's `prize_mint` |
+| 3 | `escrow` | yes | no | The Raffle's associated token account for the mint |
+| 4 | `winner_token` | yes | no | The winner's associated token account for the mint, where the prize goes. Created here, unless it exists. |
+| 5 | `token_program` | no | no | The classic SPL Token program |
+| 6 | `associated_token_program` | no | no | |
+| 7 | `system_program` | no | no | |
+| 8 | `event_authority` | no | no | The event authority |
+| 9 | `program` | no | no | The raffles program |
+
+**It fails** at the first of these that holds, in this order:
+
+1. with Anchor's error for an account that isn't what its row says (section 1): `winner` didn't sign, the account at `raffle` isn't a `Raffle` of the program's, the one at `prize_mint` isn't a mint of the classic Token program, there is no token account at `escrow`, or one of the three programs is another.
+2. while the winner has no token account for the prize, which Anchor creates first:
+    1. with the system program's error 1, "insufficient funds", when the signer can't pay the rent of one.
+    2. in the runtime, with `MissingAccount` and no number, when `winner_token` isn't at the associated address of the signer and the mint, or `prize_mint` isn't the raffle's: the Associated Token program is asked for an account that the claim didn't bring. With `PrivilegeEscalation`, when `winner` or `winner_token` isn't passed as writable.
+3. once the winner has one: with Anchor's `ConstraintTokenMint` or `ConstraintTokenOwner`, unless the token account in `winner_token`'s place is of the mint and the signer's, then with `AccountNotAssociatedTokenAccount`, unless it is the associated one, and with `ConstraintMut`, unless it is passed as writable.
+4. with Anchor's `ConstraintMut`, unless `winner` is passed as writable.
+5. with Anchor's `ConstraintSeeds`, unless `raffle` is at the address of its own creator and nonce, and then with `ConstraintMut`, unless it is passed as writable.
+6. with Anchor's `ConstraintAddress`, unless `prize_mint` is the raffle's `prize_mint`.
+7. with Anchor's `ConstraintTokenOwner`, unless the token account at `escrow` is the Raffle's, then with `ConstraintAssociated`, unless it is the associated one, and with `ConstraintMut`, unless it is passed as writable.
+8. with `EscrowKindMismatch`, unless the raffle's prize is a token. No raffle of the program's reaches this with a Core asset: the account at its `prize_mint` is an asset, which fails 1.
+9. with `InvalidTransition`, unless the raffle is Drawn: its draw isn't done, its prize is out, or it is cancelled (spec E-S3).
+10. with `NotWinner`, unless `winner` is the raffle's `winner` (spec E-S4).
+11. with `ClaimWindowClosed`, from the raffle's claim expiry on: `drawn_at` and `CLAIM_WINDOW_SECS` (spec D5, E-S1).
+12. with the Token program's error 17, "account is frozen", when the escrow or the winner's token account is (spec E-S10).
+
+Anchor does the first seven before the program runs: it reads the accounts, creates the winner's token account at the signer's cost unless it exists, and checks the rest. So a signer that can't pay for the account gets the system program's error whatever the program itself would refuse, `NotWinner` included. From 8 on the checks are the program's own, and 12 is the Token program's.
+
+**It writes** the raffle: the state Settled, and `prize_out`. Nothing else of the raffle changes: its winner stays. It moves everything that the escrow holds to the winner's token account, which it creates unless it exists, and emits `PrizeClaimed`, with the amount it moved.
+
+- **The winner claims, and nobody else** (spec E-S4).
+  - The winner is the wallet of the position whose ranges held the winning entry (`fulfill_draw`, above), and the claim's signer has to be it. Another wallet fails with `NotWinner`: another entrant, a stranger, the raffle's creator, the authority.
+  - A winner that can't sign never claims: a program's address that signs for nothing, or a key that is lost. Its prize goes back to the creator once the claim window has closed (spec E-S2). No instruction gives a prize to anyone else, the authority's included.
+  - A Squads vault that won signs the claim inside its vault transaction, as it signed its claim of entries.
+- **The claim window is 30 days from the draw** (spec D5, E-S1).
+  - The winner claims before `drawn_at` and `CLAIM_WINDOW_SECS`: `Raffle::claim_expires_at`. The window counts from the draw and not from the raffle's end, so a draw that finished late leaves its winner the whole window ([account model](account-model.md), section 7).
+  - The last second before claim expiry is the claim's, and from expiry on the prize is `reclaim_prize`'s: each second belongs to one of the two.
+  - Nothing is drawn again (spec D5).
+  - A pause moves no time: the window runs on under one, and the claim is open (section 5).
+- **The prize goes to the winner's associated token account, and to no other account** (spec E-S5).
+  - The claim takes no destination. The account is the one the IDL derives from the winner and the mint, and Anchor refuses any other: the claim can't be talked into paying someone else. The winner moves the prize on from there, if it wants it elsewhere.
+  - The winner pays for that account where it has none: Anchor creates it, with the Associated Token program, before anything else is checked. At today's rent that is 1,488,440 lamports, the account's own, which the winner has back when it closes the account once it is empty ([account model](account-model.md), section 3). A winner that holds the token pays its fee and nothing else.
+  - Because Anchor creates the account first, a stranger's claim creates the stranger's own account before it fails, and a stranger that can't pay for it gets the system program's error 1 and not `NotWinner`. The instruction fails either way, and leaves nothing behind.
+- **Everything in the escrow goes.** That is the prize, and whatever anyone sent the escrow on top: `PrizeClaimed.amount` is what moved, at least `prize_amount`. The escrow stays, empty and the Raffle's, for `close_raffle` (PIG-153).
+- **Wrapped SOL arrives wrapped, with whatever was sent to its escrow.**
+  - A wrapped SOL escrow's tokens are the lamports it holds on top of its rent. Lamports that anyone sent it directly, past the Token program, count only once the Token program syncs the account, which anyone can ask for.
+  - So the claim has the Token program sync the escrow first, with its `SyncNative`: such lamports leave with the prize, and none stay behind.
+  - The winner's token account for the native mint holds the prize as lamports on top of its rent, and the winner has them when it closes the account.
+- **A prize is claimed once** (spec E-S3). The claim moves the raffle to Settled in the instruction that moves the prize. A second claim finds it Settled, and fails with `InvalidTransition`, also in the same transaction, which then fails whole. A reclaim finds the prize out: `PrizeOut`.
+- **A cancelled raffle's entries win nothing.** A raffle that is Cancelled has no winner, and is never Drawn: a claim fails with `InvalidTransition`, also for the wallet whose entry ORAO's answer would have drawn after a break-glass cancel.
+- **A frozen account holds the prize back** (spec E-S10).
+  - A token's issuer can freeze the escrow, or the winner's token account. The Token program then refuses the transfer, with its error 17, and the claim fails whole.
+  - The window runs on, and the same claim goes through once the issuer thaws the account. Nobody else can: the authority vouched for the issuer when it listed the mint (registries §7c).
+  - A prize that never moves stays in escrow, and the entrants' rent waits for the backstop, not for the prize ([account model](account-model.md), section 7).
+- **It reads no `Config`,** and no pause guard holds it back (spec §10, D13).
+- **It fits one transaction.**
+  - `claim_prize`'s data is 8 bytes: the discriminator, and no argument.
+  - A claim as the winner sends it, paying its fee, is 443 bytes of the 1,232 a transaction has, and 495 with a priority fee.
+- **Its compute is searches for two addresses.**
+  - In the tests a claim used about 36,900 compute units with every address found at the first try, the winner's token account created and the two instructions of a priority fee included.
+  - A search for a bump tries 255 first, and each further try costs 1,500 units. Anchor searches for the escrow's address once. It searches for the winner's token account's address once where the account exists, and between it and the Associated Token program three times where the claim creates it, as the create does for the escrow.
+  - An instruction has 200,000 units by default. Above 50,000, well above what the tests see, that leaves room for 100 further tries. A sender sets a limit all the same, since the priority fee is charged on it: what a simulation used, plus 10%.
+- **The clients place seven of its accounts, and the caller three.** A caller passes the winner, which signs, the raffle and its `prize_mint`. The IDL derives the escrow and the winner's token account from them, and gives the three programs. The builders place the event authority and the program.
+
+### claim_core_prize
+
+Pays a raffle's prize, a Metaplex Core asset, to its winner: `claim_prize` for a prize that has no mint (spec D22). The winner comes to own the asset. It takes no argument.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `winner` | yes | yes | `Raffle.winner`. It comes to own the asset, and signs mpl-core's transfer as its payer. |
+| 1 | `raffle` | yes | no | The `Raffle` whose prize is claimed, at `[b"raffle", creator, nonce]` of its own creator and nonce |
+| 2 | `prize_asset` | yes | no | The prize: the Core asset at the raffle's `prize_mint`, which the Raffle owns |
+| 3 | `prize_collection` | no | no | Optional. The collection that the asset names when the claim runs, if it names one. |
+| 4 | `mpl_core_program` | no | no | Metaplex Core, `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d` |
+| 5 | `system_program` | no | no | |
+| 6 | `event_authority` | no | no | The event authority |
+| 7 | `program` | no | no | The raffles program |
+
+- **Accounts after these eight go to mpl-core,** with its transfer, as they came and never as signers. They are for mpl-core to hear an oracle on the asset or its collection, which takes the oracle's account (below). The IDL doesn't list them.
+
+**It fails** at the first of these that holds, in this order:
+
+1. with Anchor's error for an account that isn't what its row says (section 1): `winner` didn't sign, the account at `raffle` isn't a `Raffle` of the program's, or one of the two programs is another.
+2. with Anchor's `ConstraintMut`, unless `winner` is passed as writable.
+3. with Anchor's `ConstraintSeeds`, unless `raffle` is at the address of its own creator and nonce, and then with `ConstraintMut`, unless it is passed as writable.
+4. with Anchor's `ConstraintMut`, unless `prize_asset` is passed as writable, and then with `ConstraintAddress`, unless it is the raffle's `prize_mint`.
+5. with `EscrowKindMismatch`, unless the raffle's prize is a Core asset: a token's raffle has a mint there.
+6. with `InvalidTransition`, unless the raffle is Drawn (spec E-S3).
+7. with `NotWinner`, unless `winner` is the raffle's `winner` (spec E-S4).
+8. with `ClaimWindowClosed`, from the raffle's claim expiry on (spec D5, E-S1).
+9. with mpl-core's error, when the asset doesn't move: 25, `MissingCollection`, when the asset names a collection and the claim passes none; 19, `InvalidCollection`, when it passes another; 34, `MissingExternalPluginAdapterAccount`, when an oracle on the asset or its collection has a say in a transfer and its account isn't among the accounts after the claim's own; and 9, `InvalidAuthority`, when that oracle refuses the transfer, or the rule set of the collection's royalties does (spec E-S10).
+
+Anchor does the first four before the program runs. From 5 on the checks are the program's own, and 9 is mpl-core's.
+
+**It writes** the raffle as `claim_prize` does: the state Settled, and `prize_out`. It has mpl-core make the winner the asset's owner, and emits `PrizeClaimed`, with an amount of 1.
+
+- **It is `claim_prize` in everything but the prize.** `Raffle::claim_prize` checks both: the escrow, the state, the winner and the window, in that order. The window, who may claim and what a claim is once are that instruction's, and the event is `PrizeClaimed` for both.
+- **The winner comes to own the asset, and nobody else** (spec E-S5).
+  - mpl-core's `TransferV1` moves it, which the program signs as the Raffle, the asset's owner: with `[b"raffle", creator, nonce]` and the Raffle's `bump` (prize escrow §4). Its new owner is the claim's signer.
+  - mpl-core moves the asset and changes nothing else of it. A plugin of the owner's passes to the winner with the asset, as it passed to the Raffle at the create.
+  - The winner signs mpl-core's transfer as its payer. mpl-core takes no fee and creates nothing for it, so the winner pays its transaction's fee and nothing else.
+- **The collection is the one the asset names now, or none.**
+  - The update authority of the collection can have moved the asset since the create, into another collection or out of any (prize escrow §5). The Raffle doesn't store the collection: the caller reads the asset's update authority, and passes the collection it names, or none for an asset of no collection.
+  - mpl-core checks it: the claim fails with 25 where the asset names a collection and none is passed, and with 19 where another is.
+- **An oracle holds the prize back while it refuses** (spec E-S10, prize escrow §5).
+  - The update authority can put an oracle on the asset, or on its collection, after the create. mpl-core then asks the oracle about every transfer, and refuses the transfer when the oracle does: 9.
+  - mpl-core also refuses a transfer whose oracle's account it isn't given: 34. So the claim passes the accounts after its own on to mpl-core. The caller appends the oracle's account, and an oracle that lets the asset go doesn't hold it.
+  - The window runs on while an oracle refuses, and the claim goes through once it passes, or once it is gone. A rule set of the collection's royalties that refuses this program blocks the claim the same way, with 9.
+- **Only the prize leaves the Raffle.** The asset is the raffle's `prize_mint`: another account in its place fails with Anchor's `ConstraintAddress`. Anyone can make a Raffle's address an asset's owner, and nothing moves such an asset out again: the program signs the prize out, and nothing else (section 8).
+- **Nothing freezes an asset in escrow.** The create refused a permanent freeze delegate, and an owner's freeze delegate passed to the Raffle, which hands out nothing (`create_core_raffle`, above). A collection's oracle and its rule set are what can block one.
+- **It fits one transaction.**
+  - `claim_core_prize`'s data is 8 bytes: the discriminator, and no argument.
+  - A claim as the winner sends it, paying its fee, is 377 bytes of the 1,232 a transaction has, and 429 with a priority fee. An oracle's account adds 33 bytes.
+- **Its compute is mpl-core's transfer.** In the tests it used about 21,200 compute units, the two instructions of a priority fee included. Nothing is searched for: the raffle has its own bump. An instruction has 200,000 units by default, which covers it.
+- **The clients place four of its accounts, and the caller four.** A caller passes the winner, which signs, the raffle, the asset, which is the raffle's `prize_mint`, and the collection that the asset names, or none: a builder that isn't given one places the program's address there. The caller appends an oracle's account to the instruction that a builder returns.
+
+### reclaim_prize
+
+Returns a raffle's prize, a token, to the raffle's creator. Anyone sends it: once the raffle has ended without an entry, once its winner's claim window has closed, or once the raffle is cancelled. It takes no argument.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `caller` | yes | yes | Anyone. It pays the rent of the creator's token account for the prize, where that has none. |
+| 1 | `raffle` | yes | no | The `Raffle` whose prize goes back, at `[b"raffle", creator, nonce]` of its own creator and nonce |
+| 2 | `creator` | no | no | `Raffle.creator`: where the prize goes |
+| 3 | `prize_mint` | no | no | The prize: the mint at the raffle's `prize_mint` |
+| 4 | `escrow` | yes | no | The Raffle's associated token account for the mint |
+| 5 | `creator_token` | yes | no | The creator's associated token account for the mint, where the prize goes. Created here, unless it exists. |
+| 6 | `token_program` | no | no | The classic SPL Token program |
+| 7 | `associated_token_program` | no | no | |
+| 8 | `system_program` | no | no | |
+| 9 | `event_authority` | no | no | The event authority |
+| 10 | `program` | no | no | The raffles program |
+
+**It fails** at the first of these that holds, in this order:
+
+1. with Anchor's error for an account that isn't what its row says (section 1): `caller` didn't sign, the account at `raffle` isn't a `Raffle` of the program's, the one at `prize_mint` isn't a mint of the classic Token program, there is no token account at `escrow`, or one of the three programs is another.
+2. while `creator` has no token account for the prize, which Anchor creates first: with the system program's error 1, "insufficient funds", when the caller can't pay the rent of one, and in the runtime, with `MissingAccount` or `PrivilegeEscalation`, as for `claim_prize`.
+3. once it has one: with Anchor's `ConstraintTokenMint` or `ConstraintTokenOwner`, unless the token account in `creator_token`'s place is of the mint and `creator`'s, then with `AccountNotAssociatedTokenAccount`, unless it is the associated one, and with `ConstraintMut`, unless it is passed as writable.
+4. with Anchor's `ConstraintMut`, unless `caller` is passed as writable.
+5. with Anchor's `ConstraintSeeds`, unless `raffle` is at the address of its own creator and nonce, and then with `ConstraintMut`, unless it is passed as writable.
+6. with Anchor's `ConstraintAddress`, unless `creator` is the raffle's `creator`, and then unless `prize_mint` is the raffle's `prize_mint`.
+7. with Anchor's `ConstraintTokenOwner`, unless the token account at `escrow` is the Raffle's, then with `ConstraintAssociated`, unless it is the associated one, and with `ConstraintMut`, unless it is passed as writable.
+8. with `EscrowKindMismatch`, unless the raffle's prize is a token, as for `claim_prize`.
+9. with `PrizeOut`, once the prize has left escrow: it was claimed, or reclaimed before (prize escrow §6).
+10. with `InvalidTransition`, while the raffle is Drawing: its draw is in flight.
+11. for a raffle that is Active:
+    1. with `RaffleNotEnded`, while the cluster time is before its `end_ts` (spec E-D1).
+    2. with `RaffleHasEntries`, when its `total_entries` isn't zero (spec R17).
+12. for a raffle that is Drawn: with `ClaimWindowOpen`, until its claim expiry (spec E-S1).
+13. with the Token program's error 17, "account is frozen", when the escrow or the creator's token account is (spec E-S10).
+
+Anchor does the first seven before the program runs, the creator's token account first. So a `creator` that isn't the raffle's fails at 3, where the token account passed isn't its own, and else at 6. And where the creator has closed its token account, a caller that can't pay for another gets the system program's error 1 before the program reads `prize_out`, whether the prize is out or not: only a caller that can pay is told `PrizeOut`. From 8 on the checks are the program's own, and 13 is the Token program's.
+
+**It writes** the raffle: `prize_out`, and for a raffle that is Active or Drawn the state Settled. A cancelled raffle stays Cancelled. Nothing else of the raffle changes: a Drawn raffle keeps its winner. It moves everything that the escrow holds to the creator's token account, which it creates unless it exists, and emits `PrizeReclaimed`, with the caller, the state the raffle is then in and the amount it moved.
+
+- **Anyone reclaims, and the prize goes to the creator and nowhere else** (spec D21, E-S11).
+  - The signer is anyone. The creator is the raffle's own `creator`, and the account the prize goes to the creator's associated one, which the IDL derives: a caller can't name another.
+  - So the crank returns every prize that has to go back, and no raffle waits for its creator to come back (PIG-158). A DAO Drop's prize goes back to the vault that created the raffle without a proposal: the vault signs nothing (section 7).
+  - The caller gains nothing by it, and pays its transaction's fee. Where the creator's token account is gone, the caller pays its rent too: 1,488,440 lamports at today's rent, which the creator has back when it closes the account (prize escrow §2).
+- **A raffle that ended without an entry** (spec E-D1).
+  - Its prize goes back from its `end_ts` on, to the second: the second at which a claim of entries is too late is the one at which the reclaim is in time. Before it, the raffle still takes entries, and the reclaim fails with `RaffleNotEnded`.
+  - A raffle that ended with an entry has its prize drawn instead, and the reclaim fails with `RaffleHasEntries`. One entry draws, and none reclaims: `request_draw` takes the one, and the reclaim the other (spec R17).
+  - The raffle is Settled with no winner.
+- **A prize that its winner didn't claim** (spec E-S1, E-S2).
+  - It goes back from the raffle's claim expiry on, to the second. Until then it is the winner's, and the reclaim fails with `ClaimWindowOpen`, whoever asks: the creator included.
+  - The raffle is Settled, and keeps its `winner`: a `PrizeReclaimed` after its `WinnerDrawn` is what tells this reclaim from a claim ([events](events.md), section 5). Nothing is drawn again (spec D5).
+- **A cancelled raffle's prize** (spec E-A1, E-D5). It goes back at any time after the cancel, before the draw or as stuck, and the raffle stays Cancelled, with its reason: `PrizeReclaimed.state` says so.
+- **A raffle that is Drawing keeps its prize.** Its randomness is in flight: the prize waits for the draw, or for the break-glass cancel. The reclaim fails with `InvalidTransition`.
+- **A prize leaves escrow once** (prize escrow §6).
+  - Each claim and each reclaim sets `prize_out`. The reclaim checks it before the raffle's state, so every reclaim of a prize that is out fails with `PrizeOut`: a second reclaim of a cancelled raffle, which stays Cancelled, a reclaim after the claim, and one after a reclaim.
+  - The crank takes `PrizeOut` to mean that somebody else settled the raffle. It reads `prize_out` before it sends a reclaim, all the same: a caller that can't pay for the creator's token account, where the creator has closed it, gets the system program's error 1 first, for a prize that is out as for one that isn't.
+- **The creator is the raffle's, whatever the registry says.** A creator removed from the registry since the create gets its prize back like any other: the raffle keeps no reference to its entry (spec E-C6). So does a creator whose key leaked: registries §7e has why such a raffle isn't cancelled.
+- **Everything in the escrow goes,** as for `claim_prize`: the prize, and whatever anyone sent the escrow on top. The escrow stays, empty, for `close_raffle`.
+- **It reads no `Config`,** and no pause guard holds it back (spec §10, D13).
+- **A frozen account holds the prize back** (spec E-S10). The issuer can freeze the escrow, or the creator's token account, and the reclaim fails with the Token program's error 17 until it thaws the account. A raffle that is Drawn and whose prize never moves stays Drawn, and its entry accounts close at the backstop ([account model](account-model.md), section 7).
+- **It fits one transaction.**
+  - `reclaim_prize`'s data is 8 bytes: the discriminator, and no argument.
+  - A reclaim as anyone sends it, paying its fee, is 476 bytes of the 1,232 a transaction has, and 528 with a priority fee.
+- **Its compute is searches for two addresses, as a claim's.** In the tests a reclaim used about 20,600 compute units with every address found at the first try and the creator's token account there, the two instructions of a priority fee included. Anchor searches for the escrow's address once, and for the creator's token account's once where it exists, and three times with the Associated Token program where the reclaim creates it. An instruction has 200,000 units by default, which leaves room for 100 further tries above 50,000.
+- **The clients place seven of its accounts, and the caller four.** A caller passes itself, which signs, the raffle, its `creator` and its `prize_mint`. The IDL derives the escrow and the creator's token account from them, and gives the three programs. The builders place the event authority and the program.
+
+### reclaim_core_prize
+
+Returns a raffle's prize, a Metaplex Core asset, to the raffle's creator: `reclaim_prize` for a prize that has no mint (spec D22). Anyone sends it, in the same three cases. It takes no argument.
+
+| # | Account | Writable | Signer | Is |
+| ---: | --- | --- | --- | --- |
+| 0 | `caller` | yes | yes | Anyone. It signs mpl-core's transfer as its payer. |
+| 1 | `raffle` | yes | no | The `Raffle` whose prize goes back, at `[b"raffle", creator, nonce]` of its own creator and nonce |
+| 2 | `creator` | no | no | `Raffle.creator`: the asset's owner again |
+| 3 | `prize_asset` | yes | no | The prize: the Core asset at the raffle's `prize_mint`, which the Raffle owns |
+| 4 | `prize_collection` | no | no | Optional. The collection that the asset names when the reclaim runs, if it names one. |
+| 5 | `mpl_core_program` | no | no | Metaplex Core, `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d` |
+| 6 | `system_program` | no | no | |
+| 7 | `event_authority` | no | no | The event authority |
+| 8 | `program` | no | no | The raffles program |
+
+- **Accounts after these nine go to mpl-core,** with its transfer, as for `claim_core_prize`.
+
+**It fails** at the first of these that holds, in this order:
+
+1. with Anchor's error for an account that isn't what its row says (section 1): `caller` didn't sign, the account at `raffle` isn't a `Raffle` of the program's, or one of the two programs is another.
+2. with Anchor's `ConstraintMut`, unless `caller` is passed as writable.
+3. with Anchor's `ConstraintSeeds`, unless `raffle` is at the address of its own creator and nonce, and then with `ConstraintMut`, unless it is passed as writable.
+4. with Anchor's `ConstraintAddress`, unless `creator` is the raffle's `creator`.
+5. with Anchor's `ConstraintMut`, unless `prize_asset` is passed as writable, and then with `ConstraintAddress`, unless it is the raffle's `prize_mint`.
+6. with `EscrowKindMismatch`, unless the raffle's prize is a Core asset: a token's raffle has a mint there.
+7. with `PrizeOut`, once the prize has left escrow (prize escrow §6).
+8. with `InvalidTransition`, while the raffle is Drawing.
+9. for a raffle that is Active: with `RaffleNotEnded` before its `end_ts`, and then with `RaffleHasEntries` when it has an entry (spec E-D1, R17).
+10. for a raffle that is Drawn: with `ClaimWindowOpen`, until its claim expiry (spec E-S1).
+11. with mpl-core's error, when the asset doesn't move, as for `claim_core_prize`: 25, 19, 34 or 9 (spec E-S10).
+
+Anchor does the first five before the program runs. From 6 on the checks are the program's own, and 11 is mpl-core's.
+
+**It writes** the raffle as `reclaim_prize` does: `prize_out`, and the state Settled for a raffle that is Active or Drawn. It has mpl-core make `creator` the asset's owner again, and emits `PrizeReclaimed`, with an amount of 1.
+
+- **It is `reclaim_prize` in everything but the prize.** `Raffle::reclaim_prize` checks both: the escrow, the prize, the state and what the state asks. Who may reclaim, the three cases and a prize that leaves once are that instruction's, and the event is `PrizeReclaimed` for both.
+- **The creator owns the asset again, and nobody else** (spec D21). mpl-core's `TransferV1` moves it, signed by the program as the Raffle. Its new owner is `creator`, which has to be the raffle's own: the caller names nobody else.
+- **The caller pays nothing but its fee.** It signs mpl-core's transfer as its payer, which takes nothing for it. A Core prize has no token account to create again (prize escrow §2).
+- **The collection and an oracle are `claim_core_prize`'s.** The caller passes the collection that the asset names now, or none, and appends an oracle's account. An oracle that refuses holds the prize back from its creator as it does from a winner (spec E-S10).
+- **Only the prize leaves the Raffle,** as for `claim_core_prize`: another asset at the Raffle's address stays there.
+- **It fits one transaction.**
+  - `reclaim_core_prize`'s data is 8 bytes: the discriminator, and no argument.
+  - A reclaim as anyone sends it, paying its fee, is 410 bytes of the 1,232 a transaction has, and 462 with a priority fee. An oracle's account adds 33 bytes.
+- **Its compute is mpl-core's transfer.** In the tests it used about 22,000 compute units, the two instructions of a priority fee included. Nothing is searched for. An instruction has 200,000 units by default, which covers it.
+- **The clients place four of its accounts, and the caller five.** A caller passes itself, which signs, the raffle, its `creator`, the asset, which is its `prize_mint`, and the collection that the asset names, or none.
+
 ## 4. Arguments
 
-Borsh, little-endian, like the accounts. An instruction's data is its discriminator, then its arguments in the order its section gives them (section 3). The three below are the arguments that are structs. `create_raffle` takes two numbers in front of its `terms`, and `create_core_raffle` one. `claim_entries` takes one list of bytes, `rule_indexes`: its count as a `u32`, then a byte for each NFT. `request_draw` takes one number, `slot`: a `u64`, and `cancel_raffle` one byte, `reason`: a `CancelReason` (section 3).
+Borsh, little-endian, like the accounts. An instruction's data is its discriminator, then its arguments in the order its section gives them (section 3). The three below are the arguments that are structs. `create_raffle` takes two numbers in front of its `terms`, and `create_core_raffle` one. `claim_entries` takes one list of bytes, `rule_indexes`: its count as a `u32`, then a byte for each NFT. `request_draw` takes one number, `slot`: a `u64`, and `cancel_raffle` one byte, `reason`: a `CancelReason` (section 3). The claims and the reclaims of a prize take no argument: their data is their discriminator.
 
 ### ConfigSettings
 
@@ -1133,7 +1382,7 @@ A create checks the terms against `Config`'s settings as they are when it runs, 
 | `request_draw`, a later request included | Blocked | PIG-83, PIG-152 |
 | `fulfill_draw` | Open | PIG-146 |
 | `cancel_raffle`, the break-glass cancel included | Open | PIG-152 |
-| `claim_prize`, `reclaim_prize` | Open | PIG-82 |
+| `claim_prize`, `claim_core_prize`, `reclaim_prize`, `reclaim_core_prize` | Open | PIG-82 |
 | `close_entry_accounts`, `close_raffle` | Open | PIG-147, PIG-153 |
 | The authority's other instructions, these eight among them | Open | |
 
@@ -1153,7 +1402,7 @@ A create checks the terms against `Config`'s settings as they are when it runs, 
 | A `CreatorEntry` | The two creates, for a creator that isn't the authority | Raffles created from then on (spec E-C6) |
 | A `PrizeEntry` | `create_raffle` for a token, and `create_core_raffle` for a Core asset | Raffles created from then on (spec E-C7) |
 
-A raffle that exists is checked against its own copy and never against `Config`, so no update can change the rules of a raffle that is running: `claim_entries` reads a raffle's membership rules and its cap from the raffle, `request_draw` reads the pause flag and nothing else of `Config`, `fulfill_draw` reads nothing of it, and `cancel_raffle` its authority (section 3). Nor does a raffle keep a reference to the entries that admitted its creator and its prize: removing either changes nothing for it.
+A raffle that exists is checked against its own copy and never against `Config`, so no update can change the rules of a raffle that is running: `claim_entries` reads a raffle's membership rules and its cap from the raffle, `request_draw` reads the pause flag and nothing else of `Config`, `fulfill_draw` reads nothing of it, `cancel_raffle` its authority, and the claims and the reclaims of a prize nothing at all (section 3). Nor does a raffle keep a reference to the entries that admitted its creator and its prize: removing either changes nothing for it.
 
 ## 6. Errors
 
@@ -1161,10 +1410,10 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | ---: | --- | --- | --- |
 | 6000 | `InvalidRuleKind` | not a membership rule kind the program knows | `init_config`, `update_config` |
 | 6001 | `InvalidPrizeKind` | not a prize kind the program knows | `allowlist_add` |
-| 6002 | `InvalidEscrowKind` | not an escrow kind the program knows | No instruction yet |
-| 6003 | `InvalidRaffleState` | not a raffle state the program knows | `request_draw`, `fulfill_draw` and `cancel_raffle`, for a state byte that no instruction writes |
+| 6002 | `InvalidEscrowKind` | not an escrow kind the program knows | The claims and the reclaims of a prize, for an escrow kind byte that no instruction writes |
+| 6003 | `InvalidRaffleState` | not a raffle state the program knows | `request_draw`, `fulfill_draw`, `cancel_raffle` and the claims and the reclaims of a prize, for a state byte that no instruction writes |
 | 6004 | `InvalidCancelReason` | not a cancel reason the program knows | `cancel_raffle`, for a reason byte that is no `CancelReason` |
-| 6005 | `InvalidTransition` | the raffle can't move to that state from the one it is in | `request_draw` and `cancel_raffle`, for a raffle that is neither Active nor Drawing, and `fulfill_draw`, for one that isn't Drawing |
+| 6005 | `InvalidTransition` | the raffle can't move to that state from the one it is in | `request_draw` and `cancel_raffle`, for a raffle that is neither Active nor Drawing, `fulfill_draw`, for one that isn't Drawing, the two claims of a prize, for one that isn't Drawn, and the two reclaims, for one that is Drawing |
 | 6006 | `Unauthorized` | the signer isn't the authority this instruction takes | `update_config`, `set_authority`, `accept_authority`, the four registry instructions, and `cancel_raffle` |
 | 6007 | `InvalidInitializer` | the signer isn't the program's upgrade authority | `init_config` |
 | 6008 | `NoPendingAuthority` | no authority transfer is pending | `accept_authority` |
@@ -1209,7 +1458,7 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6047 | `EntryCapExceeded` | the claim has more NFTs than the wallet can still enter under the raffle's entry cap | `claim_entries` |
 | 6048 | `NftAlreadyEntered` | the NFT has already entered this raffle | `claim_entries` |
 | 6049 | `RaffleFull` | the raffle can't count another entry or entry account | `claim_entries` |
-| 6050 | `RaffleNotEnded` | the raffle hasn't ended: its entries are still open | `request_draw`, for a first request |
+| 6050 | `RaffleNotEnded` | the raffle hasn't ended: its entries are still open | `request_draw`, for a first request, and the two reclaims of a prize, for a raffle that is Active |
 | 6051 | `RaffleHasNoEntries` | the raffle has no entry to draw a winner from | `request_draw`. `fulfill_draw` too, for a raffle that is Drawing without an entry, which no instruction writes. |
 | 6052 | `SeedSlotNotRecent` | the slot named for the draw's seed isn't one of the most recent slots with a hash | `request_draw` |
 | 6053 | `VrfRequestExists` | the VRF request account for the draw's seed exists already | `request_draw` |
@@ -1219,6 +1468,12 @@ A raffle that exists is checked against its own copy and never against `Config`,
 | 6057 | `VrfRequestFulfilled` | the VRF request for the draw's latest seed is answered already | `request_draw` and the break-glass `cancel_raffle`, for a raffle whose latest request ORAO has answered |
 | 6058 | `DrawNotStuck` | the raffle's draw was requested less than the break-glass delay ago | `cancel_raffle`, for a raffle that is Drawing, before `BREAK_GLASS_DELAY_SECS` have passed since its first request |
 | 6059 | `CancelReasonMismatch` | the cancel reason isn't one for the raffle's state | `cancel_raffle`, for `DrawStuck` before the request, any other reason once Drawing, and `NotCancelled` |
+| 6060 | `EscrowKindMismatch` | the raffle escrows its prize another way than this instruction moves one | `claim_core_prize` and `reclaim_core_prize`, for a token's raffle. `claim_prize` and `reclaim_prize` too, for a raffle whose prize isn't a token, which no create writes with a mint. |
+| 6061 | `NotWinner` | the signer isn't the raffle's winner | `claim_prize` and `claim_core_prize` |
+| 6062 | `ClaimWindowClosed` | the winner's claim window has closed | `claim_prize` and `claim_core_prize`, from the raffle's claim expiry on |
+| 6063 | `PrizeOut` | the prize has left escrow already | `reclaim_prize` and `reclaim_core_prize`, once the prize was claimed or reclaimed |
+| 6064 | `RaffleHasEntries` | the raffle has entries, and its prize is for the winner of its draw | `reclaim_prize` and `reclaim_core_prize`, for a raffle that ended with an entry |
+| 6065 | `ClaimWindowOpen` | the winner's claim window hasn't closed yet | `reclaim_prize` and `reclaim_core_prize`, for a Drawn raffle before its claim expiry |
 
 An error's number is 6000 plus its place in `RaffleError`, and clients match on the number. A new error goes at the end.
 
@@ -1246,6 +1501,8 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 - **One vault transaction can hold several instructions.** Onboarding a partner is a `creator_add` and the `allowlist_add`s its prizes need (registries §7b), and rotating a creator's key is an add and a remove (registries §7f). Each instruction emits its event, in the order they ran.
 - **A vault needs a balance for what it creates:** `Config` in `init_config`, and an entry in each `creator_add` and `allowlist_add`. A remove returns its entry's rent, and the other instructions of the authority create no account. A rotation adds before it removes, so the vault pays the new entry's rent before it has the old one's back. Registries §6 starts the vault with about 0.2 SOL.
 - **A vault that creates raffles pays for those too:** the Raffle's rent, its escrow's and the draw fee in each `create_raffle`. `close_raffle` returns the rent, and what the draw left of the fee. It holds the prize in a token account of its own, and signs it over inside the vault transaction. A Core asset it owns itself: `create_core_raffle` costs it the Raffle's rent and the draw fee.
+- **A vault's raffle has its prize back without a proposal** (spec D21). A reclaim is anyone's to send, and pays the raffle's `creator` and nobody else: the crank, or anyone, returns a DAO Drop's prize to the vault that created the raffle, and the vault signs nothing. For a token it goes to the vault's associated token account, which the caller pays for where it is gone, and an asset becomes the vault's own again.
+- **A vault that wins claims as a proposal.** `claim_prize` takes the winner's signature, so a vault that entered and won signs its claim inside a vault transaction, which has to execute within the claim window.
 - **A vault cancels a raffle as one proposal:** `cancel_raffle` with its reason. The cancel itself creates no account and moves no lamports.
   - A vault transaction fixes its accounts when it is created. The break-glass cancel takes ORAO's account for the raffle's `vrf_seed`, and a later request that lands while the proposal waits for its approvals replaces that seed: the execution then fails with Anchor's `ConstraintSeeds`, and the transaction stays approved and unexecuted. The members propose again, with the new seed's account.
   - Anyone can ask again only once the retry timeout has passed, and only while the vault can pay, which it can for two later requests at the create's prices (section 3). Somebody who sends the vault what each further request costs can go on asking, every five minutes, and keep a proposal stale. The authority then pauses the program, which blocks every request and no cancel, cancels, and lifts the pause (section 5).
@@ -1359,6 +1616,17 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
 | The break-glass cancel and an answer that is out | "≥ 7 d stuck in Drawing" (spec E-D5). The account model left it to this issue. | Also the latest request unanswered: `VrfRequestFulfilled` otherwise | A raffle whose answer is out isn't stuck: anyone records its winner with `fulfill_draw`, the pause or not. Without this rule the authority could drop a winner that it had seen, as a pause that held answers back would let it (section 5). |
 | A cancel once Drawing, before the delay | "Not allowed once Drawing ... except the E-D5 timeout path" (spec E-D7) | `DrawNotStuck` before the delay, and `InvalidTransition` once Drawn or later | Two causes, two errors: the admin page can say when the break-glass cancel opens. |
 | Who cancels | "Admin" (spec §7), "the admin may cancel" (spec E-D5) | `Config.authority`, with `has_one`, and no pause guard | The authority's instructions all work so ([account model](account-model.md), section 9). A pause doesn't block a cancel (spec §10). |
+| A Core prize's claim and reclaim | `claim_prize` and `reclaim_prize` for both kinds, through `TransferV1` for an asset (prize escrow §4) | `claim_core_prize` and `reclaim_core_prize`, instructions of their own | As for the create (above): a token's take a mint, two token accounts and three programs, and Anchor checks each. The two of a kind share the payout, and all four the checks, `Raffle::claim_prize` and `Raffle::reclaim_prize`, and the events. |
+| Who reclaims | Anyone, with the destination fixed to `raffle.creator` (spec D21) | The same: `caller` signs, and `creator` is the raffle's own | As decided. Anchor refuses another creator, and another destination than its associated token account. |
+| Where a token prize goes | "An ATA of the winning wallet" (spec E-S5), the creator's ATA, with `init_if_needed` for the reclaim (prize escrow §2) | The associated token account of the winner or of the creator, which Anchor creates at the signer's cost unless it exists, for the claim too | A winner that never held the token has no account for it. The account and its rent are the winner's own. |
+| What a token's claim or reclaim moves | The prize | Everything in the escrow, which `amount` in the event says | Anyone can send the escrow tokens, and a token account with a balance doesn't close ([account model](account-model.md), section 9) |
+| The claim window's edge | "Within 30 d", and "after 30 d unclaimed" (spec §7, E-S1) | The claim before `drawn_at` and `CLAIM_WINDOW_SECS`, the reclaim from it on | Each second belongs to one of the two, as `end_ts` splits a claim of entries from a request |
+| A second claim, and a reclaim of a prize that is out | "State gate" (spec E-S3); `prize_out` stops a second reclaim of a cancelled raffle (prize escrow §6) | `InvalidTransition` for a claim. `PrizeOut` for a reclaim, checked before the state. | A claim takes a Drawn raffle and no other. One error for every prize that is out tells the crank that the raffle is done, whatever its state. |
+| The errors of a claim and a reclaim | "Reject" (spec E-S4), "after expiry" (spec E-S1), "entries = 0" (spec E-D1) | `NotWinner`, `ClaimWindowClosed`, `ClaimWindowOpen`, `RaffleHasEntries` and `PrizeOut`, with `RaffleNotEnded` again | One cause, one error: the raffle's page can say which |
+| An instruction for the other escrow | Unspecified | `EscrowKindMismatch`, which the program checks first. A token's instruction on a Core raffle fails in Anchor before that: the account at its `prize_mint` is no mint. | A Core instruction on a token's raffle would otherwise hand mpl-core a mint |
+| The collection in a Core claim or reclaim | "Each instruction takes it as an account, and mpl-core validates it" (prize escrow §4) | Optional: the one the asset names when the instruction runs, or none | The update authority can move the asset out of any collection (prize escrow §5). mpl-core refuses a collection that isn't the asset's, and a missing one where the asset names one. |
+| An oracle on an escrowed asset | "The prize is stuck, but can't be taken" (prize escrow §5) | Stuck while the oracle refuses. The accounts after the instruction's own go to mpl-core, the oracle's among them. | mpl-core refuses a transfer whose oracle's account it isn't given. Without them every oracle would hold the prize, one that lets it go included. |
+| An asset at a Raffle's address that isn't its prize | Unspecified. "PIG-82 and PIG-153 decide whether anything returns one" (this document, as PIG-142 left it) | Nothing returns it: only the raffle's `prize_mint` moves | The program signs as the Raffle for its prize and for nothing else. Whoever sent the Raffle an asset gave it away, as one gives away a token sent to any program's address. |
 
 ## 9. What the later issues have to keep true
 
@@ -1414,24 +1682,29 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - `CancelReason::cancels` says which reason fits which edge: `DrawStuck` the break-glass cancel, and the others but `NotCancelled` a cancel before the request. A new reason gets its place there.
   - A cancel leaves the prize, the vault and the entry accounts as they are. `reclaim_prize` and `close_entry_accounts` take it from there (below).
   - It emits `RaffleCancelled` after the raffle is written ([events](events.md), section 7).
-- **`reclaim_prize` and `close_entry_accounts` after a cancel (PIG-82, PIG-147).**
-  - A Cancelled raffle's prize goes back to its creator with `reclaim_prize`, once: it sets `prize_out`, and the raffle stays Cancelled (prize escrow §6). Its entry accounts close at once, for the wallets that paid for them.
+- **`close_entry_accounts` after a cancel (PIG-147).**
+  - A Cancelled raffle's entry accounts close at once, for the wallets that paid for them. Its prize goes back to its creator with `reclaim_prize`, once, which sets `prize_out` and leaves the raffle Cancelled (prize escrow §6). The closes don't wait for it.
   - After the break-glass cancel ORAO still has the raffle's pending requests. An answer that comes later returns the rent it frees to the vault, which `close_raffle` empties: one that comes after `close_raffle` lands at the vault's address, as for a drawn raffle ([account model](account-model.md), section 9).
 - **A Core prize's check, what landed (PIG-142) and has to stay.**
   - `PrizeEntry::admits_asset` is the whole of it. It reads the asset and the collection with mpl-core's own types, before mpl-core is called, and refuses what it can't read.
   - A release that moves to a later `mpl-core` crate goes through the plugins the crate gained. One that reaches an asset whoever owns it joins the three that `admits_asset` refuses. The unit tests put every plugin type on one side or the other, and fail on a new one.
   - `scripts/dump-fixtures.sh` brings mainnet's mpl-core, which is upgradeable, and Piggy Gang's collection with one of its pigs. The `create_core` tests run prize escrow §3 and §5 against that mpl-core: an owner's plugins pass to the new owner, a permanent delegate is taken only where an asset or a collection is created, and no external plugin approves a transfer. A test that fails after a new dump says which of them no longer holds. Section 3's "can block, can't take" has to be read again before that mpl-core is trusted with a prize.
-- **`claim_prize` and `reclaim_prize` for a Core prize (PIG-82).**
-  - `Raffle.escrow_kind` says which way a raffle's prize moves. A Core prize needs accounts of its own there too, as its create did.
-  - The asset moves by mpl-core's `TransferV1`, which the program signs as the Raffle, with `[b"raffle", creator, nonce]` and the Raffle's `bump`: to the winner, or to `Raffle.creator`, and to nobody else.
-  - The asset is `Raffle.prize_mint`. A Raffle can own other assets, which anyone sent to its address, and none of them is the prize.
-  - The collection is the one the asset names when the instruction runs, or none: the update authority can have moved the asset since the create (section 3). The Raffle doesn't store it, and mpl-core checks it (prize escrow §4).
-  - `TransferV1` takes a payer that signs. A Raffle holds data and can't be one, so the caller pays.
-  - The transfer out can fail where the transfer in didn't: an oracle was added, or the rule set changed (spec E-S10). The instruction then fails whole, and can run again once the block lifts.
-  - Both set `prize_out`, and the `amount` in their events is 1.
-  - With them the issue's acceptance can run: a pig from create to claim and from create to reclaim, on the clone of a mainnet pig and its collection that the create's tests escrow (prize escrow §7).
-- **`close_raffle` for a Core prize (PIG-153).** There is no escrow account to close. It requires `prize_out`: a Raffle closed while it owns its prize would lose it for good (prize escrow §6). An asset that isn't the prize has no way out of a Raffle's address either. PIG-82 and PIG-153 decide whether anything returns one.
-- **Programmable NFTs.** If they become prizes, the create moves them with Token Metadata's `TransferV1`, and `claim_prize` and `reclaim_prize` do the same (registries §11, Q1).
+- **The claims and the reclaims, what landed (PIG-82) and has to stay.**
+  - `Raffle::claim_prize` is the one place a claim is written, and the whole of what a claim asks of a raffle: the escrow, the state, the winner and the window, in that order. `Raffle::reclaim_prize` is the same for a reclaim: the escrow, the prize, the state, and what the state asks. Each moves an Active or a Drawn raffle to Settled through `Raffle::transition`, and sets `prize_out`. Nothing else writes the flag.
+  - A reclaim checks `prize_out` before the state, so every prize that is out gets one answer, `PrizeOut`, whatever the raffle's state. The crank relies on it. A cancelled raffle stays Cancelled, so the flag is all that stops its second reclaim.
+  - Each instruction moves the prize of its own escrow, and checks `Raffle.escrow_kind` for it, with `EscrowKindMismatch`. A Core prize has instructions of its own, as its create does.
+  - The destination is fixed by the raffle: its `winner` for a claim, which signs, and its `creator` for a reclaim, whoever signs (spec D21). Nobody chooses another, and no instruction of the authority's redirects a prize (spec E-S2).
+  - A token moves by the Token program's `TransferChecked`, signed as the Raffle, and everything in the escrow goes: `pay_out_tokens`, in `claim_prize.rs`, for both. A wrapped SOL escrow is synced first, so lamports sent to it past the Token program leave with the prize. It goes to the winner's or the creator's associated token account, which Anchor creates at the signer's cost unless it exists, and to no other account (spec E-S5). The escrow stays, empty, for `close_raffle`.
+  - A Core asset moves by mpl-core's `TransferV1`, signed as the Raffle with `[b"raffle", creator, nonce]` and its `bump`: `pay_out_asset`, in `claim_core_prize.rs`, for both. The asset is `Raffle.prize_mint`, and no other asset that the Raffle owns. The collection is the one the asset names when the instruction runs, or none, which mpl-core checks. The accounts after the instruction's own go to mpl-core as they came, and never as signers: mpl-core refuses a transfer whose oracle's account it isn't given.
+  - That holds for the mpl-core that mainnet runs, which reads an oracle's account and calls no other program for a transfer: it takes no lifecycle hook (`create_core_raffle`, above). An mpl-core that called a hook's program would call it inside a transfer that the Raffle signs, with accounts that the caller chose. The `create_core` tests fail on a dump of such an mpl-core, and the forwarding has to be read again with prize escrow §5 before it is trusted.
+  - `TransferV1` takes a payer that signs. A Raffle holds data and can't be one, so the signer is the payer: mpl-core takes nothing from it for a transfer.
+  - The claim window is `Raffle::claim_expires_at`, from `drawn_at`: the claim before it, and the reclaim from it on, to the second. `CLAIM_WINDOW_SECS` is a constant, so no setting changes it under a raffle that is Drawn (spec D5).
+  - Neither reads `Config`, and neither has a pause guard: funds-out is never gated (spec D13).
+  - A prize that can't move fails its instruction whole, which can run again once the block lifts (spec E-S10). The raffle stays as it was: a Drawn raffle stays Drawn, its reclaim stays open, and its entry accounts close at the backstop, `Raffle::backstop_at` (PIG-147).
+  - Each emits after the prize has moved ([events](events.md), section 7): `PrizeClaimed` or `PrizeReclaimed`, with what left the escrow, 1 for an asset.
+  - The `prize` tests run every way out of escrow for a token and for an asset, and a pig from create to claim and from create to reclaim on the clone of Piggy Gang's mainnet pig and its collection (prize escrow §7).
+- **`close_raffle` for a Core prize (PIG-153).** There is no escrow account to close. It requires `prize_out`: a Raffle closed while it owns its prize would lose it for good (prize escrow §6). An asset that isn't the prize has no way out of a Raffle's address either: PIG-82 returns none, since the program signs the prize out and nothing else (section 8). A Raffle that is closed leaves such an asset at its address for good, which PIG-153 can weigh.
+- **Programmable NFTs.** If they become prizes, the create moves them with Token Metadata's `TransferV1`, and the claim and the reclaim do the same (registries §11, Q1). A programmable NFT's mint is a token's mint, so such a prize gets an escrow kind of its own: `claim_prize` and `reclaim_prize` then refuse it with `EscrowKindMismatch`, and don't try a plain transfer.
 - **`claim_entries`, what landed (PIG-84, PIG-143) and has to stay.**
   - It calls `Config::require_not_paused` before every other check of its own, and reads nothing else of `Config`. It is open while `Raffle::is_live`.
   - Each NFT is checked against the raffle's own rule at its `rule_index`, and against no other. The cap is the raffle's own too, and so is the bonus.
@@ -1513,7 +1786,7 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - A claim's compute-unit limit comes from simulating it, plus 10%, and is 150,000 without a simulation (PIG-133 §4.4).
   - An error doesn't say which NFT of a claim failed. The page rechecks the batch on the chain before it rebuilds it (spec §6).
 - **The crank (PIG-75, PIG-160).**
-  - It requests the draw of each raffle that is Active, has ended by the cluster's clock and has an entry. One without an entry is `reclaim_prize`'s (PIG-82).
+  - It requests the draw of each raffle that is Active, has ended by the cluster's clock and has an entry. One without an entry is the reclaim's (below).
   - For a request it reads the SlotHashes sysvar at `processed`, names the newest slot there, makes the seed from that slot's hash, and passes ORAO's request account for the seed and the treasury that ORAO's network state names (section 3). It sends at once, with the blockhash of the same read: the slot is good for as long as that blockhash.
   - `InvalidTransition` says that somebody else requested the draw: it reads the raffle, and goes on. `SeedSlotNotRecent` says that the transaction landed too late, and `VrfRequestExists` that somebody asked ORAO for that seed: it builds the request again, with the newest slot.
   - A request that fails for want of lamports in the vault is no reason to retry. It reads the vault's balance, ORAO's fee and the two rents, and reports how much the vault is short of the fee, the request account's rent and its own minimum. The crank's key sends the vault nothing (section 3).
@@ -1525,6 +1798,11 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - `VrfRequestTooRecent` says that somebody asked again within the timeout: it reads the raffle, and waits for the new request's answer. `VrfRequestFulfilled` says that ORAO answered meanwhile: it sends `fulfill_draw`.
   - It alerts after a few requests without an answer. Asking again doesn't help where one of ORAO's authorities is down (PIG-114 §2.5): the break-glass cancel is the authority's, seven days after the first request.
   - The draw fee pays for two later requests at the create's prices. For a third, the vault is short: the crank reports what is missing, and the creator sends it (section 3).
+  - It returns every prize that has to go back, with `reclaim_prize` or `reclaim_core_prize` by the raffle's `escrow_kind` (prize escrow §2, PIG-158): a raffle that is Active with no entry from its `end_ts` on, one that is Drawn from its claim expiry on, and one that is Cancelled whose `prize_out` isn't set. For a Core prize it passes the collection that the asset names then, and the account of each oracle on the asset or its collection with a say in a transfer.
+  - `PrizeOut` says that somebody else returned the prize, or the winner claimed it: it reads the raffle, and goes on. `RaffleHasEntries` and `ClaimWindowOpen` are its own mistake: it reads the raffle again.
+  - It picks its raffles by `prize_out`, and doesn't count on `PrizeOut`: where the creator has closed its token account, a reclaim creates one before the program reads the flag. So the system program's error 1 says only that the crank's key can't pay for that account, whether the prize is out or not: it reads the raffle again, and reports its balance.
+  - A reclaim that fails in the Token program or in mpl-core is a prize that can't move (spec E-S10). It tries again on its next pass, alerts after a few, and never lets it hold another raffle back. A Drawn raffle's entry accounts close at the backstop all the same (PIG-147).
+  - Where the creator's token account for the prize is gone, its key pays the rent of a new one: 1,488,440 lamports at today's rent, from the ops budget (prize escrow §2).
 - **The raffle's page (PIG-73).**
   - It offers the request to anyone, for a raffle that ended with an entry and is still Active (spec E-D2). The request is the crank's, built in the browser: `getDrawSeed` and `findVrfRequestPda` are in the TypeScript client.
   - A wallet takes its time to sign. The slot that the request names is good for as long as its blockhash, so the page takes both from one read.
@@ -1532,6 +1810,9 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - Once ORAO has answered, it offers `fulfill_draw` to anyone, like the request (spec E-D2). It works out the winning entry with `getWinnerIndex`, and takes the position from the API's entries (architecture §5) or from the chain.
   - A raffle that is Drawn shows its winner and the request account, so that anyone can work out `winner_index` again from the randomness in it (spec §8).
   - A raffle that is Cancelled shows its reason, worded from `Raffle.cancel_reason` (spec §12, E-A1), and no claim, request or answer.
+  - A raffle that is Drawn offers its winner `claim_prize`, or `claim_core_prize` for a Core prize, until its claim expiry: `drawn_at` and `CLAIM_WINDOW_SECS`, which the page counts down (spec §12). The winner's associated token account is the destination, and the page says that a winner without one pays its rent: 1,488,440 lamports at today's rent, the account's own.
+  - It offers the reclaim to anyone where one is due: an ended raffle without an entry, a Drawn raffle past its claim expiry, and a cancelled raffle whose prize is still in escrow. The creator gets nothing by sending it itself, and the crank sends it anyway (spec D21).
+  - `NotWinner` says that the wallet isn't the winner, `ClaimWindowClosed` that the window has closed, `ClaimWindowOpen` that it hasn't, and `PrizeOut` that the prize has left. The Token program's error 17 and mpl-core's 9 say that the prize can't move for now (spec E-S10).
 - **The create page and `raffles-gm` (PIG-73, PIG-124, PIG-165, PIG-161).**
   - They pass the prize's `Mint` entry if the mint has one, and else the `Collection` entry of the collection that its metadata names, with the verified flag set.
   - The checks of section 3 are worth making before a create is signed: the wallet is the authority or has an entry, the entry exists, and the wallet holds the prize in the token account it names.
@@ -1557,10 +1838,11 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - A wallet that isn't the authority gets `Unauthorized` from an add only if it could pay the entry's rent. Otherwise the system program's error 1 comes first.
   - Before a Core collection is listed, registries §7c's vetting: who its update authority is, and that the collection has neither a permanent delegate nor an external plugin. `allowlist_add` checks neither, and `create_core_raffle` then refuses every asset of the collection.
   - Before a Core collection is named in a membership rule: who its update authority is, since that key makes Piggies, whether it has an `UpdateDelegate`, whose delegates make Piggies too, and that it has no permanent freeze or transfer delegate. `update_config` reads no collection, and neither does a claim (section 3).
-- **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5). An `EntriesClaimed` gives a claim's receipts and its range, and the wallet's allowance is the raffle's cap less the event's `entries_claimed`. A range's count less the event's `bonus_entries` is how many of its `nfts` are entries: the claim that completes the set past the cap has more NFTs than that. `RaffleCreated` has a raffle's title and description, which the index shows without the rules document. It is one event for both creates: `escrow_kind` says which, and `prize_mint` is the asset's address for a Core prize. A `DrawRequested` says that a raffle is Drawing, with its entries final at `total_entries`, and names the account that the winners page links as the draw's proof: `vrf_request`. One with `vrf_requests` above 1 asked again: its `vrf_seed` and `vrf_request` replace the earlier ones, and its `draw_requested_at` is the first's. A `WinnerDrawn` says that it is Drawn, with its winner, the winning entry and the randomness, and `drawn_at`, which the claim window counts from. A `RaffleCancelled` says that it is Cancelled, with the reason: the break-glass cancel is the one whose raffle had a `DrawRequested`, and its reason is `DrawStuck`.
+- **The indexer (PIG-119).** Config, authority and registry events mark a mirror stale, and the values come from the accounts: `Config`, and a scan for the two entry types by their discriminators ([events](events.md), section 5). An `EntriesClaimed` gives a claim's receipts and its range, and the wallet's allowance is the raffle's cap less the event's `entries_claimed`. A range's count less the event's `bonus_entries` is how many of its `nfts` are entries: the claim that completes the set past the cap has more NFTs than that. `RaffleCreated` has a raffle's title and description, which the index shows without the rules document. It is one event for both creates: `escrow_kind` says which, and `prize_mint` is the asset's address for a Core prize. A `DrawRequested` says that a raffle is Drawing, with its entries final at `total_entries`, and names the account that the winners page links as the draw's proof: `vrf_request`. One with `vrf_requests` above 1 asked again: its `vrf_seed` and `vrf_request` replace the earlier ones, and its `draw_requested_at` is the first's. A `WinnerDrawn` says that it is Drawn, with its winner, the winning entry and the randomness, and `drawn_at`, which the claim window counts from. A `RaffleCancelled` says that it is Cancelled, with the reason: the break-glass cancel is the one whose raffle had a `DrawRequested`, and its reason is `DrawStuck`. A `PrizeClaimed` says that it is Settled, with its prize at the winner's. A `PrizeReclaimed` says that its prize went back to the creator, and its `state` what the raffle is then: Settled, or still Cancelled ([events](events.md), section 5).
 - **The clients and a claim.** For `claim_entries` a caller passes the wallet and the raffle, and a builder places the wallet's position. The caller appends each NFT's accounts to the instruction that the builder returns, its receipt last and writable. Neither client knows of them: the IDL doesn't list what follows an instruction's own accounts. Both derive a receipt's address ([releases](releases.md), section 2).
 - **The clients and a request.** For `request_draw` a caller passes the raffle, ORAO's treasury and the request account, with the slot, and for a later request ORAO's request account for the raffle's `vrf_seed` as `vrf_previous_request`. Both clients make the seed and derive the request accounts from it, and a builder places the rest ([releases](releases.md), section 2).
 - **The clients and a cancel.** For `cancel_raffle` a caller passes the authority and the raffle, with the reason, and for the break-glass cancel ORAO's request account for the raffle's `vrf_seed`. A builder places `Config`, the event authority and the program ([releases](releases.md), section 2).
+- **The clients and a prize.** For `claim_prize` a caller passes the winner, the raffle and its `prize_mint`, and for `reclaim_prize` itself, the raffle, its `creator` and its `prize_mint`. The IDL derives the escrow and the token account the prize goes to. For the Core ones a caller passes the asset, which is the raffle's `prize_mint`, and the collection that the asset names, or none, and appends an oracle's account ([releases](releases.md), section 2).
 - **The clients and the draw's answer.** For `fulfill_draw` a caller passes the raffle, the request account and the winner's position. Both clients work out the winning entry from the randomness and `total_entries`: `winner_index` in Rust, `getWinnerIndex` in TypeScript ([releases](releases.md), section 2).
 - **The clients.** The TypeScript generator keeps an instruction's arguments as the IDL has them: `settings` and `update`, not their fields ([releases](releases.md)). The TypeScript builders derive an entry's address from the instruction's arguments, and the Rust client has it in `pda`. For `create_raffle` a TypeScript caller passes the creator, the prize's mint, its entry and the token account it comes from, and the builder places the rest, the vault included. For `create_core_raffle` it passes the creator, the asset, its collection and the collection's entry. `terms` stays one argument, a `RaffleTerms`.
 - **The runbooks (PIG-136).** An upgrade of mpl-core on mainnet is a reason to dump the fixtures again and run the tests, before the next Core collection is listed or named in a rule, or the next pig raffled (above). So is an upgrade of ORAO VRF: `scripts/dump-orao-fixtures.sh`, and the `draw` tests. A request rests on three things that ORAO does today: it takes a seed once, it closes no request, and it names whoever pays as the request's client.
@@ -1574,6 +1856,12 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - Spec §3's VRF row has a `fulfill_draw` callback, and spec §7 and §8 have a fulfil and a finalize. With ORAO they are one instruction, `fulfill_draw`, which anyone sends once ORAO has answered (section 8).
   - Spec §10's pause matrix gains a row: `fulfill_draw`, open, for the reason of section 5. `cancel_raffle` is among its admin instructions, open.
   - Architecture §3c step 4 ends with `fulfill_draw` and the winner's position, once ORAO has answered.
+- **The prize's way out and the design documents.** Spec §7, §9 and §11 and prize escrow §2, §4, §5 and §7 belong to piggygang/raffles, so these are proposals:
+  - Spec §9 and prize escrow §4 have one `claim_prize` and one `reclaim_prize` for both kinds of prize. For a Core prize they are `claim_core_prize` and `reclaim_core_prize`, as the create is `create_core_raffle` (section 8). Prize escrow §4's table and §7's hand-offs can say so.
+  - Spec E-S5's "an ATA of the winning wallet" is its associated token account, which the claim creates at the winner's cost where it has none: spec §9's table of who pays what can gain that row, next to the creator's for a reclaim.
+  - Prize escrow §5 and spec E-S10: an oracle that the update authority adds blocks the prize while it refuses, and not while it lets it go. The claim and the reclaim pass its account on to mpl-core, which refuses a transfer whose oracle's account it isn't given.
+  - Spec §7's transition table and E-S1 have the claim "within 30 d" and the reclaim "after 30 d". The edge is the claim expiry, to the second: the claim before it, and the reclaim from it on.
+  - Spec E-S3's state gate refuses a second claim with `InvalidTransition`. A reclaim of a prize that is out fails with `PrizeOut`, whatever the raffle's state, which is what stops a cancelled raffle's second reclaim (prize escrow §6).
 
 ## 10. Tests
 
@@ -1586,12 +1874,13 @@ cargo test -p raffles                       # after anchor build
 - **A raffle and its fee.** Unit tests in `src/state` hold a new raffle to its fields, one by one, and to the settings it is created under. They recompute the draw fee at today's rent, which sections 3 and 8 give.
 - **The draw's request.** Unit tests in `src/state` take a raffle through a request: what it writes, the end to the second, a raffle without an entry, every state but Active, a slot without a recent hash, and the order of the four. They take a raffle that is Drawing through a later request: the retry timeout to the slot, counted from the latest request, an answered request, and the order of its four. They hold the seed to the sha256 of its four parts, with values that the Rust client's tests repeat. The ones in `src/vrf.rs` hold the request's size and ORAO's two addresses to ORAO's own crate, and the reading of the SlotHashes sysvar to what the SDK's own type writes: each place in the window, a slot without a block, a sysvar with few entries, and data cut short at every byte. They hold the window to the age of a read's blockhash, block by block, on chains that miss slots too.
 - **The draw's answer.** Unit tests in `src/state` take a raffle through `Raffle::draw_winner`: what it writes, the winning entry of fixed randomness that the clients' tests repeat, the bias counted for every value of a byte and worked out for the 2⁶⁴ of 8 bytes, the first entry and the last, an entry in each range of three positions, a position of another raffle or with a range past its count, the largest raffle's last entry, a raffle without an answer, every state but Drawing, a second answer, and the order of the three. The ones in `src/vrf.rs` read a request account as ORAO writes one: fulfilled, pending with up to two answers, under another owner, of another kind, and cut short at every byte.
+- **The prize's way out.** Unit tests in `src/state` take a raffle through `Raffle::claim_prize` and `Raffle::reclaim_prize`. For the claim: the winner within its window to the last second and nobody else, the window closed at claim expiry and counted from `drawn_at`, every state but Drawn, a second claim, and the order of its checks. For the reclaim: a raffle without an entry from its end on, one with an entry, an unclaimed prize from claim expiry on, a cancelled raffle's prize at any time, a raffle that is Drawing, and the order of its checks. For both: the second around claim expiry, where exactly one of the two goes through, a prize that leaves once, and each escrow kind against each instruction's.
 - **The cancels.** Unit tests in `src/state` hold each `CancelReason` to the states it cancels, and take a raffle through `Raffle::cancel`: before the request at any time, the break-glass delay to the second and counted from the first request after a later one, an answered request, a reason of the other edge, a byte that is no reason, a raffle past its draw, and the order of the checks.
 - **A membership rule.** Unit tests in `src/state` take a Token Metadata NFT to both sides of each thing a rule asks of it: the token account, who holds it, a delegate and a freeze, the metadata's program, key and mint, the update authority, the symbol with and without its padding, the creator at every place, verified and not, and each token standard, a print's among them. They read metadata that stops short, or whose lengths point past its end, and hold what the rule reads to what Token Metadata's own type reads. They take a Core asset through the same: the account's program and its key, a base record cut short at every byte, the owner, an update authority of each kind, each freeze and each transfer delegate in each kind of hands, every other plugin type, a plugin or an authority of a kind mpl-core doesn't have, plugins that don't read, and a registry or a freeze delegate's data out of its place, held to what mpl-core's own types read.
 - **A position and a raffle's counts.** Unit tests in `src/state` enter claims into a position: a range for each, which other wallets' entries lie between, the bit of each rule, every allowance under every cap up to the highest, a claim past it, which leaves the position as it was, and a position that has used its ranges. They take a raffle's two counts to the last value each can hold, and one past it.
 - **The bonus.** Unit tests in `src/state` complete the set in one claim and across claims, in every order of the collections, and hold the bonus to once. They complete it at the cap and past an allowance, in every order of a claim's NFTs, and refuse the claims that leave it short or have an NFT to spare. They add up the spec's worked examples, and take the bonus from zero to the most a range counts. One test runs every claim of up to four NFTs more than the cap, in every mix of the collections, on every position that claims can reach, under every cap `Config` may hold: a claim fits exactly when the spike's rule takes it in the order that suits it best and it leaves no set short, the bonus comes exactly once, and no position runs out of ranges.
 - **The tables.** Unit tests hold the three argument tables of section 4 to the bytes, section 2 to the discriminators, and section 6 to the error numbers and messages. The integration tests hold section 2, each accounts table of section 3 and section 6 to the IDL of record. So the document lists every instruction, every account and every error a client has, the accounts in the order and with the flags a client sends, and no other.
-- **The instructions.** The `config`, `authority`, `registry`, `create`, `create_core`, `claim`, `draw` and `cancel` modules of the integration tests run each one in LiteSVM: who can call it, what `Config`, the entry or the raffle holds afterwards, each way it fails, and its event read from the inner instructions, field by field.
+- **The instructions.** The `config`, `authority`, `registry`, `create`, `create_core`, `claim`, `draw`, `cancel` and `prize` modules of the integration tests run each one in LiteSVM: who can call it, what `Config`, the entry or the raffle holds afterwards, each way it fails, and its event read from the inner instructions, field by field.
 - **The registries.** The `registry` module also covers:
   - an entry byte for byte, its rent, and where the rent goes when the authority has moved in between
   - an entry that exists from its add to its remove and at no other time, found at its seeds and by a scan of the program's accounts. That is what a create reads, and the creates have their own tests.
@@ -1711,12 +2000,34 @@ cargo test -p raffles                       # after anchor build
   - a raffle that is Drawn, Settled, and in a state that no instruction writes
   - another account in the place of each of the instruction's own, with the error and the account that Anchor names, the raffle passed read-only, and the program missing
   - the order of section 3, for a cancel with everything wrong, data that isn't the reason, and its size on the wire
+- **The prize's way out.** The `prize` module runs the claims and the reclaims on `draw`'s raffles, with ORAO's own answers. It covers:
+  - the winner's claim of a token, byte for byte: the raffle, the event, the winner's token account, created at its cost with everything the escrow held, the escrow left empty, and nothing else moved
+  - each kind of token prize: a 1/1, a fungible token and wrapped SOL, and a winner that holds the token already, which pays nothing but its fee
+  - a wrapped SOL escrow that somebody sent lamports to past the Token program, and wrapped SOL through it, which the claim and the reclaim pay out whole
+  - who claims (spec E-S4): another entrant, a stranger, the creator and the authority, and a claim that the winner didn't sign
+  - the claim window (spec D5, E-S1): to the last second, closed at claim expiry, and counted from a draw that came a week after the end
+  - a prize claimed once (spec E-S3), also twice in one transaction, which leaves nothing of the first behind, and a reclaim after it
+  - every state but Drawn, a raffle cancelled as stuck among them, and a state byte that no instruction writes
+  - the pause, under which a claim and a reclaim go through (spec D13)
+  - an escrow and a creator's token account that the issuer froze, which hold the prize back until it thaws them (spec E-S10)
+  - the return of a token to its creator: a raffle without an entry, from its end on, to the second, which a stranger asks for (spec E-D1, E-S11); one with an entry, which keeps its prize for its draw (spec R17); an unclaimed prize from claim expiry on, and not before, whoever asks (spec E-S1); a cancelled raffle's, which stays Cancelled (spec E-A1); and a raffle that is Drawing
+  - a creator whose token account is gone, which the caller pays for, and whom the registry removed (spec E-C6)
+  - a prize that goes to its creator and to nobody else (spec D21): another wallet as the creator, and the caller's token account or another of the creator's as the destination
+  - every way out of escrow, for a token and for an asset: the claim, the reclaim at claim expiry, the reclaim without an entry, and the reclaim after each cancel, each of which moves the prize once and sets `prize_out`
+  - a pig from create to claim and from create to reclaim, on the clone of Piggy Gang's mainnet pig and its collection, at mainnet's rent (prize escrow §7)
+  - the collection of an asset that its update authority moved into another collection, and out of any
+  - an oracle on an escrowed asset, which holds it back while it refuses, and lets it go once it passes, with its account passed on
+  - an asset that the Raffle owns besides its prize, which stays there
+  - each instruction on the other escrow's raffle
+  - another account in the place of each of the four's own, with the error and the account that Anchor names for it, the ones the runtime refuses, the accounts each writes passed read-only, and the program missing
+  - the order of section 3 for each, with several things wrong
+  - each one's size on the wire, alone and with a priority fee, which section 3 gives, and its compute, with the further tries of its searches taken out by their bumps
 - **A transaction's size.** LiteSVM takes a transaction of any size. The harness refuses one over 1,232 bytes, the most a cluster takes, so no test passes on a transaction that couldn't be sent.
 - **The upgrade authority.** The harness makes its deployer the program's upgrade authority, as a deploy does. The tests cover a stranger, a program without an upgrade authority, a deployer that gave the upgrade authority away, the ProgramData account of another program, and a missing signature when `Config`'s address already holds its rent.
 - **A Squads vault.** The `vault` module runs the authority's nine instructions and the two creates as vault transactions of the Squads v4 program, whose mainnet bytecode is among the fixtures: a multisig of two out of three without a time lock, a transaction for its vault, two approvals and the execution.
   - It covers the bootstrap of section 7 in both orders, a move from one vault to another, and the largest update in one vault transaction.
   - It covers the registries a vault inherits from the deployer's key, a partner onboarded in one vault transaction of three instructions, and a creator's key rotated in one.
-  - It covers a cancel of a partner's raffle, which the partner itself can't make.
+  - It covers a cancel of a partner's raffle, which the partner itself can't make, and a DAO Drop's prize, of a token and of a Core asset, which comes back to the vault without a proposal (spec D21).
   - It covers a DAO Drop, whose vault transaction lists the prize and creates the raffle, and a partner's own vault that creates with its entry: each for a token and for a Core asset, with every string at its longest, in a `vault_transaction_create` of the size that section 3 gives. The DAO Drop of a Core asset raffles the clone of a mainnet pig.
   - Each event is found at stack height 3.
   - One approval is below the threshold, and Squads doesn't execute.

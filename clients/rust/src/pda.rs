@@ -2,8 +2,9 @@
 //! authority of docs/events.md, and the accounts of other programs that an
 //! instruction takes at a derived address: the ProgramData account for
 //! `init_config`, a mint's Token Metadata account, for `create_raffle`'s
-//! prize and for an NFT of a claim, and the VRF provider's two for
-//! `request_draw`. Each returns the address with its bump.
+//! prize and for an NFT of a claim, the associated token account that a
+//! token prize goes to, and the VRF provider's two for `request_draw`. Each
+//! returns the address with its bump.
 //!
 //! The seed prefixes are the IDL's constants. The program's tests check every
 //! function here against the program's own.
@@ -84,8 +85,17 @@ pub fn entry_receipt(raffle: &Pubkey, nft: &Pubkey) -> (Pubkey, u8) {
 /// Raffle owns the asset, and `raffle` is the address to look for as its
 /// owner.
 pub fn token_escrow(raffle: &Pubkey, prize_mint: &Pubkey) -> (Pubkey, u8) {
+    token_account(raffle, prize_mint)
+}
+
+/// The associated token account of `owner` for `mint`, under the classic
+/// Token program: where a token prize goes out of escrow. `claim_prize`
+/// takes the winner's as `winner_token`, and `reclaim_prize` the raffle's
+/// creator's as `creator_token`, and each creates it unless it exists
+/// (docs/instructions.md).
+pub fn token_account(owner: &Pubkey, mint: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(
-        &[raffle.as_ref(), TOKEN_PROGRAM.as_ref(), prize_mint.as_ref()],
+        &[owner.as_ref(), TOKEN_PROGRAM.as_ref(), mint.as_ref()],
         &ASSOCIATED_TOKEN_PROGRAM,
     )
 }

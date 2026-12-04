@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request and for each later one, `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner, and `RaffleCancelled` by `cancel_raffle` (section 7). Every other one lands with its instruction's issue. |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request and for each later one, `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner, and `RaffleCancelled` by `cancel_raffle`. `PrizeClaimed` is emitted by the two claims of a prize, and `PrizeReclaimed` by the two reclaims (section 7). The two closes' events land with their instructions' issues. |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -55,8 +55,8 @@ The program emits events with Anchor's `emit_cpi!`: it invokes itself, and the e
 | `EntriesClaimed` | `d853894fdc70778e` | `claim_entries` | Active |
 | `DrawRequested` | `3bacdb2a1c5e5d4b` | `request_draw`, the first request and every later one | Drawing |
 | `WinnerDrawn` | `d5670576914b9278` | `fulfill_draw` | Drawn |
-| `PrizeClaimed` | `d596c04cc721d426` | `claim_prize` | Settled |
-| `PrizeReclaimed` | `bb51f4223f007ad8` | `reclaim_prize` | Settled, or still Cancelled: its `state` says which |
+| `PrizeClaimed` | `d596c04cc721d426` | `claim_prize`, and `claim_core_prize` for a Core prize | Settled |
+| `PrizeReclaimed` | `bb51f4223f007ad8` | `reclaim_prize`, and `reclaim_core_prize` for a Core prize | Settled, or still Cancelled: its `state` says which |
 | `RaffleCancelled` | `7b53fe7f35f49f66` | `cancel_raffle`, the break-glass cancel included | Cancelled |
 | `EntryAccountsClosed` | `99bd445f47abae2e` | `close_entry_accounts` | As before: Settled, Cancelled, or Drawn past the backstop |
 | `RaffleClosed` | `942fccf61b6f7631` | `close_raffle` | Gone: the account is closed |
@@ -254,7 +254,7 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 
 ### PrizeClaimed
 
-`claim_prize` paid the prize to the winner: the raffle is Settled.
+`claim_prize`, or `claim_core_prize` for a Core prize, paid the prize to the winner: the raffle is Settled.
 
 | Offset | Field | Type | Bytes | Notes |
 | ---: | --- | --- | ---: | --- |
@@ -267,7 +267,7 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 
 ### PrizeReclaimed
 
-`reclaim_prize` returned the prize to the creator. Section 5 tells its three cases apart.
+`reclaim_prize`, or `reclaim_core_prize` for a Core prize, returned the prize to the creator. Section 5 tells its three cases apart.
 
 | Offset | Field | Type | Bytes | Notes |
 | ---: | --- | --- | ---: | --- |
@@ -404,7 +404,11 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - Landed: `fulfill_draw` emits `WinnerDrawn` once it has written the winner (PIG-146). Every field named like one of the Raffle's is read from the Raffle as it left it, and `vrf_request` is the account it read the randomness from ([instructions](instructions.md), section 3).
   - A `fulfill_draw` that fails emits nothing: the raffle stays Drawing. A raffle has one `WinnerDrawn` at the most, since a second `fulfill_draw` fails.
 - **`cancel_raffle` (PIG-152).** Landed. One event for both edges, emitted once the raffle is written: `authority` is the signer, and `cancel_reason` the raffle's, never `NotCancelled`. The break-glass cancel is the one whose raffle had a `DrawRequested`, and its reason is `DrawStuck`. A cancel that fails emits nothing.
-- **`claim_prize` and `reclaim_prize` (PIG-82).** `amount` is what left the escrow, not `prize_amount`. For a Core prize it is 1.
+- **The claims and the reclaims of a prize (PIG-82).** Landed. One event for both kinds of prize, emitted once the prize has moved ([instructions](instructions.md), section 3).
+  - `amount` is what left the escrow, not `prize_amount`: everything the token escrow held, the prize and what anyone sent it on top, lamports sent to a wrapped SOL escrow past the Token program included. For a Core prize it is 1.
+  - `PrizeClaimed.winner` is the signer, the raffle's `winner`, and the prize went to its associated token account, or to it as the asset's owner.
+  - `PrizeReclaimed.creator` is the raffle's `creator`, where the prize went, and `caller` the signer, who may be anyone (spec D21). Its `state` is the raffle's after the reclaim: Settled, or Cancelled for a cancelled raffle, which stays so.
+  - A raffle has one of the two at the most: a prize leaves escrow once, and a second claim or reclaim fails. One that fails emits nothing: the prize stays in escrow.
 - **`close_entry_accounts` (PIG-147).** `wallets` and `nfts` list what this instruction closed, each once.
 - **`close_raffle` (PIG-153).** If it gets a way to return lamports that reach the vault after the close, that instruction needs an event of its own.
 - **The indexer (PIG-119, PIG-78).** Section 1 for finding an event, section 5 for folding them, and the layouts here or the release's Rust client ([releases](releases.md)).

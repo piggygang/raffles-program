@@ -18,6 +18,7 @@ mod harness;
 mod interface;
 mod metaplex;
 mod orao;
+mod prize;
 mod registry;
 mod squads;
 mod vault;
