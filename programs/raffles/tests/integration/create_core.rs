@@ -97,7 +97,7 @@ fn listed_pig(test: &mut Test, authority: &Keypair, owner: Pubkey) -> (Pubkey, P
 /// What an external plugin may do at a transfer or a burn: mpl-core's flags.
 const LISTENS: u32 = 1;
 const APPROVES: u32 = 2;
-const REFUSES: u32 = 4;
+pub(crate) const REFUSES: u32 = 4;
 
 /// An oracle with a say in a transfer and in a burn: `flags` is that say.
 /// Nothing is at its address.
@@ -106,7 +106,7 @@ fn oracle_that(flags: u32) -> ExternalPluginAdapterInitInfo {
 }
 
 /// The same, for the oracle whose account is at `base_address`.
-fn oracle_at(base_address: Pubkey, flags: u32) -> ExternalPluginAdapterInitInfo {
+pub(crate) fn oracle_at(base_address: Pubkey, flags: u32) -> ExternalPluginAdapterInitInfo {
     ExternalPluginAdapterInitInfo::Oracle(OracleInitInfo {
         base_address,
         init_plugin_authority: None,
@@ -126,7 +126,7 @@ fn oracle_at(base_address: Pubkey, flags: u32) -> ExternalPluginAdapterInitInfo 
 /// oracle says of each thing that can happen to an asset. It says `verdict`
 /// of a transfer and of a burn, and passes the rest. The account is its own
 /// program's, which here is nobody's.
-fn set_oracle(test: &mut Test, oracle: Pubkey, verdict: ExternalValidationResult) {
+pub(crate) fn set_oracle(test: &mut Test, oracle: Pubkey, verdict: ExternalValidationResult) {
     let mut data = Vec::new();
     OracleValidation::V1 {
         create: ExternalValidationResult::Pass,

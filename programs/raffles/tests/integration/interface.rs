@@ -14,9 +14,11 @@ use {
     crate::{
         harness::{
             accept_authority, allowlist_add, allowlist_remove, cancel_raffle,
-            cancel_raffle_accounts, claim_entries, create_core_raffle, create_core_raffle_accounts,
+            cancel_raffle_accounts, claim_core_prize, claim_core_prize_accounts, claim_entries,
+            claim_prize, claim_prize_accounts, create_core_raffle, create_core_raffle_accounts,
             create_raffle, create_raffle_accounts, creator_add, creator_remove, decode_event,
-            fulfill_draw, fulfill_draw_accounts, label, piggy_rules, request_draw,
+            fulfill_draw, fulfill_draw_accounts, label, piggy_rules, reclaim_core_prize,
+            reclaim_core_prize_accounts, reclaim_prize, reclaim_prize_accounts, request_draw,
             request_draw_accounts, set_authority, settings, terms, update_config, Emitted, Nft,
             Sent, Test, PIGGY_GANG, SOL_GANG,
         },
@@ -34,7 +36,8 @@ use {
         events::{
             AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
             CreatorRemoved, DrawRequested, EntriesClaimed, EntryAccountsClosed, PrizeAllowlisted,
-            PrizeDelisted, RaffleCancelled, RaffleClosed, RaffleCreated, WinnerDrawn,
+            PrizeClaimed, PrizeDelisted, PrizeReclaimed, RaffleCancelled, RaffleClosed,
+            RaffleCreated, WinnerDrawn,
         },
         state::{
             CancelReason, Config, ConfigSettings, ConfigUpdate, CreatorEntry, EntryPosition,
@@ -157,6 +160,12 @@ fn the_client_derives_every_address_as_the_program_does() {
     assert_eq!(
         pda::token_escrow(&raffle, &mint).0,
         Raffle::escrow_address(&raffle, &mint)
+    );
+    // Where a token prize goes out of escrow: the winner's, or the
+    // creator's.
+    assert_eq!(
+        pda::token_account(&wallet, &mint).0,
+        anchor_spl::associated_token::get_associated_token_address(&wallet, &mint)
     );
     // Token Metadata's own derivation, which the program's seeds spell out.
     assert_eq!(pda::token_metadata(&mint), Metadata::find_pda(&mint));
@@ -284,11 +293,15 @@ struct Ran {
     /// pause, with a wallet added and two prizes listed; the token's create;
     /// the asset's create; a claim in the token's raffle; the request for
     /// that raffle's draw; its winner, recorded once ORAO had answered; the
-    /// asset's raffle cancelled; the removes, with the authority handed on.
+    /// asset's raffle cancelled; the token's prize claimed by its winner; the
+    /// asset's returned to its creator; the prize of a second token's raffle
+    /// that nobody entered returned too; the prize of a second asset's raffle
+    /// claimed by its winner; the removes, with the authority handed on.
     sent: Vec<Sent>,
     /// The config, the wallet's entry, the token's, the two raffles and the
     /// claiming wallet's position as the program stored them: the token's
-    /// raffle once its winner is recorded, and the asset's once cancelled.
+    /// raffle once its prize is claimed, and the asset's once its prize is
+    /// back with its creator.
     accounts: Vec<Vec<u8>>,
     /// The receipt of an NFT that the claim entered, as the program stored
     /// it: the one account of the program's that no IDL lists.
@@ -296,8 +309,13 @@ struct Ran {
     /// The two prizes that were listed and delisted, in that order: the
     /// token's mint, and the Core collection.
     prizes: [(PrizeKind, Pubkey); 2],
-    /// The token's raffle, and the asset's.
-    raffles: [Pubkey; 2],
+    /// The token's raffle, the asset's, the second token's and the second
+    /// asset's.
+    raffles: [Pubkey; 4],
+    /// The second asset, which the second asset's raffle had for its prize.
+    asset: Pubkey,
+    /// Who asked for the two prizes' return.
+    caller: Pubkey,
     /// The wallet that claimed in the token's raffle.
     claimed_by: Pubkey,
     /// The NFTs it entered, in the claim's order: a Token Metadata NFT's
@@ -305,13 +323,20 @@ struct Ran {
     entered: [Pubkey; 2],
 }
 
-/// Each of the fourteen instructions the program has so far: a config made
+/// Each of the eighteen instructions the program has so far: a config made
 /// and changed, a wallet added to the Creator Registry and a prize of each
 /// path to the Prize Allowlist, a raffle created for a token and one for a
 /// Core asset, a claim that enters two NFTs in the first of them, the
 /// request for that raffle's draw once it has ended, its winner once ORAO has
-/// answered, the second raffle cancelled before its draw, the registry's
-/// entries removed again, and the authority handed on.
+/// answered, the second raffle cancelled before its draw, the first's prize
+/// claimed and the second's returned to its creator, the prize of a third
+/// raffle, of a token, returned without an entry, and the prize of a fourth,
+/// of an asset, claimed, the registry's entries removed again, and the
+/// authority handed on.
+///
+/// The third and the fourth raffle are made, entered and drawn in
+/// transactions that aren't among those returned: each instruction is in one
+/// of them once.
 fn every_instruction() -> Ran {
     let mut test = Test::new();
     // The draw's randomness is ORAO's to give, on a chain with blocks
@@ -328,6 +353,9 @@ fn every_instruction() -> Ran {
     let collection = core_collection(&mut test);
     let asset = core_collection_asset(&mut test, collection, wallet);
     let create_core = create_core_raffle_accounts(wallet, 8, asset, collection);
+    let second_asset = core_collection_asset(&mut test, collection, wallet);
+    let create_second = create_raffle_accounts(wallet, 9, mint, PrizeKind::Mint, mint);
+    let create_second_core = create_core_raffle_accounts(wallet, 10, second_asset, collection);
     // The config's rules name a creator whose key is at hand, so that a
     // Piggy can be made for the claim.
     let piggy_creator = Keypair::new();
@@ -369,6 +397,15 @@ fn every_instruction() -> Ran {
     // A transaction of its own each: the two don't fit one.
     sent.push(test.send(&[create_raffle(&create, 7, 400, &terms)], &[&creator]));
     sent.push(test.send(&[create_core_raffle(&create_core, 8, &terms)], &[&creator]));
+    // The third and the fourth, which nobody needs to see created.
+    test.send(
+        &[create_raffle(&create_second, 9, 400, &terms)],
+        &[&creator],
+    );
+    test.send(
+        &[create_core_raffle(&create_second_core, 10, &terms)],
+        &[&creator],
+    );
     // A claim with an NFT of each kind: a Token Metadata Piggy, and a pig of
     // the Core collection.
     let holder = test.stranger();
@@ -382,6 +419,15 @@ fn every_instruction() -> Ran {
         &[claim_entries(holder.pubkey(), create.raffle, &claimed)],
         &[&holder],
     ));
+    // The same two enter the fourth raffle: an NFT enters each raffle once.
+    test.send(
+        &[claim_entries(
+            holder.pubkey(),
+            create_second_core.raffle,
+            &claimed,
+        )],
+        &[&holder],
+    );
     // The raffle ends, and anyone requests its draw: the request names the
     // newest slot with a hash, and nobody signs for it.
     test.set_time(terms.end_ts);
@@ -404,6 +450,48 @@ fn every_instruction() -> Ran {
         &[cancel_raffle(&cancel, CancelReason::PrizeDefect)],
         &[&deployer],
     ));
+    // The winner claims the token, and anyone returns the asset of the
+    // cancelled raffle to its creator.
+    let claim = claim_prize_accounts(holder.pubkey(), create.raffle, mint);
+    sent.push(test.send(&[claim_prize(&claim)], &[&holder]));
+    let caller = test.stranger();
+    let reclaim_core = reclaim_core_prize_accounts(
+        caller.pubkey(),
+        create_core.raffle,
+        wallet,
+        asset,
+        Some(collection),
+    );
+    sent.push(test.send(&[reclaim_core_prize(&reclaim_core)], &[&caller]));
+    // The third raffle ended without an entry: its prize goes back too.
+    let reclaim = reclaim_prize_accounts(caller.pubkey(), create_second.raffle, wallet, mint);
+    sent.push(test.send(&[reclaim_prize(&reclaim)], &[&caller]));
+    // The fourth raffle's draw, and its winner's claim of the asset.
+    let second_seed = Raffle::draw_seed(
+        &create_second_core.raffle,
+        1,
+        &test.slot_hash(slot).unwrap(),
+    );
+    let request = request_draw_accounts(
+        create_second_core.raffle,
+        orao.treasury,
+        pda::vrf_request(&second_seed).0,
+    );
+    test.send(&[request_draw(&request, slot)], &[]);
+    orao.fulfill_by_quorum(&mut test, &second_seed);
+    let answer = fulfill_draw_accounts(
+        create_second_core.raffle,
+        pda::vrf_request(&second_seed).0,
+        pda::entry_position(&create_second_core.raffle, &holder.pubkey()).0,
+    );
+    test.send(&[fulfill_draw(&answer)], &[]);
+    let claim_core = claim_core_prize_accounts(
+        holder.pubkey(),
+        create_second_core.raffle,
+        second_asset,
+        Some(collection),
+    );
+    sent.push(test.send(&[claim_core_prize(&claim_core)], &[&holder]));
     let stored = |address: Pubkey| test.svm.get_account(&address).unwrap().data;
     let accounts = [
         pda::config().0,
@@ -434,7 +522,14 @@ fn every_instruction() -> Ran {
             (PrizeKind::Mint, mint),
             (PrizeKind::CoreCollection, collection),
         ],
-        raffles: [create.raffle, create_core.raffle],
+        raffles: [
+            create.raffle,
+            create_core.raffle,
+            create_second.raffle,
+            create_second_core.raffle,
+        ],
+        asset: second_asset,
+        caller: caller.pubkey(),
         claimed_by: holder.pubkey(),
         entered: [nft, pig],
     }
@@ -459,7 +554,7 @@ fn the_client_reads_each_event_from_its_transaction() {
             sent.events().iter().map(kind).collect()
         })
         .collect();
-    let expected: [&[&[u8]]; 9] = [
+    let expected: [&[&[u8]]; 13] = [
         &[ConfigInitialized::DISCRIMINATOR],
         &[
             ConfigUpdated::DISCRIMINATOR,
@@ -473,6 +568,10 @@ fn the_client_reads_each_event_from_its_transaction() {
         &[DrawRequested::DISCRIMINATOR],
         &[WinnerDrawn::DISCRIMINATOR],
         &[RaffleCancelled::DISCRIMINATOR],
+        &[PrizeClaimed::DISCRIMINATOR],
+        &[PrizeReclaimed::DISCRIMINATOR],
+        &[PrizeReclaimed::DISCRIMINATOR],
+        &[PrizeClaimed::DISCRIMINATOR],
         &[
             CreatorRemoved::DISCRIMINATOR,
             PrizeDelisted::DISCRIMINATOR,
@@ -489,7 +588,7 @@ fn the_client_reads_each_event_from_its_transaction() {
     // Two events of one kind are told apart by what they name: each prize
     // has its own add and its own remove, and each raffle its own create.
     let events = |transaction: usize| ran.sent[transaction].events();
-    let (listed, delisted) = (events(1), events(8));
+    let (listed, delisted) = (events(1), events(12));
     for (place, (kind, address)) in ran.prizes.into_iter().enumerate() {
         assert_eq!(
             decode_event::<PrizeAllowlisted>(&listed[2 + place].data),
@@ -565,7 +664,31 @@ fn the_client_reads_each_event_from_its_transaction() {
         (ran.raffles[1], CancelReason::PrizeDefect.into())
     );
 
-    // And the client reads each of them: the fourteen instructions' thirteen
+    // The winner's claim of the token names its whole escrow, and the
+    // second asset's claim one asset. The two returns name their raffle's
+    // state: the cancelled raffle stays Cancelled.
+    let claimed = decode_event::<PrizeClaimed>(&events(8)[0].data);
+    assert_eq!(
+        (claimed.raffle, claimed.winner, claimed.amount),
+        (ran.raffles[0], ran.claimed_by, 400)
+    );
+    for (transaction, raffle, state) in [
+        (9, ran.raffles[1], RaffleState::Cancelled),
+        (10, ran.raffles[2], RaffleState::Settled),
+    ] {
+        let reclaimed = decode_event::<PrizeReclaimed>(&events(transaction)[0].data);
+        assert_eq!(
+            (reclaimed.raffle, reclaimed.caller, reclaimed.state),
+            (raffle, ran.caller, state.into())
+        );
+    }
+    let claimed = decode_event::<PrizeClaimed>(&events(11)[0].data);
+    assert_eq!(
+        (claimed.raffle, claimed.prize_mint, claimed.amount),
+        (ran.raffles[3], ran.asset, 1)
+    );
+
+    // And the client reads each of them: the eighteen instructions' fifteen
     // kinds.
     for event in ran.sent.iter().flat_map(Sent::events) {
         let data = [EVENT_TAG, &event.data].concat();
@@ -595,21 +718,27 @@ fn the_client_reads_the_accounts_the_program_stores() {
         (position.wallet, position.entries_claimed),
         (ran.claimed_by, 2)
     );
-    // The token's raffle is Drawn, with its request and its winner, and the
-    // asset's Cancelled, with its reason: the client reads a raffle in
-    // whatever state.
-    let drawn = Raffle::try_deserialize(&mut accounts[3].as_slice()).unwrap();
+    // The token's raffle is Settled, with its request, its winner and its
+    // prize out, and the asset's Cancelled, with its reason and its prize
+    // out: the client reads a raffle in whatever state.
+    let settled = Raffle::try_deserialize(&mut accounts[3].as_slice()).unwrap();
     assert_eq!(
-        (drawn.state().unwrap(), drawn.vrf_requests, drawn.winner),
-        (RaffleState::Drawn, 1, ran.claimed_by)
+        (
+            settled.state().unwrap(),
+            settled.vrf_requests,
+            settled.winner,
+            settled.prize_out
+        ),
+        (RaffleState::Settled, 1, ran.claimed_by, true)
     );
     let cancelled = Raffle::try_deserialize(&mut accounts[4].as_slice()).unwrap();
     assert_eq!(
         (
             cancelled.state().unwrap(),
-            cancelled.cancel_reason().unwrap()
+            cancelled.cancel_reason().unwrap(),
+            cancelled.prize_out
         ),
-        (RaffleState::Cancelled, CancelReason::PrizeDefect)
+        (RaffleState::Cancelled, CancelReason::PrizeDefect, true)
     );
     let receipt = EntryReceipt::try_deserialize(&mut ran.receipt.as_slice()).unwrap();
     assert_eq!(

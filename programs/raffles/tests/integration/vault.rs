@@ -14,8 +14,9 @@ use {
             accept_authority, allowlist_add, allowlist_remove, cancel_raffle,
             cancel_raffle_accounts, create_core_raffle, create_core_raffle_accounts, create_raffle,
             create_raffle_accounts, creator_add, creator_remove, decode_event, grouped,
-            init_config, label, longest_terms, set_authority, settings, terms, update_config, Sent,
-            Test,
+            init_config, label, longest_terms, reclaim_core_prize, reclaim_core_prize_accounts,
+            reclaim_prize, reclaim_prize_accounts, set_authority, settings, terms, update_config,
+            Sent, Test,
         },
         metaplex::{
             collection_item, collection_nft, core_collection, core_collection_asset, core_owner,
@@ -24,12 +25,13 @@ use {
         squads::{self, Vault},
     },
     anchor_lang::{error::ErrorCode, prelude::Pubkey, solana_program::program_pack::Pack},
-    anchor_spl::token::spl_token,
+    anchor_spl::{associated_token::get_associated_token_address, token::spl_token},
     raffles::{
         error::RaffleError,
         events::{
             AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
-            CreatorRemoved, PrizeAllowlisted, PrizeDelisted, RaffleCancelled, RaffleCreated,
+            CreatorRemoved, PrizeAllowlisted, PrizeDelisted, PrizeReclaimed, RaffleCancelled,
+            RaffleCreated,
         },
         state::{
             CancelReason, Config, ConfigUpdate, Creation, CreatorEntry, EscrowKind, PrizeEntry,
@@ -846,6 +848,77 @@ fn a_vault_cancels_a_partners_raffle() {
     assert_emitted_under_the_vault(&sent);
     // The prize stays in escrow, for the creator's reclaim.
     assert_eq!(test.tokens(&accounts.escrow), 1);
+}
+
+/// Spec D21: a DAO Drop's prize comes back without a proposal. Nobody enters
+/// the vault's raffle of a token, nor its raffle of a pig, and once they end
+/// a stranger returns each prize to the vault: a reclaim is anyone's to ask
+/// for, and pays only the raffle's creator. The vault signs nothing, and its
+/// members approve nothing.
+#[test]
+fn a_dao_drops_prize_comes_back_to_the_vault_without_a_proposal() {
+    let (mut test, vault) = handed_over();
+    let prize = nft(&mut test);
+    give(&mut test, prize, vault.address, 1);
+    let mut token_raffle = create_raffle_accounts(vault.address, 1, prize, PrizeKind::Mint, prize);
+    token_raffle.creator_entry = None;
+    let collection = core_collection(&mut test);
+    let pig = core_collection_asset(&mut test, collection, vault.address);
+    let mut pig_raffle = create_core_raffle_accounts(vault.address, 2, pig, collection);
+    pig_raffle.creator_entry = None;
+    let terms = terms(test.now());
+    vault.run_all(
+        &mut test,
+        &[
+            allowlist_add(vault.address, PrizeKind::Mint, prize),
+            create_raffle(&token_raffle, 1, 1, &terms),
+        ],
+    );
+    vault.run_all(
+        &mut test,
+        &[
+            allowlist_add(vault.address, PrizeKind::CoreCollection, collection),
+            create_core_raffle(&pig_raffle, 2, &terms),
+        ],
+    );
+    let vaults_token = get_associated_token_address(&vault.address, &prize);
+    assert_eq!(
+        (test.tokens(&vaults_token), core_owner(&test, &pig)),
+        (0, pig_raffle.raffle)
+    );
+    test.set_time(terms.end_ts);
+    let stranger = test.stranger();
+
+    let token =
+        reclaim_prize_accounts(stranger.pubkey(), token_raffle.raffle, vault.address, prize);
+    let asset = reclaim_core_prize_accounts(
+        stranger.pubkey(),
+        pig_raffle.raffle,
+        vault.address,
+        pig,
+        Some(collection),
+    );
+    let sent = [
+        test.send(&[reclaim_prize(&token)], &[&stranger]),
+        test.send(&[reclaim_core_prize(&asset)], &[&stranger]),
+    ];
+
+    assert_eq!(test.tokens(&vaults_token), 1);
+    assert_eq!(core_owner(&test, &pig), vault.address);
+    for (sent, raffle) in sent.iter().zip([token_raffle.raffle, pig_raffle.raffle]) {
+        let event = sent.event::<PrizeReclaimed>();
+        assert_eq!(
+            (event.raffle, event.creator, event.caller),
+            (raffle, vault.address, stranger.pubkey())
+        );
+        // Right under the stranger's instruction: no vault transaction.
+        assert_eq!(sent.events()[0].stack_height, 2);
+        let raffle = test.raffle(&raffle).unwrap();
+        assert_eq!(
+            (raffle.state().unwrap(), raffle.prize_out),
+            (RaffleState::Settled, true)
+        );
+    }
 }
 
 /// What the program refuses a wallet, it refuses a vault: the members'

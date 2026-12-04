@@ -718,6 +718,94 @@ impl Raffle {
         Ok(())
     }
 
+    /// Records that the raffle's winner claims the prize: the raffle is
+    /// Settled, and its prize out of escrow (spec §9). `kind` is the escrow
+    /// that the instruction moves a prize out of, `claimer` the wallet that
+    /// signs the claim, and `now` the cluster time.
+    ///
+    /// It is checked in that order: the escrow, the state, the claimer, and
+    /// the claim window. A raffle that fails one stays as it was.
+    ///
+    /// - The instruction is the one for the raffle's escrow: a token's, or a
+    ///   Core asset's.
+    /// - Only a raffle that is Drawn has a winner to pay. So a prize is
+    ///   claimed once (spec E-S3), and a cancelled raffle's entries win
+    ///   nothing.
+    /// - The claimer is the winner that the draw recorded, and nobody else
+    ///   (spec E-S4).
+    /// - The winner claims before `claim_expires_at`: `CLAIM_WINDOW_SECS`
+    ///   after `drawn_at` (spec D5, E-S1). From then on the prize is
+    ///   `reclaim_prize`'s, and no draw is made again.
+    ///
+    /// This is the one place a claim is written. The caller moves the prize
+    /// in the same instruction, to the winner and to nobody else (spec
+    /// E-S5).
+    pub fn claim_prize(&mut self, kind: EscrowKind, claimer: &Pubkey, now: i64) -> Result<()> {
+        require!(self.escrow_kind()? == kind, RaffleError::EscrowKindMismatch);
+        require!(
+            self.state()? == RaffleState::Drawn,
+            RaffleError::InvalidTransition
+        );
+        require_keys_eq!(*claimer, self.winner, RaffleError::NotWinner);
+        require!(
+            self.claim_expires_at().is_some_and(|expiry| now < expiry),
+            RaffleError::ClaimWindowClosed
+        );
+
+        self.transition(RaffleState::Settled)?;
+        self.prize_out = true;
+        Ok(())
+    }
+
+    /// Records that the prize goes back to the raffle's creator (spec §9,
+    /// D21). `kind` is the escrow that the instruction moves a prize out of,
+    /// and `now` the cluster time. Anyone may ask: the prize goes to
+    /// `creator` and nowhere else, so whoever asks only does the creator a
+    /// favour.
+    ///
+    /// It is checked in that order: the escrow, the prize, the state, and
+    /// what the state asks. A raffle that fails one stays as it was.
+    ///
+    /// - The instruction is the one for the raffle's escrow.
+    /// - The prize is still in escrow: it leaves once (prize escrow §6).
+    /// - A raffle that is Active has ended without an entry (spec E-D1): one
+    ///   with an entry has its prize drawn instead (spec R17).
+    /// - A raffle that is Drawn has passed its claim expiry, which ends the
+    ///   winner's claim window (spec E-S1, E-S2).
+    /// - A raffle that is Cancelled has its prize back at any time, and stays
+    ///   Cancelled (spec E-A1).
+    /// - A raffle that is Drawing has randomness in flight: its prize waits
+    ///   for the draw, or for the break-glass cancel.
+    ///
+    /// This is the one place a reclaim is written. The first two move to
+    /// Settled, through `transition`, and every reclaim sets `prize_out`. The
+    /// caller moves the prize in the same instruction, to `creator`.
+    pub fn reclaim_prize(&mut self, kind: EscrowKind, now: i64) -> Result<()> {
+        require!(self.escrow_kind()? == kind, RaffleError::EscrowKindMismatch);
+        require!(!self.prize_out, RaffleError::PrizeOut);
+        let state = self.state()?;
+        match state {
+            RaffleState::Active => {
+                require!(self.has_ended(now), RaffleError::RaffleNotEnded);
+                require!(self.total_entries == 0, RaffleError::RaffleHasEntries);
+            }
+            RaffleState::Drawn => require!(
+                self.claim_expires_at().is_some_and(|expiry| now >= expiry),
+                RaffleError::ClaimWindowOpen
+            ),
+            // Drawing has no edge to Settled, which `transition` refuses. A
+            // raffle that is Settled had its prize out, which no instruction
+            // undoes.
+            RaffleState::Drawing | RaffleState::Settled | RaffleState::Cancelled => {}
+        }
+
+        if state != RaffleState::Cancelled {
+            self.transition(RaffleState::Settled)?;
+        }
+        self.prize_out = true;
+        Ok(())
+    }
+
     /// Entries can be claimed: the raffle is Active and `now` is before
     /// `end_ts`.
     pub fn is_live(&self, now: i64) -> bool {
@@ -2936,6 +3024,467 @@ mod tests {
             };
             assert_error(past.stuck_seed(i64::MAX), RaffleError::InvalidTransition);
         }
+    }
+
+    // The prize's way out of escrow.
+
+    /// When the claim window of a raffle drawn at `DRAWN_AT` closes: its
+    /// claim expiry.
+    const EXPIRY: i64 = DRAWN_AT + CLAIM_WINDOW_SECS;
+
+    /// A raffle that `drawing` left with 5 entries, whose answer drew entry 3
+    /// at `DRAWN_AT`: Drawn, with `key(21)`, whose one range holds every
+    /// entry, as its winner. Its prize is a token.
+    fn drawn() -> Raffle {
+        let mut raffle = drawing(5);
+        let winner = position(address(), key(21), &[(0, 5)]);
+        raffle
+            .draw_winner(&address(), Some(randomness(3, 0)), &winner, DRAWN_AT)
+            .unwrap();
+        raffle
+    }
+
+    /// `raffle`, with its prize escrowed as `kind` has it.
+    fn escrowed_as(kind: EscrowKind, raffle: Raffle) -> Raffle {
+        Raffle {
+            escrow_kind: kind.into(),
+            ..raffle
+        }
+    }
+
+    /// The winner claims the prize from the draw to the last second of its
+    /// claim window, whichever way the prize is escrowed. The raffle is
+    /// Settled with its prize out, and nothing else of it changes: the
+    /// winner stays recorded.
+    #[test]
+    fn the_winner_claims_the_prize_within_its_claim_window() {
+        for &kind in EscrowKind::ALL {
+            for now in [DRAWN_AT, DRAWN_AT + 1, EXPIRY - 1] {
+                let before = escrowed_as(kind, drawn());
+                let mut raffle = before.clone();
+                raffle.claim_prize(kind, &key(21), now).unwrap();
+
+                assert_eq!(
+                    raffle,
+                    Raffle {
+                        state: RaffleState::Settled.into(),
+                        prize_out: true,
+                        ..before
+                    },
+                    "{kind:?}: {now}"
+                );
+            }
+        }
+    }
+
+    /// Spec E-S4: only the winner claims. The creator, another wallet, the
+    /// raffle's own address and the zero address are each refused, and leave
+    /// the raffle as it was.
+    #[test]
+    fn only_the_winner_claims_the_prize() {
+        let drawn = drawn();
+        assert_eq!(drawn.winner, key(21));
+
+        for claimer in [drawn.creator, key(22), address(), Pubkey::default()] {
+            let mut raffle = drawn.clone();
+            assert_error(
+                raffle.claim_prize(EscrowKind::Token, &claimer, DRAWN_AT),
+                RaffleError::NotWinner,
+            );
+            assert_eq!(raffle, drawn, "{claimer}");
+        }
+    }
+
+    /// Spec D5, E-S1: the claim window closes `CLAIM_WINDOW_SECS` after the
+    /// draw, to the second, and stays closed. It counts from `drawn_at`, and
+    /// not from the raffle's end: a draw that finished a week late has a
+    /// window that closes a week later.
+    #[test]
+    fn the_claim_window_closes_30_days_after_the_draw() {
+        assert_eq!(CLAIM_WINDOW_SECS, 30 * DAY);
+        let drawn = drawn();
+        assert_eq!(drawn.claim_expires_at(), Some(EXPIRY));
+
+        for now in [EXPIRY, EXPIRY + 1, EXPIRY + 365 * DAY, i64::MAX] {
+            let mut raffle = drawn.clone();
+            assert_error(
+                raffle.claim_prize(EscrowKind::Token, &key(21), now),
+                RaffleError::ClaimWindowClosed,
+            );
+            assert_eq!(raffle, drawn, "{now}");
+        }
+
+        // Drawn a week after its end.
+        let late = Raffle {
+            drawn_at: DRAWN_AT + 7 * DAY,
+            ..drawn
+        };
+        let mut raffle = late.clone();
+        raffle
+            .claim_prize(EscrowKind::Token, &key(21), EXPIRY + 7 * DAY - 1)
+            .unwrap();
+        let mut raffle = late;
+        assert_error(
+            raffle.claim_prize(EscrowKind::Token, &key(21), EXPIRY + 7 * DAY),
+            RaffleError::ClaimWindowClosed,
+        );
+    }
+
+    /// Spec E-S3: only a raffle that is Drawn pays its winner. One that is
+    /// Active or Drawing has no winner yet, a cancelled one never has one,
+    /// since its entries are void, and a Settled one has paid: a second
+    /// claim finds it Settled. A state byte the program doesn't know is no
+    /// state at all.
+    #[test]
+    fn only_a_drawn_raffle_pays_its_winner() {
+        for &state in RaffleState::ALL {
+            if state == RaffleState::Drawn {
+                continue;
+            }
+            let other = Raffle {
+                state: state.into(),
+                ..drawn()
+            };
+            let mut raffle = other.clone();
+            assert_error(
+                raffle.claim_prize(EscrowKind::Token, &key(21), DRAWN_AT),
+                RaffleError::InvalidTransition,
+            );
+            assert_eq!(raffle, other, "{state:?}");
+        }
+
+        // A second claim.
+        let mut raffle = drawn();
+        raffle
+            .claim_prize(EscrowKind::Token, &key(21), DRAWN_AT)
+            .unwrap();
+        let claimed = raffle.clone();
+        assert_error(
+            raffle.claim_prize(EscrowKind::Token, &key(21), DRAWN_AT + 1),
+            RaffleError::InvalidTransition,
+        );
+        assert_eq!(raffle, claimed);
+
+        let mut raffle = Raffle {
+            state: 9,
+            ..drawn()
+        };
+        assert_error(
+            raffle.claim_prize(EscrowKind::Token, &key(21), DRAWN_AT),
+            RaffleError::InvalidRaffleState,
+        );
+    }
+
+    /// The escrow, the state, the claimer and then the window: a claim with
+    /// several of them wrong gets the error of the first.
+    #[test]
+    fn a_claims_checks_come_in_their_order() {
+        let drawn = drawn();
+        let mut raffle = Raffle {
+            state: RaffleState::Active.into(),
+            ..drawn.clone()
+        };
+        let stranger = key(22);
+
+        assert_error(
+            raffle.claim_prize(EscrowKind::Core, &stranger, EXPIRY),
+            RaffleError::EscrowKindMismatch,
+        );
+        assert_error(
+            raffle.claim_prize(EscrowKind::Token, &stranger, EXPIRY),
+            RaffleError::InvalidTransition,
+        );
+        raffle.state = RaffleState::Drawn.into();
+        assert_error(
+            raffle.claim_prize(EscrowKind::Token, &stranger, EXPIRY),
+            RaffleError::NotWinner,
+        );
+        assert_error(
+            raffle.claim_prize(EscrowKind::Token, &key(21), EXPIRY),
+            RaffleError::ClaimWindowClosed,
+        );
+        assert_eq!(raffle, drawn);
+        raffle
+            .claim_prize(EscrowKind::Token, &key(21), EXPIRY - 1)
+            .unwrap();
+    }
+
+    /// Each instruction moves the prize of its own escrow: a token's claim or
+    /// reclaim moves no Core asset, and a Core asset's none of a token's. A
+    /// byte that is no escrow kind is refused as that.
+    #[test]
+    fn a_prize_moves_by_the_instructions_of_its_escrow() {
+        for (escrowed, asked) in [
+            (EscrowKind::Token, EscrowKind::Core),
+            (EscrowKind::Core, EscrowKind::Token),
+        ] {
+            let drawn = escrowed_as(escrowed, drawn());
+            let mut raffle = drawn.clone();
+            assert_error(
+                raffle.claim_prize(asked, &key(21), DRAWN_AT),
+                RaffleError::EscrowKindMismatch,
+            );
+            assert_error(
+                raffle.reclaim_prize(asked, EXPIRY),
+                RaffleError::EscrowKindMismatch,
+            );
+            assert_eq!(raffle, drawn, "{escrowed:?}");
+        }
+
+        let unknown = Raffle {
+            escrow_kind: 2,
+            ..drawn()
+        };
+        for &kind in EscrowKind::ALL {
+            let mut raffle = unknown.clone();
+            assert_error(
+                raffle.claim_prize(kind, &key(21), DRAWN_AT),
+                RaffleError::InvalidEscrowKind,
+            );
+            assert_error(
+                raffle.reclaim_prize(kind, EXPIRY),
+                RaffleError::InvalidEscrowKind,
+            );
+            assert_eq!(raffle, unknown);
+        }
+    }
+
+    /// Spec E-D1: a raffle that ends without an entry has nobody to draw.
+    /// Its prize goes back from its end on, to the second, and before that
+    /// the raffle still takes entries. It is Settled with its prize out, and
+    /// has no winner.
+    #[test]
+    fn a_raffle_without_an_entry_returns_its_prize_from_its_end() {
+        let empty = ended(0);
+
+        for now in [NOW, END - 1] {
+            let mut raffle = empty.clone();
+            assert_error(
+                raffle.reclaim_prize(EscrowKind::Token, now),
+                RaffleError::RaffleNotEnded,
+            );
+            assert_eq!(raffle, empty, "{now}");
+        }
+        for now in [END, END + 1, END + 365 * DAY, i64::MAX] {
+            let mut raffle = empty.clone();
+            raffle.reclaim_prize(EscrowKind::Token, now).unwrap();
+
+            assert_eq!(
+                raffle,
+                Raffle {
+                    state: RaffleState::Settled.into(),
+                    prize_out: true,
+                    ..empty.clone()
+                },
+                "{now}"
+            );
+            assert_eq!(raffle.winner, Pubkey::default());
+        }
+    }
+
+    /// Spec R17: a raffle that ends with an entry has its prize drawn, and
+    /// never reclaimed: one entry draws, and none reclaims. Before its end it
+    /// takes entries, so its prize isn't reclaimed then either.
+    #[test]
+    fn a_raffle_with_an_entry_keeps_its_prize_for_its_draw() {
+        for entries in [1, 5, u32::MAX] {
+            let with = ended(entries);
+            for (now, error) in [
+                (END - 1, RaffleError::RaffleNotEnded),
+                (END, RaffleError::RaffleHasEntries),
+                (i64::MAX, RaffleError::RaffleHasEntries),
+            ] {
+                let mut raffle = with.clone();
+                assert_error(raffle.reclaim_prize(EscrowKind::Token, now), error);
+                assert_eq!(raffle, with, "{entries}: {now}");
+            }
+            // Its draw opens instead.
+            let mut raffle = with;
+            raffle
+                .request_draw(&address(), &clock(END, 512_345_678), false, Some(SLOT_HASH))
+                .unwrap();
+        }
+    }
+
+    /// Spec E-S1, E-S2: a prize that its winner hasn't claimed goes back from
+    /// its claim expiry on, to the second. Until then it is the winner's, and
+    /// nobody takes it back. The raffle is Settled with its prize out, and
+    /// keeps its winner: only the events tell this reclaim from a claim.
+    #[test]
+    fn an_unclaimed_prize_returns_from_its_claim_expiry() {
+        let drawn = drawn();
+
+        for now in [DRAWN_AT, EXPIRY - 1] {
+            let mut raffle = drawn.clone();
+            assert_error(
+                raffle.reclaim_prize(EscrowKind::Token, now),
+                RaffleError::ClaimWindowOpen,
+            );
+            assert_eq!(raffle, drawn, "{now}");
+        }
+        for now in [EXPIRY, EXPIRY + 1, i64::MAX] {
+            let mut raffle = drawn.clone();
+            raffle.reclaim_prize(EscrowKind::Token, now).unwrap();
+
+            assert_eq!(
+                raffle,
+                Raffle {
+                    state: RaffleState::Settled.into(),
+                    prize_out: true,
+                    ..drawn.clone()
+                },
+                "{now}"
+            );
+            assert_eq!(raffle.winner, key(21));
+        }
+    }
+
+    /// Claim expiry ends the claim where the reclaim begins: at every second
+    /// around it, exactly one of the two goes through.
+    #[test]
+    fn claim_expiry_ends_the_claim_where_the_reclaim_begins() {
+        for now in EXPIRY - 2..=EXPIRY + 2 {
+            let claimed = drawn()
+                .claim_prize(EscrowKind::Token, &key(21), now)
+                .is_ok();
+            let reclaimed = drawn().reclaim_prize(EscrowKind::Token, now).is_ok();
+
+            assert_ne!(claimed, reclaimed, "{now}");
+            assert_eq!(claimed, now < EXPIRY, "{now}");
+        }
+    }
+
+    /// Spec E-A1, E-D5: a cancelled raffle's prize goes back at any time,
+    /// after a cancel before the request and after the break-glass cancel
+    /// alike. The raffle stays Cancelled with its reason, and its prize is
+    /// out.
+    #[test]
+    fn a_cancelled_raffles_prize_returns_and_it_stays_cancelled() {
+        let mut before_the_request = ended(5);
+        before_the_request
+            .cancel(CancelReason::Other.into(), END - DAY, false)
+            .unwrap();
+        let mut stuck = drawing(5);
+        stuck
+            .cancel(CancelReason::DrawStuck.into(), STUCK_AT, false)
+            .unwrap();
+
+        for cancelled in [before_the_request, stuck] {
+            for now in [STUCK_AT, STUCK_AT + 365 * DAY, i64::MAX] {
+                let mut raffle = cancelled.clone();
+                raffle.reclaim_prize(EscrowKind::Token, now).unwrap();
+
+                assert_eq!(
+                    raffle,
+                    Raffle {
+                        prize_out: true,
+                        ..cancelled.clone()
+                    },
+                    "{now}"
+                );
+                assert_eq!(raffle.state().unwrap(), RaffleState::Cancelled);
+            }
+        }
+    }
+
+    /// A prize leaves escrow once (prize escrow §6). Once it is claimed or
+    /// reclaimed, a reclaim finds it out, whatever the raffle's state:
+    /// Settled, or still Cancelled. A claim finds the raffle past its draw.
+    #[test]
+    fn a_prize_leaves_escrow_once() {
+        let mut claimed = drawn();
+        claimed
+            .claim_prize(EscrowKind::Token, &key(21), DRAWN_AT)
+            .unwrap();
+        let mut expired = drawn();
+        expired.reclaim_prize(EscrowKind::Token, EXPIRY).unwrap();
+        let mut empty = ended(0);
+        empty.reclaim_prize(EscrowKind::Token, END).unwrap();
+        let mut cancelled = ended(5);
+        cancelled
+            .cancel(CancelReason::Other.into(), END, false)
+            .unwrap();
+        cancelled.reclaim_prize(EscrowKind::Token, END).unwrap();
+
+        for out in [claimed, expired, empty, cancelled] {
+            assert!(out.prize_out);
+            let mut raffle = out.clone();
+            assert_error(
+                raffle.reclaim_prize(EscrowKind::Token, i64::MAX),
+                RaffleError::PrizeOut,
+            );
+            assert_error(
+                raffle.claim_prize(EscrowKind::Token, &key(21), DRAWN_AT),
+                RaffleError::InvalidTransition,
+            );
+            assert_eq!(raffle, out);
+        }
+    }
+
+    /// A raffle that is Drawing has randomness in flight: its prize waits for
+    /// the draw, or for the break-glass cancel, however long that takes. A
+    /// raffle that is Settled without its prize out is one that no
+    /// instruction writes, and nor is a state byte the program doesn't know.
+    #[test]
+    fn a_drawing_raffle_keeps_its_prize() {
+        let drawing = drawing(5);
+        for now in [END, STUCK_AT, i64::MAX] {
+            let mut raffle = drawing.clone();
+            assert_error(
+                raffle.reclaim_prize(EscrowKind::Token, now),
+                RaffleError::InvalidTransition,
+            );
+            assert_eq!(raffle, drawing, "{now}");
+        }
+
+        for (state, error) in [
+            (
+                u8::from(RaffleState::Settled),
+                RaffleError::InvalidTransition,
+            ),
+            (9, RaffleError::InvalidRaffleState),
+        ] {
+            let mut raffle = Raffle { state, ..ended(0) };
+            assert_error(raffle.reclaim_prize(EscrowKind::Token, END), error);
+            assert!(!raffle.prize_out, "{state}");
+        }
+    }
+
+    /// The escrow, the prize, the state and then what the state asks: a
+    /// reclaim with several of them wrong gets the error of the first.
+    #[test]
+    fn a_reclaims_checks_come_in_their_order() {
+        let mut raffle = Raffle {
+            prize_out: true,
+            state: RaffleState::Drawing.into(),
+            ..ended(5)
+        };
+
+        assert_error(
+            raffle.reclaim_prize(EscrowKind::Core, NOW),
+            RaffleError::EscrowKindMismatch,
+        );
+        assert_error(
+            raffle.reclaim_prize(EscrowKind::Token, NOW),
+            RaffleError::PrizeOut,
+        );
+        raffle.prize_out = false;
+        assert_error(
+            raffle.reclaim_prize(EscrowKind::Token, NOW),
+            RaffleError::InvalidTransition,
+        );
+        raffle.state = RaffleState::Active.into();
+        assert_error(
+            raffle.reclaim_prize(EscrowKind::Token, NOW),
+            RaffleError::RaffleNotEnded,
+        );
+        assert_error(
+            raffle.reclaim_prize(EscrowKind::Token, END),
+            RaffleError::RaffleHasEntries,
+        );
+        assert_eq!(raffle, ended(5));
+        raffle.total_entries = 0;
+        raffle.reclaim_prize(EscrowKind::Token, END).unwrap();
     }
 
     #[test]

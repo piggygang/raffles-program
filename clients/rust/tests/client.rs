@@ -797,6 +797,297 @@ fn the_accounts_of_fulfill_draw_are_where_the_idl_places_them() {
     }
 }
 
+/// The instruction `name` of the IDL's, as JSON.
+fn instruction_of<'a>(idl: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    idl["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["name"] == name)
+        .unwrap_or_else(|| panic!("the IDL has no {name}"))
+}
+
+/// The account `name` of the IDL's `instruction`, as JSON.
+fn account_of<'a>(instruction: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    instruction["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["name"] == name)
+        .unwrap_or_else(|| panic!("{} has no {name}", instruction["name"]))
+}
+
+/// The classic Token program, the Associated Token program and mpl-core:
+/// what a prize's claim and reclaim call.
+const TOKEN_PROGRAM: Pubkey = Pubkey::from_str_const("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const ASSOCIATED_TOKEN_PROGRAM: Pubkey =
+    Pubkey::from_str_const("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+const MPL_CORE: Pubkey = Pubkey::from_str_const("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
+
+/// `claim_prize` takes the winner, which signs, the raffle where the IDL
+/// derives it from its own creator and nonce, and the raffle's `prize_mint`,
+/// which the caller reads off the raffle. The IDL derives the escrow and the
+/// winner's token account from them, each the associated token account of
+/// its owner for the mint: `pda` has both. The winner, the raffle and the
+/// two token accounts are written.
+#[test]
+fn the_accounts_of_claim_prize_are_where_the_idl_derives_them() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let (winner, creator, nonce, mint) = (key(1), key(7), 0x0807_0605_0403_0201_u64, key(8));
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    let value = |path: &str| match path {
+        "raffle.creator" => creator.to_bytes().to_vec(),
+        "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        "raffle" => raffle.to_bytes().to_vec(),
+        "winner" => winner.to_bytes().to_vec(),
+        "prize_mint" => mint.to_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+    let at = |account: &str| derived(&idl, "claim_prize", account, &value);
+
+    assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+    assert_eq!(at("escrow"), pda::token_escrow(&raffle, &mint));
+    assert_eq!(at("winner_token"), pda::token_account(&winner, &mint));
+    let instruction = instruction_of(&idl, "claim_prize");
+    let prize_mint = account_of(instruction, "prize_mint");
+    assert!(prize_mint["address"].is_null() && prize_mint["pda"].is_null());
+    assert!(instruction["args"].as_array().unwrap().is_empty());
+
+    let metas = client::accounts::ClaimPrize {
+        winner,
+        raffle,
+        prize_mint: mint,
+        escrow: pda::token_escrow(&raffle, &mint).0,
+        winner_token: pda::token_account(&winner, &mint).0,
+        token_program: TOKEN_PROGRAM,
+        associated_token_program: ASSOCIATED_TOKEN_PROGRAM,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    }
+    .to_account_metas(None);
+    let signed: Vec<bool> = metas.iter().map(|meta| meta.is_signer).collect();
+    assert_eq!(
+        signed,
+        [true, false, false, false, false, false, false, false, false, false]
+    );
+    let written: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+    assert_eq!(
+        written,
+        [true, true, false, true, true, false, false, false, false, false]
+    );
+    let instruction = Instruction::new_with_bytes(ID, &client::args::ClaimPrize {}.data(), metas);
+
+    // The discriminator, and no argument.
+    assert_eq!(instruction.data.len(), 8);
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::ClaimPrize { accounts, .. }) => {
+            assert_eq!((accounts.winner, accounts.raffle), (winner, raffle));
+            assert_eq!(accounts.winner_token, pda::token_account(&winner, &mint).0);
+        }
+        _ => panic!("not read as a ClaimPrize"),
+    }
+}
+
+/// `reclaim_prize` takes the caller, which signs, the raffle, its `creator`
+/// and its `prize_mint`, which the caller reads off the raffle. The IDL
+/// derives the escrow and the creator's token account, as for a claim. The
+/// caller, the raffle and the two token accounts are written.
+#[test]
+fn the_accounts_of_reclaim_prize_are_where_the_idl_derives_them() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let (caller, creator, nonce, mint) = (key(1), key(7), 0x0807_0605_0403_0201_u64, key(8));
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    let value = |path: &str| match path {
+        "raffle.creator" => creator.to_bytes().to_vec(),
+        "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        "raffle" => raffle.to_bytes().to_vec(),
+        "creator" => creator.to_bytes().to_vec(),
+        "prize_mint" => mint.to_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+    let at = |account: &str| derived(&idl, "reclaim_prize", account, &value);
+
+    assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+    assert_eq!(at("escrow"), pda::token_escrow(&raffle, &mint));
+    assert_eq!(at("creator_token"), pda::token_account(&creator, &mint));
+    let instruction = instruction_of(&idl, "reclaim_prize");
+    for name in ["creator", "prize_mint"] {
+        let account = account_of(instruction, name);
+        assert!(
+            account["address"].is_null() && account["pda"].is_null(),
+            "{name}"
+        );
+    }
+
+    let metas = client::accounts::ReclaimPrize {
+        caller,
+        raffle,
+        creator,
+        prize_mint: mint,
+        escrow: pda::token_escrow(&raffle, &mint).0,
+        creator_token: pda::token_account(&creator, &mint).0,
+        token_program: TOKEN_PROGRAM,
+        associated_token_program: ASSOCIATED_TOKEN_PROGRAM,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    }
+    .to_account_metas(None);
+    let signed: Vec<bool> = metas.iter().map(|meta| meta.is_signer).collect();
+    assert_eq!(
+        signed,
+        [true, false, false, false, false, false, false, false, false, false, false]
+    );
+    let written: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+    assert_eq!(
+        written,
+        [true, true, false, false, true, true, false, false, false, false, false]
+    );
+    let instruction = Instruction::new_with_bytes(ID, &client::args::ReclaimPrize {}.data(), metas);
+
+    assert_eq!(instruction.data.len(), 8);
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::ReclaimPrize { accounts, .. }) => {
+            assert_eq!(
+                (accounts.caller, accounts.raffle, accounts.creator),
+                (caller, raffle, creator)
+            );
+            assert_eq!(
+                accounts.creator_token,
+                pda::token_account(&creator, &mint).0
+            );
+        }
+        _ => panic!("not read as a ReclaimPrize"),
+    }
+}
+
+/// The two Core instructions take the raffle where the IDL derives it, and
+/// the asset, which is the raffle's `prize_mint`, and the collection that the
+/// asset names, which the IDL can't derive: the caller passes both, and the
+/// program's address for no collection. A reclaim takes the raffle's
+/// `creator` too. mpl-core is at the address the IDL gives. The signer, the
+/// raffle and the asset are written, and the accounts after the
+/// instruction's own, an oracle's, are the caller's to append.
+#[test]
+fn the_accounts_of_the_core_claim_and_reclaim_are_the_idls_and_a_callers_oracle() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let (signer, creator, nonce, asset, collection, oracle) = (
+        key(1),
+        key(7),
+        0x0807_0605_0403_0201_u64,
+        key(8),
+        key(9),
+        key(10),
+    );
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    let value = |path: &str| match path {
+        "raffle.creator" => creator.to_bytes().to_vec(),
+        "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+
+    for name in ["claim_core_prize", "reclaim_core_prize"] {
+        assert_eq!(
+            derived(&idl, name, "raffle", &value),
+            pda::raffle(&creator, nonce),
+            "{name}"
+        );
+        let instruction = instruction_of(&idl, name);
+        for account in ["prize_asset", "prize_collection"] {
+            let account = account_of(instruction, account);
+            assert!(account["address"].is_null() && account["pda"].is_null());
+        }
+        assert_eq!(
+            account_of(instruction, "prize_collection")["optional"],
+            true
+        );
+        assert_eq!(
+            account_of(instruction, "mpl_core_program")["address"],
+            MPL_CORE.to_string()
+        );
+    }
+
+    let claim = |prize_collection| {
+        client::accounts::ClaimCorePrize {
+            winner: signer,
+            raffle,
+            prize_asset: asset,
+            prize_collection,
+            mpl_core_program: MPL_CORE,
+            system_program: system_program::ID,
+            event_authority: pda::event_authority().0,
+            program: ID,
+        }
+        .to_account_metas(None)
+    };
+    let reclaim = |prize_collection| {
+        client::accounts::ReclaimCorePrize {
+            caller: signer,
+            raffle,
+            creator,
+            prize_asset: asset,
+            prize_collection,
+            mpl_core_program: MPL_CORE,
+            system_program: system_program::ID,
+            event_authority: pda::event_authority().0,
+            program: ID,
+        }
+        .to_account_metas(None)
+    };
+    // Where the collection is, and where the program's address stands for
+    // none.
+    for (metas, place, written) in [
+        (
+            claim(Some(collection)),
+            3,
+            vec![true, true, true, false, false, false, false, false],
+        ),
+        (
+            reclaim(Some(collection)),
+            4,
+            vec![true, true, false, true, false, false, false, false, false],
+        ),
+    ] {
+        assert_eq!(metas[place].pubkey, collection);
+        assert!(metas[0].is_signer && metas.iter().skip(1).all(|meta| !meta.is_signer));
+        let flags: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+        assert_eq!(flags, written);
+    }
+    assert_eq!(claim(None)[3].pubkey, ID);
+    assert_eq!(reclaim(None)[4].pubkey, ID);
+
+    // An oracle's account after the claim's own: the parser reads the
+    // instruction's accounts, and passes over it.
+    let mut metas = claim(Some(collection));
+    metas.push(AccountMeta::new_readonly(oracle, false));
+    let instruction =
+        Instruction::new_with_bytes(ID, &client::args::ClaimCorePrize {}.data(), metas);
+    assert_eq!(instruction.data.len(), 8);
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::ClaimCorePrize { accounts, .. }) => {
+            assert_eq!(
+                (accounts.winner, accounts.raffle, accounts.prize_asset),
+                (signer, raffle, asset)
+            );
+            assert_eq!(accounts.prize_collection, Some(collection));
+        }
+        _ => panic!("not read as a ClaimCorePrize"),
+    }
+    let instruction =
+        Instruction::new_with_bytes(ID, &client::args::ReclaimCorePrize {}.data(), reclaim(None));
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::ReclaimCorePrize { accounts, .. }) => {
+            assert_eq!((accounts.caller, accounts.creator), (signer, creator));
+            assert_eq!(accounts.prize_collection, None);
+        }
+        _ => panic!("not read as a ReclaimCorePrize"),
+    }
+}
+
 /// The winning entry is the first 8 bytes of the randomness as a
 /// little-endian `u64`, modulo the raffle's entries. The values are the ones
 /// that the program's own test holds `Raffle::winner_index` to: the bytes 1

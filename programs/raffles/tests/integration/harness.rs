@@ -1060,3 +1060,134 @@ pub fn cancel_raffle(
         accounts.to_account_metas(None),
     )
 }
+
+/// The accounts of a `claim_prize` of `raffle`'s token prize by `winner`, as
+/// a client that follows the IDL places them: the escrow and the winner's
+/// associated token account for `prize_mint`, the three programs, the event
+/// authority and the program. The caller gives the raffle and the mint, which
+/// it reads off the raffle. A test changes what it is about.
+pub fn claim_prize_accounts(
+    winner: Pubkey,
+    raffle: Pubkey,
+    prize_mint: Pubkey,
+) -> raffles::accounts::ClaimPrize {
+    raffles::accounts::ClaimPrize {
+        winner,
+        raffle,
+        prize_mint,
+        escrow: pda::token_escrow(&raffle, &prize_mint).0,
+        winner_token: get_associated_token_address(&winner, &prize_mint),
+        token_program: spl_token::ID,
+        associated_token_program: associated_token::ID,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `claim_prize` with `accounts`. It has no argument: its data is its
+/// discriminator.
+pub fn claim_prize(accounts: &raffles::accounts::ClaimPrize) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::ClaimPrize {}.data(),
+        accounts.to_account_metas(None),
+    )
+}
+
+/// The accounts of a `claim_core_prize` of `raffle`'s asset, `prize_asset`,
+/// by `winner`. `collection` is the one the asset names when the claim runs,
+/// or `None` for an asset of no collection. A test changes what it is about.
+pub fn claim_core_prize_accounts(
+    winner: Pubkey,
+    raffle: Pubkey,
+    prize_asset: Pubkey,
+    collection: Option<Pubkey>,
+) -> raffles::accounts::ClaimCorePrize {
+    raffles::accounts::ClaimCorePrize {
+        winner,
+        raffle,
+        prize_asset,
+        prize_collection: collection,
+        mpl_core_program: mpl_core::ID,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `claim_core_prize` with `accounts`, and nothing after them.
+pub fn claim_core_prize(accounts: &raffles::accounts::ClaimCorePrize) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::ClaimCorePrize {}.data(),
+        accounts.to_account_metas(None),
+    )
+}
+
+/// The accounts of a `reclaim_prize` of `raffle`'s token prize by `caller`,
+/// as a client that follows the IDL places them: the escrow and the
+/// creator's associated token account for `prize_mint`. The caller gives the
+/// raffle, its creator and its mint, which it reads off the raffle. A test
+/// changes what it is about.
+pub fn reclaim_prize_accounts(
+    caller: Pubkey,
+    raffle: Pubkey,
+    creator: Pubkey,
+    prize_mint: Pubkey,
+) -> raffles::accounts::ReclaimPrize {
+    raffles::accounts::ReclaimPrize {
+        caller,
+        raffle,
+        creator,
+        prize_mint,
+        escrow: pda::token_escrow(&raffle, &prize_mint).0,
+        creator_token: get_associated_token_address(&creator, &prize_mint),
+        token_program: spl_token::ID,
+        associated_token_program: associated_token::ID,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `reclaim_prize` with `accounts`. It has no argument either.
+pub fn reclaim_prize(accounts: &raffles::accounts::ReclaimPrize) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::ReclaimPrize {}.data(),
+        accounts.to_account_metas(None),
+    )
+}
+
+/// The accounts of a `reclaim_core_prize` of `raffle`'s asset, `prize_asset`,
+/// by `caller`, for `creator`. `collection` is the one the asset names when
+/// the reclaim runs, or `None`. A test changes what it is about.
+pub fn reclaim_core_prize_accounts(
+    caller: Pubkey,
+    raffle: Pubkey,
+    creator: Pubkey,
+    prize_asset: Pubkey,
+    collection: Option<Pubkey>,
+) -> raffles::accounts::ReclaimCorePrize {
+    raffles::accounts::ReclaimCorePrize {
+        caller,
+        raffle,
+        creator,
+        prize_asset,
+        prize_collection: collection,
+        mpl_core_program: mpl_core::ID,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `reclaim_core_prize` with `accounts`, and nothing after them.
+pub fn reclaim_core_prize(accounts: &raffles::accounts::ReclaimCorePrize) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::ReclaimCorePrize {}.data(),
+        accounts.to_account_metas(None),
+    )
+}

@@ -218,7 +218,8 @@ pub struct WinnerDrawn {
     pub vrf_randomness: [u8; 64],
 }
 
-/// `claim_prize` paid the prize to the winner: the raffle is Settled.
+/// `claim_prize`, or `claim_core_prize` for a Core prize, paid the prize to
+/// the winner: the raffle is Settled.
 #[event]
 #[derive(Debug, PartialEq, Eq)]
 pub struct PrizeClaimed {
@@ -230,7 +231,8 @@ pub struct PrizeClaimed {
     pub amount: u64,
 }
 
-/// `reclaim_prize` returned the prize to the creator.
+/// `reclaim_prize`, or `reclaim_core_prize` for a Core prize, returned the
+/// prize to the creator.
 #[event]
 #[derive(Debug, PartialEq, Eq)]
 pub struct PrizeReclaimed {

@@ -127,6 +127,18 @@ pub enum RaffleError {
     DrawNotStuck,
     #[msg("the cancel reason isn't one for the raffle's state")]
     CancelReasonMismatch,
+    #[msg("the raffle escrows its prize another way than this instruction moves one")]
+    EscrowKindMismatch,
+    #[msg("the signer isn't the raffle's winner")]
+    NotWinner,
+    #[msg("the winner's claim window has closed")]
+    ClaimWindowClosed,
+    #[msg("the prize has left escrow already")]
+    PrizeOut,
+    #[msg("the raffle has entries, and its prize is for the winner of its draw")]
+    RaffleHasEntries,
+    #[msg("the winner's claim window hasn't closed yet")]
+    ClaimWindowOpen,
 }
 
 #[cfg(test)]
@@ -198,6 +210,12 @@ mod tests {
         RaffleError::VrfRequestFulfilled,
         RaffleError::DrawNotStuck,
         RaffleError::CancelReasonMismatch,
+        RaffleError::EscrowKindMismatch,
+        RaffleError::NotWinner,
+        RaffleError::ClaimWindowClosed,
+        RaffleError::PrizeOut,
+        RaffleError::RaffleHasEntries,
+        RaffleError::ClaimWindowOpen,
     ];
 
     #[test]
@@ -247,5 +265,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::NotWinningPosition), 6055);
         assert_eq!(u32::from(RaffleError::VrfRequestTooRecent), 6056);
         assert_eq!(u32::from(RaffleError::CancelReasonMismatch), 6059);
+        assert_eq!(u32::from(RaffleError::EscrowKindMismatch), 6060);
+        assert_eq!(u32::from(RaffleError::ClaimWindowOpen), 6065);
     }
 }

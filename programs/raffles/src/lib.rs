@@ -224,4 +224,42 @@ pub mod raffles {
     pub fn cancel_raffle(ctx: Context<CancelRaffle>, reason: u8) -> Result<()> {
         instructions::cancel_raffle::handle_cancel_raffle(ctx, reason)
     }
+
+    /// Pays a raffle's prize, a token, to its winner, which signs: everything
+    /// in the escrow goes to the winner's associated token account, which the
+    /// winner pays for where it has none, and to no other account. The raffle
+    /// has to be Drawn, and the winner claims within the claim window,
+    /// `CLAIM_WINDOW_SECS` after the draw. The raffle is then Settled, with
+    /// its prize out. Open while the program is paused.
+    pub fn claim_prize(ctx: Context<ClaimPrize>) -> Result<()> {
+        instructions::claim_prize::handle_claim_prize(ctx)
+    }
+
+    /// `claim_prize` for a raffle whose prize is a Metaplex Core asset: the
+    /// winner, which signs, comes to own the asset. The caller passes the
+    /// collection that the asset names, if it names one, and appends what
+    /// mpl-core's transfer needs besides, such as the account of an oracle
+    /// on the asset or its collection. Those go to mpl-core as they are.
+    pub fn claim_core_prize<'info>(ctx: Context<'info, ClaimCorePrize<'info>>) -> Result<()> {
+        instructions::claim_core_prize::handle_claim_core_prize(ctx)
+    }
+
+    /// Returns a raffle's prize, a token, to its creator: everything in the
+    /// escrow goes to the creator's associated token account, and to no
+    /// other account, whoever signs. Anyone can, also while the program is
+    /// paused: once the raffle has ended without an entry, once its
+    /// winner's claim window has closed, or once it is cancelled. The first
+    /// two settle the raffle, and a cancelled raffle stays Cancelled. Its
+    /// prize is out either way. The signer pays the rent of the creator's
+    /// token account where it has none.
+    pub fn reclaim_prize(ctx: Context<ReclaimPrize>) -> Result<()> {
+        instructions::reclaim_prize::handle_reclaim_prize(ctx)
+    }
+
+    /// `reclaim_prize` for a raffle whose prize is a Metaplex Core asset: the
+    /// creator comes to own the asset again. The collection and any accounts
+    /// after the instruction's own are what they are to `claim_core_prize`.
+    pub fn reclaim_core_prize<'info>(ctx: Context<'info, ReclaimCorePrize<'info>>) -> Result<()> {
+        instructions::reclaim_core_prize::handle_reclaim_core_prize(ctx)
+    }
 }
