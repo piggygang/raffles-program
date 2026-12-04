@@ -129,6 +129,20 @@ fn refused_at(test: &mut Test, instruction: Instruction, signer: &Keypair, accou
     custom_error(&failed)
 }
 
+/// A claim by `wallet` in `raffle` with `nfts`, where a test asks whether it
+/// goes through: `Ok`, or the number of the error it fails with. The error
+/// has to be the program's own, since other programs number theirs from the
+/// same 6000.
+fn try_claim(test: &mut Test, wallet: &Keypair, raffle: Pubkey, nfts: &[Nft]) -> Result<(), u32> {
+    test.try_send(&[claim_entries(wallet.pubkey(), raffle, nfts)], &[wallet])
+        .map(|_| ())
+        .map_err(|failed| {
+            let logs = failed.meta.pretty_logs();
+            assert_eq!(failed_program(&failed), raffles::ID, "{logs}");
+            custom_error(&failed)
+        })
+}
+
 /// Rewrites the account at `address` in place.
 fn edit(test: &mut Test, address: &Pubkey, edit: impl FnOnce(&mut Account)) {
     let mut account = test.svm.get_account(address).unwrap();
@@ -2337,18 +2351,7 @@ fn a_claim_is_checked_against_the_raffles_own_rules() {
     let new_pig = Nft::asset(PIGGY_GANG, &asset);
     let not_met = u32::from(RaffleError::MembershipRuleNotMet);
     let claim_in = |claims: &mut Claims, raffle, nft: &Nft| {
-        claims
-            .test
-            .try_send(
-                &[claim_entries(
-                    wallet.pubkey(),
-                    raffle,
-                    std::slice::from_ref(nft),
-                )],
-                &[&wallet],
-            )
-            .map(|_| ())
-            .map_err(|failed| custom_error(&failed))
+        try_claim(&mut claims.test, &wallet, raffle, std::slice::from_ref(nft))
     };
 
     for (old, new) in [(&old, &new), (&old_pig, &new_pig)] {
@@ -2401,11 +2404,7 @@ fn mainnets_rules_admit_mainnets_piggies() {
         Nft::token(SOL_GANG, &wallet.pubkey(), &sol),
         Nft::token(GIRL_GANG, &wallet.pubkey(), &girl),
     ];
-    let claim = |test: &mut Test, nfts: &[Nft]| {
-        test.try_send(&[claim_entries(wallet.pubkey(), raffle, nfts)], &[&wallet])
-            .map(|_| ())
-            .map_err(|failed| custom_error(&failed))
-    };
+    let claim = |test: &mut Test, nfts: &[Nft]| try_claim(test, &wallet, raffle, nfts);
     let not_met = Err(u32::from(RaffleError::MembershipRuleNotMet));
 
     assert_eq!(claim(&mut test, &nfts), Ok(()));
@@ -2494,11 +2493,7 @@ fn mainnets_core_rule_admits_a_mainnet_pig() {
         UpdateAuthority::Collection(collection)
     );
     assert!(asset.plugin_header.is_none());
-    let claim = |test: &mut Test, nfts: &[Nft]| {
-        test.try_send(&[claim_entries(wallet.pubkey(), raffle, nfts)], &[&wallet])
-            .map(|_| ())
-            .map_err(|failed| custom_error(&failed))
-    };
+    let claim = |test: &mut Test, nfts: &[Nft]| try_claim(test, &wallet, raffle, nfts);
     let core = Nft::asset(PIGGY_GANG, &pig);
 
     assert_eq!(claim(&mut test, std::slice::from_ref(&core)), Ok(()));
@@ -2582,14 +2577,7 @@ fn the_fixture_sets_stand_ins_pass_and_its_look_alikes_fail() {
     let deployer = test.deployer.insecure_clone();
     let raffle = raffle(&mut test, &deployer, NONCE);
     let wallet = test.stranger();
-    let claim = |test: &mut Test, nft: Nft| {
-        test.try_send(
-            &[claim_entries(wallet.pubkey(), raffle, &[nft])],
-            &[&wallet],
-        )
-        .map(|_| ())
-        .map_err(|failed| custom_error(&failed))
-    };
+    let claim = |test: &mut Test, nft: Nft| try_claim(test, &wallet, raffle, &[nft]);
     // What the rule says of each case, by the kind of its rule.
     let (mut passed, mut failed) = ([0; 2], [0; 2]);
 

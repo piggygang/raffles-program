@@ -263,7 +263,7 @@ Each is one byte in its account. A value is never renumbered or reused; new ones
 | 0 | `TmCreator` | A Token Metadata NFT with the rule's creator verified, and the rule's update authority and symbol, that is no print of another NFT |
 | 1 | `CoreCollection` | A Metaplex Core asset whose update authority is the rule's collection |
 
-A Piggy counts for the wallet that holds it and controls it alone: neither kind admits an NFT that is frozen, or that a delegate can move ([instructions](instructions.md), section 3).
+A Piggy counts for the wallet that holds it and controls it alone. A token that is frozen, or that a delegate can move, isn't admitted, and neither is a Core asset that its own plugins freeze or hand to a delegate. A claim reads nothing of a Core asset's collection: a permanent freeze or transfer delegate that a collection holds over every asset of it isn't checked on-chain, and the authority vouches for it when it names the collection in a rule ([instructions](instructions.md), section 3).
 
 2 is kept for a rule on a certified Token Metadata collection (holder-proof §6, option B).
 
