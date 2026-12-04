@@ -992,3 +992,32 @@ pub fn request_draw(accounts: &raffles::accounts::RequestDraw, slot: u64) -> Ins
         accounts.to_account_metas(None),
     )
 }
+
+/// The accounts of a `fulfill_draw` for `raffle`, as a client places them:
+/// the event authority and the program. The caller gives the other two,
+/// which it reads off the chain: ORAO's request account for the raffle's
+/// `vrf_seed`, and the position that holds the winning entry. A test changes
+/// what it is about.
+pub fn fulfill_draw_accounts(
+    raffle: Pubkey,
+    vrf_request: Pubkey,
+    entry_position: Pubkey,
+) -> raffles::accounts::FulfillDraw {
+    raffles::accounts::FulfillDraw {
+        raffle,
+        vrf_request,
+        entry_position,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `fulfill_draw` with `accounts`. It has no argument: its data is its
+/// discriminator.
+pub fn fulfill_draw(accounts: &raffles::accounts::FulfillDraw) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::FulfillDraw {}.data(),
+        accounts.to_account_metas(None),
+    )
+}

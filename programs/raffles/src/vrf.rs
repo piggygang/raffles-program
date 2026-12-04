@@ -12,13 +12,17 @@
 //! winner from it. It is what keeps a seed from being known ahead: with a seed
 //! that anyone could compute long before, anyone could ask ORAO for it first.
 //!
-//! docs/instructions.md has what `request_draw` makes of the two, and why.
+//! Once enough of ORAO's authorities have answered, the request account holds
+//! the randomness, which `fulfilled_randomness` reads.
+//!
+//! docs/instructions.md has what `request_draw` and `fulfill_draw` make of
+//! them, and why.
 
 use {
     crate::constants::VRF_SEED_SLOT_WINDOW,
     anchor_lang::prelude::*,
     core::cmp::Ordering,
-    orao_solana_vrf::{CONFIG_ACCOUNT_SEED, RANDOMNESS_ACCOUNT_SEED},
+    orao_solana_vrf::{state::RandomnessV2, CONFIG_ACCOUNT_SEED, RANDOMNESS_ACCOUNT_SEED},
 };
 
 /// The provider's program, as an accounts struct takes it.
@@ -68,6 +72,26 @@ pub fn request(accounts: RequestAccounts, payer_seeds: &[&[u8]], seed: [u8; 32])
     )
 }
 
+/// The randomness in a request account that the provider has answered: the
+/// XOR of its authorities' signatures of the seed, once enough of them have
+/// signed. `owner` and `data` are the account's.
+///
+/// `None` unless the account is ORAO's request, fulfilled: for a request
+/// that is still pending, and for an account that is no request of ORAO's.
+/// The caller has checked the address, which is the seed's
+/// (`find_request_address`): ORAO creates a seed's request there and nowhere
+/// else, and closes none, so the account is that seed's request for good.
+///
+/// The data is read with ORAO's own type, behind its discriminator: it is
+/// ORAO's account, and only ORAO writes it.
+pub fn fulfilled_randomness(owner: &Pubkey, data: &[u8]) -> Option<[u8; 64]> {
+    if *owner != orao_solana_vrf::ID {
+        return None;
+    }
+    let request = RandomnessV2::try_deserialize(&mut &*data).ok()?;
+    request.fulfilled().map(|fulfilled| fulfilled.randomness)
+}
+
 /// One entry of the SlotHashes sysvar: a slot, then the hash of its block.
 const SLOT_HASH_LEN: usize = 8 + 32;
 
@@ -106,6 +130,9 @@ mod tests {
         super::*,
         crate::{constants::VRF_REQUEST_SPACE, state::testing::INSTRUCTIONS},
         anchor_lang::solana_program::clock::MAX_PROCESSING_AGE,
+        orao_solana_vrf::state::{
+            FulfilledRequest, PendingRequest, Randomness, RandomnessResponse, RequestAccount,
+        },
         solana_sha256_hasher::hashv,
         solana_slot_hashes::MAX_ENTRIES,
     };
@@ -176,6 +203,134 @@ mod tests {
             usize::from(VRF_REQUEST_SPACE),
             8 + orao_solana_vrf::state::RandomnessV2::PENDING_SIZE
         );
+    }
+
+    // The answer.
+
+    /// A request account as ORAO writes one: its discriminator, then the
+    /// request, in an account of `space` bytes.
+    fn request_account(request: RequestAccount, space: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        RandomnessV2 { request }.try_serialize(&mut data).unwrap();
+        assert!(data.len() <= space, "{} bytes", data.len());
+        data.resize(space, 0);
+        data
+    }
+
+    /// A request that ORAO's authorities have answered with `randomness`, as
+    /// ORAO leaves its account: shrunk to the size of a fulfilled one.
+    fn fulfilled(randomness: [u8; 64]) -> Vec<u8> {
+        request_account(
+            RequestAccount::Fulfilled(FulfilledRequest {
+                client: Pubkey::new_from_array([1; 32]),
+                seed: [2; 32],
+                randomness,
+            }),
+            8 + RandomnessV2::FULFILLED_SIZE,
+        )
+    }
+
+    /// 64 bytes that differ from one place to the next: 1 to 64.
+    fn sample_randomness() -> [u8; 64] {
+        core::array::from_fn(|place| u8::try_from(place + 1).unwrap())
+    }
+
+    /// A fulfilled request has its randomness. A client reads it from the
+    /// account in place, where docs/instructions.md says: the byte after the
+    /// discriminator says that the request is fulfilled, and the randomness
+    /// follows the client and the seed.
+    #[test]
+    fn a_fulfilled_request_has_its_randomness() {
+        let randomness = sample_randomness();
+        let data = fulfilled(randomness);
+
+        assert_eq!(
+            fulfilled_randomness(&orao_solana_vrf::ID, &data),
+            Some(randomness)
+        );
+        assert_eq!(data.len(), 137);
+        assert_eq!((data[8], &data[73..]), (1, &randomness[..]));
+        assert!(INSTRUCTIONS.says("byte 8 is 1, and the randomness is the 64 bytes from offset 73"));
+    }
+
+    /// A request is pending until enough authorities have answered, and has
+    /// no randomness until then: also with answers in it, each of which is
+    /// one authority's signature.
+    #[test]
+    fn a_pending_request_has_no_randomness() {
+        for answers in 0..3_u8 {
+            let responses = (0..answers)
+                .map(|answer| RandomnessResponse {
+                    pubkey: Pubkey::new_from_array([answer; 32]),
+                    randomness: [answer + 1; 64],
+                })
+                .collect();
+            let data = request_account(
+                RequestAccount::Pending(PendingRequest {
+                    client: Pubkey::new_from_array([1; 32]),
+                    seed: [2; 32],
+                    responses,
+                }),
+                usize::from(VRF_REQUEST_SPACE),
+            );
+
+            assert_eq!(
+                fulfilled_randomness(&orao_solana_vrf::ID, &data),
+                None,
+                "{answers}"
+            );
+        }
+    }
+
+    /// The bytes of a fulfilled request are no answer in an account of
+    /// another program's: anyone can write them into an account of its own.
+    #[test]
+    fn a_request_is_only_oraos() {
+        let data = fulfilled(sample_randomness());
+
+        for owner in [
+            anchor_lang::system_program::ID,
+            crate::ID,
+            Pubkey::new_from_array([9; 32]),
+        ] {
+            assert_eq!(fulfilled_randomness(&owner, &data), None, "{owner}");
+        }
+    }
+
+    /// An account of ORAO's that is no request of the kind a request makes
+    /// has no answer: a request of ORAO's earlier kind, answered, its
+    /// network state's first bytes, and data of no kind.
+    #[test]
+    fn an_account_of_oraos_that_is_no_request_has_no_randomness() {
+        let mut legacy = Vec::new();
+        Randomness {
+            seed: [2; 32],
+            randomness: sample_randomness(),
+            responses: Vec::new(),
+        }
+        .try_serialize(&mut legacy)
+        .unwrap();
+        let mut network_state = orao_solana_vrf::state::NetworkState::DISCRIMINATOR.to_vec();
+        network_state.resize(137, 0);
+
+        for data in [legacy, network_state, vec![0; 137], Vec::new()] {
+            assert_eq!(fulfilled_randomness(&orao_solana_vrf::ID, &data), None);
+        }
+    }
+
+    /// Data that stops short has no randomness, and is never read past its
+    /// end.
+    #[test]
+    fn a_request_cut_short_has_no_randomness() {
+        let data = fulfilled(sample_randomness());
+
+        for length in 0..data.len() {
+            assert_eq!(
+                fulfilled_randomness(&orao_solana_vrf::ID, &data[..length]),
+                None,
+                "{length}"
+            );
+        }
     }
 
     /// The newest entries each have their hash, down to the last of the

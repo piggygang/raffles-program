@@ -6,4 +6,4 @@ Devnet state the LiteSVM tests load, written by `scripts/dump-vrf-spike-fixtures
 - `network_state.json`: its configuration PDA `5ER1oENnV4srxYdAynUfRzWeQCPQaqMiAp4VqyMbSqnK`, in the `solana account --output json` format. The tests replace its fulfillment authorities with their own keys.
 - `treasury.json`: the treasury `9ZTHWWZDpB36UFe1vszf2KEpt83vwi27jDqtHQ7NSXyR` the request fee goes to.
 
-The `draw` tests of the raffles program run `request_draw` against them, and so do the tests of the PIG-114 spike, `programs/vrf-spike`.
+The `draw` tests of the raffles program run `request_draw` and `fulfill_draw` against them.

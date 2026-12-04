@@ -202,7 +202,8 @@ pub struct DrawRequested {
     pub vrf_request: Pubkey,
 }
 
-/// The randomness arrived and the winner is recorded: the raffle is Drawn.
+/// `fulfill_draw` recorded the winner from the VRF provider's answer: the
+/// raffle is Drawn.
 #[event]
 #[derive(Debug, PartialEq, Eq)]
 pub struct WinnerDrawn {

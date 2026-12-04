@@ -625,6 +625,103 @@ fn the_accounts_of_request_draw_are_where_the_idl_places_them() {
     }
 }
 
+/// `fulfill_draw` takes the raffle and the winner's position where the IDL
+/// derives them from their own fields: the raffle from its creator and its
+/// nonce, and the position from the raffle and its wallet. The caller reads
+/// both accounts, and passes them with ORAO's request account for the
+/// raffle's `vrf_seed`. No account signs, and only the raffle is written.
+#[test]
+fn the_accounts_of_fulfill_draw_are_where_the_idl_places_them() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let (creator, nonce, wallet) = (key(7), 0x0807_0605_0403_0201_u64, key(8));
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    let value = |path: &str| match path {
+        "raffle.creator" => creator.to_bytes().to_vec(),
+        "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        "raffle" => raffle.to_bytes().to_vec(),
+        "entry_position.wallet" => wallet.to_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+    let at = |account: &str| derived(&idl, "fulfill_draw", account, &value);
+
+    assert_eq!(at("raffle"), pda::raffle(&creator, nonce));
+    assert_eq!(at("entry_position"), pda::entry_position(&raffle, &wallet));
+
+    let accounts = idl["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["name"] == "fulfill_draw")
+        .unwrap()["accounts"]
+        .as_array()
+        .unwrap();
+    let request = accounts
+        .iter()
+        .find(|each| each["name"] == "vrf_request")
+        .unwrap();
+    assert!(request["address"].is_null() && request["pda"].is_null());
+    assert!(accounts.iter().all(|each| each["signer"].is_null()));
+
+    // The raffle's first request, as the raffle's `vrf_seed` names it.
+    let seed = raffles_client::draw_seed(&raffle, 1, &[2; 32]);
+    let metas = client::accounts::FulfillDraw {
+        raffle,
+        vrf_request: pda::vrf_request(&seed).0,
+        entry_position: pda::entry_position(&raffle, &wallet).0,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    }
+    .to_account_metas(None);
+    assert_eq!(metas.len(), accounts.len());
+    assert!(metas.iter().all(|meta| !meta.is_signer));
+    let written: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+    assert_eq!(written, [true, false, false, false, false]);
+    let instruction = Instruction::new_with_bytes(ID, &client::args::FulfillDraw {}.data(), metas);
+
+    // The discriminator, and no argument.
+    assert_eq!(instruction.data.len(), 8);
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::FulfillDraw { accounts, .. }) => {
+            assert_eq!(
+                (accounts.raffle, accounts.entry_position),
+                (raffle, pda::entry_position(&raffle, &wallet).0)
+            );
+            assert_eq!(accounts.vrf_request, pda::vrf_request(&seed).0);
+        }
+        _ => panic!("not read as a FulfillDraw"),
+    }
+}
+
+/// The winning entry is the first 8 bytes of the randomness as a
+/// little-endian `u64`, modulo the raffle's entries. The values are the ones
+/// that the program's own test holds `Raffle::winner_index` to: the bytes 1
+/// to 64, whose first 8 are 0x0807060504030201.
+#[test]
+fn a_draws_winning_entry_is_the_programs() {
+    let sample: [u8; 64] = core::array::from_fn(|place| u8::try_from(place + 1).unwrap());
+
+    for (total_entries, index) in [(1, 0), (2, 1), (3, 0), (13, 5), (25_000, 7_201)] {
+        assert_eq!(
+            raffles_client::winner_index(&sample, total_entries),
+            Some(index),
+            "{total_entries}"
+        );
+    }
+    // The other 56 bytes don't count.
+    let mut other = [0xff; 64];
+    other[..8].copy_from_slice(&sample[..8]);
+    assert_eq!(raffles_client::winner_index(&other, 25_000), Some(7_201));
+    // The largest raffle there can be, and one without an entry.
+    let mut highest = [0; 64];
+    highest[..8].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
+    assert_eq!(
+        raffles_client::winner_index(&highest, u32::MAX),
+        Some(u32::MAX - 1)
+    );
+    assert_eq!(raffles_client::winner_index(&sample, 0), None);
+}
+
 /// A draw's seed is the sha256 of the IDL's prefix, the raffle, the
 /// request's number as a little-endian `u32`, and the hash of the slot that
 /// the request names. The values are the ones that the program's own test

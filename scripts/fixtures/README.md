@@ -2,7 +2,7 @@
 
 Devnet stand-ins for the three Piggy collections, plus prize assets and test wallets (PIG-115). The collections exist only on mainnet. The program tests, the devnet indexer, the crank and the E2E run need copies with the same on-chain structure ([holder-proof design](https://github.com/piggygang/raffles/blob/main/docs/piggygang-raffles-holder-proof.md) §3 and §7).
 
-`fixtures` is a Rust CLI with its own workspace, like `spikes/vrf-driver`: `cargo build-sbf` builds every member of the program workspace for SBF, and an RPC client doesn't compile there.
+`fixtures` is a Rust CLI with its own workspace: `cargo build-sbf` builds every member of the program workspace for SBF, and an RPC client doesn't compile there.
 
 ## The fixture set
 

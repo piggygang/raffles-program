@@ -1261,6 +1261,117 @@
       ]
     },
     {
+      "name": "fulfill_draw",
+      "docs": [
+        "Records the winner of a raffle that is Drawing, from the VRF",
+        "provider's answer to its latest request, and moves the raffle to",
+        "Drawn: the winner's claim window opens. Anyone can send it once the",
+        "answer is there, also while the program is paused. Nothing signs but",
+        "the transaction's fee payer, which pays that fee and nothing else.",
+        "",
+        "The answer is in ORAO's request account for the raffle's `vrf_seed`.",
+        "The winning entry is the first 8 bytes of its randomness as a",
+        "little-endian `u64`, modulo the raffle's `total_entries`. The caller",
+        "passes the entry position whose ranges hold that index, and its",
+        "wallet is the winner. Any other position fails, so the winner is the",
+        "randomness's to pick, and nobody else's."
+      ],
+      "discriminator": [
+        136,
+        46,
+        22,
+        51,
+        33,
+        153,
+        232,
+        234
+      ],
+      "accounts": [
+        {
+          "name": "raffle",
+          "docs": [
+            "The raffle whose draw the VRF provider has answered. Its seeds are its",
+            "own creator and nonce, so the account is a raffle at the address its",
+            "create gave it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  102,
+                  102,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle.creator",
+                "account": "Raffle"
+              },
+              {
+                "kind": "account",
+                "path": "raffle.nonce",
+                "account": "Raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vrf_request",
+          "docs": [
+            "The VRF provider's request account for the raffle's latest seed: the",
+            "answer is in it."
+          ]
+        },
+        {
+          "name": "entry_position",
+          "docs": [
+            "The winner's position: the one whose ranges hold the winning entry.",
+            "Its seeds are this raffle and its own wallet, so it is a position in",
+            "this raffle."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle"
+              },
+              {
+                "kind": "account",
+                "path": "entry_position.wallet",
+                "account": "EntryPosition"
+              }
+            ]
+          }
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "init_config",
       "docs": [
         "Creates `Config` with `settings`. Only the program's upgrade authority",
@@ -2186,6 +2297,16 @@
       "code": 6053,
       "name": "VrfRequestExists",
       "msg": "the VRF request account for the draw's seed exists already"
+    },
+    {
+      "code": 6054,
+      "name": "VrfRequestNotFulfilled",
+      "msg": "the VRF request for the draw's latest seed isn't answered yet"
+    },
+    {
+      "code": 6055,
+      "name": "NotWinningPosition",
+      "msg": "the entry position doesn't hold the winning entry"
     }
   ],
   "types": [
@@ -3719,7 +3840,8 @@
     {
       "name": "WinnerDrawn",
       "docs": [
-        "The randomness arrived and the winner is recorded: the raffle is Drawn."
+        "`fulfill_draw` recorded the winner from the VRF provider's answer: the",
+        "raffle is Drawn."
       ],
       "type": {
         "kind": "struct",

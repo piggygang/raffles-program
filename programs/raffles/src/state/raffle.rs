@@ -1,5 +1,5 @@
 use {
-    super::{ConfigSettings, MembershipRule},
+    super::{ConfigSettings, EntryPosition, MembershipRule},
     crate::{
         constants::{
             CLAIM_WINDOW_SECS, CLOSE_GRACE_SECS, DRAW_FEE_REQUESTS, MAX_DESCRIPTION_LEN,
@@ -46,7 +46,8 @@ impl RaffleState {
                 | (Self::Active, Self::Settled)
                 // cancel_raffle: before the draw is requested.
                 | (Self::Active, Self::Cancelled)
-                // The randomness arrived and the winner is recorded.
+                // fulfill_draw: the randomness arrived, and the winner is
+                // recorded.
                 | (Self::Drawing, Self::Drawn)
                 // cancel_raffle, break-glass: stuck in Drawing.
                 | (Self::Drawing, Self::Cancelled)
@@ -523,6 +524,83 @@ impl Raffle {
         Ok(())
     }
 
+    /// The entry that `randomness` draws among `total_entries`: the first 8
+    /// bytes of the randomness as a little-endian `u64`, modulo
+    /// `total_entries` (spec §8). `None` for a raffle without an entry,
+    /// which has no draw. The other 56 bytes aren't read.
+    ///
+    /// The modulo leaves a bias, which the spec accepts (E-D8). Of the 2⁶⁴
+    /// values that the 8 bytes can take, each index below `2⁶⁴ mod
+    /// total_entries` is drawn by one more than each index above it. So no
+    /// index is likelier than another by more than one part in
+    /// `⌊2⁶⁴ / total_entries⌋`: one in 737,869,762,948,382 for 25,000
+    /// entries, which is below 2⁻⁴⁹, and at most 2⁻⁴⁰ for up to 2²⁴ entries.
+    pub fn winner_index(randomness: &[u8; 64], total_entries: u32) -> Option<u32> {
+        let first = randomness.first_chunk::<8>()?;
+        let index = u64::from_le_bytes(*first).checked_rem(u64::from(total_entries))?;
+        u32::try_from(index).ok()
+    }
+
+    /// The seed of the request whose answer the raffle's draw waits for: the
+    /// latest, which is the only one the draw takes. A raffle waits for an
+    /// answer only while it is Drawing. Before, its draw isn't requested,
+    /// and after, it has its winner, or it is cancelled.
+    pub fn awaited_seed(&self) -> Result<[u8; 32]> {
+        require!(
+            self.state()?.can_become(RaffleState::Drawn),
+            RaffleError::InvalidTransition
+        );
+        Ok(self.vrf_seed)
+    }
+
+    /// Records the draw's winner, and moves the raffle to Drawn: the claim
+    /// window opens. `address` is the raffle's own, `randomness` the VRF
+    /// provider's answer to the request that the raffle waits for, or
+    /// `None` while it has none, `position` the entry position passed as the
+    /// winner's, and `now` the cluster time.
+    ///
+    /// It is checked in that order: the state, the answer, and the position.
+    /// A raffle that fails one stays as it was.
+    ///
+    /// - Only a raffle that is Drawing moves to Drawn, so a raffle has one
+    ///   winner: a second answer finds it Drawn.
+    /// - The answer is to the latest request, whose account the caller found
+    ///   at the address of `awaited_seed`.
+    /// - The winning entry is `winner_index` of the answer among the raffle's
+    ///   entries, which are final from the request on. The ranges of the
+    ///   raffle's positions hold each index below `total_entries` once, so
+    ///   one position holds it, and it is the only one that passes: the
+    ///   raffle's, with a range that contains the index (spec E-D6, R18).
+    ///
+    /// This is the one place a winner is written. The raffle keeps the
+    /// randomness, the winning index, the position's wallet as `winner`, and
+    /// `now` as `drawn_at`, which the claim window counts from.
+    pub fn draw_winner(
+        &mut self,
+        address: &Pubkey,
+        randomness: Option<[u8; 64]>,
+        position: &EntryPosition,
+        now: i64,
+    ) -> Result<()> {
+        self.awaited_seed()?;
+        let randomness = randomness.ok_or(RaffleError::VrfRequestNotFulfilled)?;
+        // A raffle that is Drawing has an entry: its request needed one, and
+        // nothing enters it since.
+        let winner_index = Self::winner_index(&randomness, self.total_entries)
+            .ok_or(RaffleError::RaffleHasNoEntries)?;
+        require!(
+            position.raffle == *address && position.holds_entry(winner_index),
+            RaffleError::NotWinningPosition
+        );
+
+        self.transition(RaffleState::Drawn)?;
+        self.vrf_randomness = randomness;
+        self.winner_index = winner_index;
+        self.winner = position.wallet;
+        self.drawn_at = now;
+        Ok(())
+    }
+
     /// Entries can be claimed: the raffle is Active and `now` is before
     /// `end_ts`.
     pub fn is_live(&self, now: i64) -> bool {
@@ -567,7 +645,7 @@ mod tests {
                     assert_arguments, assert_enum, assert_error, assert_layout, assert_table,
                     doc_says, field, grouped, key, INSTRUCTIONS,
                 },
-                RuleKind,
+                EntryRange, RuleKind,
             },
         },
     };
@@ -1828,6 +1906,362 @@ mod tests {
             raffle.vrf_seed,
             Raffle::draw_seed(&key(11), u32::MAX, &SLOT_HASH)
         );
+    }
+
+    // The draw's answer.
+
+    /// The raffle's own address in these tests, which its positions name.
+    fn address() -> Pubkey {
+        key(11)
+    }
+
+    /// A raffle with `total_entries` entries, whose draw was requested at its
+    /// end: Drawing, and waiting for the answer to its first request.
+    fn drawing(total_entries: u32) -> Raffle {
+        let mut raffle = ended(total_entries);
+        raffle
+            .request_draw(&address(), &clock(END, 512_345_678), Some(SLOT_HASH))
+            .unwrap();
+        raffle
+    }
+
+    /// Randomness whose first 8 bytes are `value` as a little-endian `u64`,
+    /// and whose other 56 bytes are `rest` each.
+    fn randomness(value: u64, rest: u8) -> [u8; 64] {
+        let mut randomness = [rest; 64];
+        randomness[..8].copy_from_slice(&value.to_le_bytes());
+        randomness
+    }
+
+    /// `wallet`'s position in `raffle`, with a range for each of its claims.
+    fn position(raffle: Pubkey, wallet: Pubkey, ranges: &[(u32, u8)]) -> EntryPosition {
+        let mut position = EntryPosition::new(250, raffle, wallet);
+        for (place, &(start, count)) in ranges.iter().enumerate() {
+            position.ranges[place] = EntryRange { start, count };
+        }
+        position.range_count = u8::try_from(ranges.len()).unwrap();
+        position
+    }
+
+    /// When the answer is recorded: a minute and a half after the request.
+    const DRAWN_AT: i64 = END + 90;
+
+    /// The answer moves a raffle that is Drawing to Drawn, with the
+    /// randomness, the winning entry, the wallet of the position that holds
+    /// it, and the time. Nothing else of the raffle changes, and the winner's
+    /// claim window opens.
+    #[test]
+    fn an_answer_moves_a_drawing_raffle_to_drawn_with_its_winner() {
+        let mut raffle = drawing(5);
+        let before = raffle.clone();
+        // 7 modulo 5.
+        let answer = randomness(7, 0xab);
+        let winner = position(address(), key(12), &[(1, 3)]);
+
+        raffle
+            .draw_winner(&address(), Some(answer), &winner, DRAWN_AT)
+            .unwrap();
+
+        assert_eq!(
+            raffle,
+            Raffle {
+                state: RaffleState::Drawn.into(),
+                vrf_randomness: answer,
+                winner_index: 2,
+                winner: key(12),
+                drawn_at: DRAWN_AT,
+                ..before
+            }
+        );
+        assert_eq!(raffle.claim_expires_at(), Some(DRAWN_AT + 30 * DAY));
+        assert_eq!(raffle.backstop_at(), Some(DRAWN_AT + 60 * DAY));
+    }
+
+    /// The winning entry is the first 8 bytes of the randomness as a
+    /// little-endian `u64`, modulo the raffle's entries. The other 56 bytes
+    /// don't count. The values are fixed here, so that a client can hold its
+    /// own to the same ones (clients/rust, clients/ts).
+    #[test]
+    fn the_winning_entry_is_the_first_8_bytes_modulo_the_entries() {
+        // The bytes 1 to 64: the first 8 are 0x0807060504030201.
+        let sample: [u8; 64] = core::array::from_fn(|place| u8::try_from(place + 1).unwrap());
+        assert_eq!(
+            u64::from_le_bytes(*sample.first_chunk().unwrap()),
+            578_437_695_752_307_201
+        );
+        for (total_entries, index) in [(1, 0), (2, 1), (3, 0), (13, 5), (25_000, 7_201)] {
+            assert_eq!(
+                Raffle::winner_index(&sample, total_entries),
+                Some(index),
+                "{total_entries}"
+            );
+        }
+        // The other 56 bytes don't count.
+        for rest in [0, 0x5a, 0xff] {
+            assert_eq!(
+                Raffle::winner_index(&randomness(1_000_003, rest), 1_000),
+                Some(3)
+            );
+        }
+        // The highest the 8 bytes hold, in the largest raffle there can be:
+        // 2^64 - 1 is a multiple of 2^32 - 1.
+        assert_eq!(Raffle::winner_index(&randomness(u64::MAX, 0), 1), Some(0));
+        assert_eq!(
+            Raffle::winner_index(&randomness(u64::MAX, 0), u32::MAX),
+            Some(0)
+        );
+        assert_eq!(
+            Raffle::winner_index(&randomness(u64::MAX - 1, 0), u32::MAX),
+            Some(u32::MAX - 1)
+        );
+        // A raffle without an entry has no draw.
+        assert_eq!(Raffle::winner_index(&sample, 0), None);
+    }
+
+    /// Spec E-D8: the modulo is biased, and the bias is accepted. Of the
+    /// 2⁶⁴ values of the 8 bytes, each index below `2⁶⁴ mod n` is drawn by
+    /// `⌊2⁶⁴ / n⌋ + 1` of them, and each one above by `⌊2⁶⁴ / n⌋`. The
+    /// counts are checked here for every value of a single byte, and the
+    /// figures the document gives for 2⁶⁴ are worked out.
+    #[test]
+    fn the_modulo_bias_is_one_value_in_each_count() {
+        // The same rule for a single byte's 256 values, counted.
+        for total_entries in 1..=40_u32 {
+            let mut drawn = vec![0_u32; usize::try_from(total_entries).unwrap()];
+            for value in 0..=u8::MAX {
+                let index =
+                    Raffle::winner_index(&randomness(value.into(), 0), total_entries).unwrap();
+                drawn[usize::try_from(index).unwrap()] += 1;
+            }
+            let (each, more) = (256 / total_entries, 256 % total_entries);
+            for (index, count) in (0..).zip(drawn) {
+                let expected = if index < more { each + 1 } else { each };
+                assert_eq!(count, expected, "{index} of {total_entries}");
+            }
+        }
+
+        // One part in `⌊2⁶⁴ / n⌋`, for the spec's 25,000 Piggies.
+        let values = 1_u128 << 64;
+        let each = |total_entries: u128| values / total_entries;
+        assert_eq!(
+            (each(25_000), values % 25_000),
+            (737_869_762_948_382, 1_616)
+        );
+        assert!(each(25_000) > 1 << 49);
+        // At most 2⁻⁴⁰ for up to 2²⁴ entries, and no further.
+        assert!(each((1 << 24) - 1) > 1 << 40);
+        assert_eq!(each(1 << 24), 1 << 40);
+        assert!(each((1 << 24) + 1) < 1 << 40);
+        for figure in [
+            "one in 737,869,762,948,382 for 25,000 entries",
+            "below 2⁻⁴⁹",
+            "at most 2⁻⁴⁰ for up to 2²⁴",
+        ] {
+            assert!(INSTRUCTIONS.says(figure), "{figure}");
+        }
+    }
+
+    /// Spec E-D6 and R18: the position passed has to hold the winning entry,
+    /// in any of its ranges. The raffle's first entry and its last can win,
+    /// and so can an entry of a wallet's second or third claim. Every
+    /// position but the one that holds the index is refused, and leaves the
+    /// raffle as it was.
+    #[test]
+    fn only_the_position_that_holds_the_winning_entry_wins() {
+        // Three wallets in 13 entries: the second and the third claimed
+        // twice, around each other.
+        let positions = [
+            position(address(), key(21), &[(0, 3)]),
+            position(address(), key(22), &[(3, 2), (9, 1)]),
+            position(address(), key(23), &[(5, 4), (10, 3)]),
+        ];
+        for (index, holder) in [
+            // The first entry, and the last.
+            (0, 0),
+            (12, 2),
+            // Each range's first and last entry.
+            (2, 0),
+            (3, 1),
+            (4, 1),
+            (9, 1),
+            (5, 2),
+            (8, 2),
+            (10, 2),
+        ] {
+            // Randomness of three values that leave `index` modulo 13.
+            for value in [index, index + 13, u64::from(u32::MAX) * 13 + index] {
+                let answer = randomness(value, 0x77);
+                for (place, position) in positions.iter().enumerate() {
+                    let mut raffle = drawing(13);
+                    let drawn = raffle.draw_winner(&address(), Some(answer), position, DRAWN_AT);
+                    if place == holder {
+                        drawn.unwrap();
+                        assert_eq!(
+                            (raffle.winner_index, raffle.winner),
+                            (u32::try_from(index).unwrap(), position.wallet)
+                        );
+                    } else {
+                        assert_error(drawn, RaffleError::NotWinningPosition);
+                        assert_eq!(raffle, drawing(13), "{index}: {place}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A position is the raffle's own, at an address of the raffle and its
+    /// wallet. One of another raffle doesn't win, also where its ranges hold
+    /// the index, and nor does a position that holds no range, or holds the
+    /// index only in a range past its `range_count`.
+    #[test]
+    fn a_position_that_is_not_the_raffles_does_not_win() {
+        let answer = randomness(4, 0);
+        let not_winning = [
+            position(key(3), key(21), &[(0, 13)]),
+            position(Pubkey::default(), key(21), &[(0, 13)]),
+            position(address(), key(21), &[]),
+            EntryPosition {
+                range_count: 1,
+                ..position(address(), key(21), &[(0, 3), (3, 10)])
+            },
+        ];
+
+        for position in &not_winning {
+            let mut raffle = drawing(13);
+            assert_error(
+                raffle.draw_winner(&address(), Some(answer), position, DRAWN_AT),
+                RaffleError::NotWinningPosition,
+            );
+            assert_eq!(raffle, drawing(13));
+        }
+        // The same ranges, as the raffle's.
+        let mut raffle = drawing(13);
+        let winner = position(address(), key(21), &[(0, 13)]);
+        raffle
+            .draw_winner(&address(), Some(answer), &winner, DRAWN_AT)
+            .unwrap();
+    }
+
+    /// The largest raffle there can be draws its last entry like any other:
+    /// nothing is cut to fit.
+    #[test]
+    fn the_last_entry_of_the_largest_raffle_can_win() {
+        let mut raffle = drawing(u32::MAX);
+        let last = u32::MAX - 1;
+        let winner = position(address(), key(21), &[(last - 12, 13)]);
+
+        raffle
+            .draw_winner(
+                &address(),
+                Some(randomness(u64::from(last), 0)),
+                &winner,
+                DRAWN_AT,
+            )
+            .unwrap();
+
+        assert_eq!((raffle.winner_index, raffle.winner), (last, key(21)));
+    }
+
+    /// While the provider hasn't answered, the raffle waits: it stays
+    /// Drawing, and waits for the same request.
+    #[test]
+    fn a_raffle_without_an_answer_keeps_waiting() {
+        let mut raffle = drawing(5);
+        let winner = position(address(), key(21), &[(0, 5)]);
+
+        assert_error(
+            raffle.draw_winner(&address(), None, &winner, DRAWN_AT),
+            RaffleError::VrfRequestNotFulfilled,
+        );
+
+        assert_eq!(raffle, drawing(5));
+        assert_eq!(raffle.awaited_seed().unwrap(), raffle.vrf_seed);
+        assert_eq!(
+            raffle.vrf_seed,
+            Raffle::draw_seed(&address(), 1, &SLOT_HASH)
+        );
+    }
+
+    /// Only a raffle that is Drawing waits for an answer, and takes one. One
+    /// that is Active has no request yet, and one that is Drawn, Settled or
+    /// Cancelled is past its draw: a second answer, for one, finds the
+    /// raffle Drawn, whatever it says and whoever it names.
+    #[test]
+    fn only_a_drawing_raffle_takes_an_answer() {
+        let winner = position(address(), key(21), &[(0, 5)]);
+        for &state in RaffleState::ALL {
+            let in_state = || Raffle {
+                state: state.into(),
+                ..drawing(5)
+            };
+            let mut raffle = in_state();
+            let seed = raffle.awaited_seed();
+            let drawn = raffle.draw_winner(&address(), Some(randomness(3, 0)), &winner, DRAWN_AT);
+
+            if state == RaffleState::Drawing {
+                assert_eq!(seed.unwrap(), raffle.vrf_seed);
+                drawn.unwrap();
+            } else {
+                assert_error(seed, RaffleError::InvalidTransition);
+                assert_error(drawn, RaffleError::InvalidTransition);
+                assert_eq!(raffle, in_state(), "{state:?}");
+            }
+        }
+
+        // The answer it took was its one.
+        let mut raffle = drawing(5);
+        raffle
+            .draw_winner(&address(), Some(randomness(3, 0)), &winner, DRAWN_AT)
+            .unwrap();
+        let drawn = raffle.clone();
+        let other = position(address(), key(22), &[(0, 5)]);
+        for (answer, position) in [(randomness(3, 0), &winner), (randomness(4, 9), &other)] {
+            assert_error(
+                raffle.draw_winner(&address(), Some(answer), position, DRAWN_AT + 600),
+                RaffleError::InvalidTransition,
+            );
+            assert_eq!(raffle, drawn);
+        }
+
+        // A state byte the program doesn't know is no state to leave.
+        let mut raffle = Raffle {
+            state: 9,
+            ..drawing(5)
+        };
+        assert_error(raffle.awaited_seed(), RaffleError::InvalidRaffleState);
+        assert_error(
+            raffle.draw_winner(&address(), Some(randomness(3, 0)), &winner, DRAWN_AT),
+            RaffleError::InvalidRaffleState,
+        );
+    }
+
+    /// The state, the answer, and then the position: a raffle with several
+    /// of them wrong gets the error of the first.
+    #[test]
+    fn an_answers_checks_come_in_their_order() {
+        let mut raffle = Raffle {
+            state: RaffleState::Active.into(),
+            ..drawing(5)
+        };
+        let stranger = position(key(3), key(21), &[]);
+
+        assert_error(
+            raffle.draw_winner(&address(), None, &stranger, DRAWN_AT),
+            RaffleError::InvalidTransition,
+        );
+        raffle.state = RaffleState::Drawing.into();
+        assert_error(
+            raffle.draw_winner(&address(), None, &stranger, DRAWN_AT),
+            RaffleError::VrfRequestNotFulfilled,
+        );
+        assert_error(
+            raffle.draw_winner(&address(), Some(randomness(3, 0)), &stranger, DRAWN_AT),
+            RaffleError::NotWinningPosition,
+        );
+        let winner = position(address(), key(21), &[(0, 5)]);
+        raffle
+            .draw_winner(&address(), Some(randomness(3, 0)), &winner, DRAWN_AT)
+            .unwrap();
     }
 
     #[test]

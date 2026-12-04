@@ -1,10 +1,9 @@
 [workspace]
 members = ["programs/*"]
 # Their own workspaces: `cargo build-sbf` builds every member for SBF, and
-# off-chain tools like spikes/vrf-driver and scripts/fixtures don't compile
-# there. clients/rust builds on an older Rust than the program (its
-# Cargo.toml).
-exclude = ["spikes", "scripts/fixtures", "clients"]
+# an off-chain tool like scripts/fixtures doesn't compile there. clients/rust
+# builds on an older Rust than the program (its Cargo.toml).
+exclude = ["scripts/fixtures", "clients"]
 # Resolver 3 prefers dependency versions that build with `rust-version`.
 resolver = "3"
 

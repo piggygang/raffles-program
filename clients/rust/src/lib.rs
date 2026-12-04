@@ -8,8 +8,8 @@
 //! raffles-client = { git = "https://github.com/piggygang/raffles-program", tag = "v0.1.0" }
 //! ```
 //!
-//! - [`IDL`] and [`VERSION`] need no dependency: take them alone with
-//!   `default-features = false`.
+//! - [`IDL`], [`VERSION`] and [`winner_index`] need no dependency: take them
+//!   alone with `default-features = false`.
 //! - The `anchor` feature, on by default, adds what `declare_program!` makes
 //!   of the IDL: [`accounts`], [`events`] and [`types`] with their Borsh
 //!   layouts, [`constants`], [`error`], the instruction builders in
@@ -17,9 +17,10 @@
 //!   also adds the program's addresses in [`pda`], [`draw_seed`] and
 //!   [`read_event`].
 //!
-//! Nothing here is written by hand except [`pda`], [`draw_seed`] and
-//! [`read_event`], and the program's tests hold those to the program. So the
-//! crate can't describe an interface other than the one its release has.
+//! Nothing here is written by hand except [`pda`], [`draw_seed`],
+//! [`winner_index`] and [`read_event`], and the program's tests hold those
+//! to the program. So the crate can't describe an interface other than the
+//! one its release has.
 
 /// The release this crate belongs to: its tag without the `v`, and the IDL's
 /// `metadata.version`.
@@ -71,6 +72,23 @@ pub fn draw_seed(
         slot_hash,
     ])
     .to_bytes()
+}
+
+/// The entry that a raffle's draw picks from `randomness`, among the
+/// raffle's `total_entries`: the first 8 bytes of the randomness as a
+/// little-endian `u64`, modulo `total_entries`. `None` for a raffle without
+/// an entry, which has no draw. The entry position whose ranges hold the
+/// index is the one that `fulfill_draw` takes as the winner's.
+///
+/// The randomness is ORAO's answer to the raffle's latest request: in the
+/// data of the request account for the raffle's `vrf_seed`
+/// (`pda::vrf_request`), byte 8 is 1 once a quorum of ORAO's authorities has
+/// answered, and the randomness is the 64 bytes from offset 73
+/// (docs/instructions.md).
+pub fn winner_index(randomness: &[u8; 64], total_entries: u32) -> Option<u32> {
+    let first = randomness.first_chunk::<8>()?;
+    let index = u64::from_le_bytes(*first).checked_rem(u64::from(total_entries))?;
+    u32::try_from(index).ok()
 }
 
 /// The eight bytes an event instruction's data starts with: Anchor's tag

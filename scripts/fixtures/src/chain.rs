@@ -1,7 +1,8 @@
 //! The RPC side: reading accounts in bulk, and landing transactions the way
-//! spikes/vrf-driver does. That means simulating to size the compute budget,
-//! sending, polling the signature, and re-signing with a fresh blockhash. This
-//! one re-signs only once the finalized chain rules the transaction out.
+//! the PIG-114 spike's driver did. That means simulating to size the compute
+//! budget, sending, polling the signature, and re-signing with a fresh
+//! blockhash. This one re-signs only once the finalized chain rules the
+//! transaction out.
 
 use {
     crate::Cluster,

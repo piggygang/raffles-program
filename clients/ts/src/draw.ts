@@ -66,3 +66,28 @@ export async function findVrfRequestPda(input: {
     seeds: ["orao-vrf-randomness-request", input.seed],
   });
 }
+
+/**
+ * The entry that a raffle's draw picks from `randomness`, among the raffle's
+ * `totalEntries`: the first 8 bytes of the randomness as a little-endian
+ * `u64`, modulo `totalEntries`. `null` for a raffle without an entry, which
+ * has no draw. The entry position whose ranges hold the index is the one
+ * that `fulfill_draw` takes as the winner's.
+ *
+ * The randomness is ORAO's answer to the raffle's latest request: in the data
+ * of the request account for the raffle's `vrfSeed` (`findVrfRequestPda`),
+ * byte 8 is 1 once a quorum of ORAO's authorities has answered, and the
+ * randomness is the 64 bytes from offset 73 (docs/instructions.md).
+ */
+export function getWinnerIndex(input: { randomness: ReadonlyUint8Array; totalEntries: number }): number | null {
+  const { randomness, totalEntries } = input;
+  if (randomness.length !== 64) {
+    throw new Error(`a draw's randomness is 64 bytes, and this one ${randomness.length}`);
+  }
+  if (!Number.isInteger(totalEntries) || totalEntries < 0 || totalEntries > 0xffff_ffff) {
+    throw new Error(`a raffle has 0 to 4,294,967,295 entries, and this one ${totalEntries}`);
+  }
+  if (totalEntries === 0) return null;
+  const first = new DataView(randomness.buffer, randomness.byteOffset, 8).getBigUint64(0, true);
+  return Number(first % BigInt(totalEntries));
+}

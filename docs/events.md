@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request (section 7). Every other one lands with its instruction's issue. |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request, and `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner (section 7). Every other one lands with its instruction's issue. |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -54,7 +54,7 @@ The program emits events with Anchor's `emit_cpi!`: it invokes itself, and the e
 | `RaffleCreated` | `b2acc960e9ab0663` | `create_raffle`, and `create_core_raffle` for a Core prize | Active |
 | `EntriesClaimed` | `d853894fdc70778e` | `claim_entries` | Active |
 | `DrawRequested` | `3bacdb2a1c5e5d4b` | `request_draw`, the first request and every later one | Drawing |
-| `WinnerDrawn` | `d5670576914b9278` | `fulfill_draw` and finalize | Drawn |
+| `WinnerDrawn` | `d5670576914b9278` | `fulfill_draw` | Drawn |
 | `PrizeClaimed` | `d596c04cc721d426` | `claim_prize` | Settled |
 | `PrizeReclaimed` | `bb51f4223f007ad8` | `reclaim_prize` | Settled, or still Cancelled: its `state` says which |
 | `RaffleCancelled` | `7b53fe7f35f49f66` | `cancel_raffle`, the break-glass cancel included | Cancelled |
@@ -238,7 +238,7 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 
 ### WinnerDrawn
 
-The randomness arrived and the winner is recorded: the raffle is Drawn.
+`fulfill_draw` recorded the winner from ORAO's answer: the raffle is Drawn.
 
 | Offset | Field | Type | Bytes | Notes |
 | ---: | --- | --- | ---: | --- |
@@ -248,8 +248,8 @@ The randomness arrived and the winner is recorded: the raffle is Drawn.
 | 72 | `winner_index` | `u32` | 4 | The first 8 bytes of `vrf_randomness` as a little-endian `u64`, modulo `total_entries` |
 | 76 | `total_entries` | `u32` | 4 | What `winner_index` was drawn below |
 | 80 | `drawn_at` | `i64` | 8 | Cluster time. The claim window and the backstop count from it. |
-| 88 | `vrf_request` | `Pubkey` | 32 | The request account the randomness was read from |
-| 120 | `vrf_randomness` | `[u8; 64]` | 64 | |
+| 88 | `vrf_request` | `Pubkey` | 32 | The request account the randomness was read from: ORAO's for the raffle's `vrf_seed` |
+| 120 | `vrf_randomness` | `[u8; 64]` | 64 | ORAO's answer: the XOR of a quorum of its authorities' signatures of `vrf_seed` |
 | | **total** | | **184** | |
 
 ### PrizeClaimed
@@ -362,7 +362,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 | Why a prize was admitted | The admitting entry's kind and address, and whether the creator passed as admin (registries §5) | `allowlist_kind`, `allowlist_address`, `created_by_authority` | As asked |
 | Escrow kind and reclaim caller | `escrow_kind` on `RaffleCreated`, the caller on the reclaim event (prize escrow §7) | `escrow_kind`, `PrizeReclaimed.caller` | As asked |
 | A claim's ranges | "The new range(s)" (PIG-144) | One `range` | A claim appends at most one ([account model](account-model.md), section 9) |
-| The draw's result | `fulfill_draw`, then finalize (spec §8) | One `WinnerDrawn`, when the raffle becomes Drawn | The winner, `drawn_at` and Drawn land together, whether PIG-146 makes that one instruction or two |
+| The draw's result | `fulfill_draw`, then finalize (spec §8) | One `WinnerDrawn`, from `fulfill_draw`, which is both | The winner, `drawn_at` and Drawn land together, in one instruction ([instructions](instructions.md), section 8) |
 | Why a prize was reclaimed | Unspecified | `PrizeReclaimed.state` | A reclaim leaves a cancelled raffle Cancelled, so the event's name doesn't say what the raffle is |
 | Proofs per claim transaction | `366 + 100 × Token Metadata + 67 × Core ≤ 1,232` (PIG-133 §2) | 34 bytes more per claim | Section 7 |
 
@@ -400,7 +400,8 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - Every request emits `DrawRequested`, with the same `draw_requested_at`: a later one is PIG-152's.
   - `vrf_request` is the provider's request account in both events: ORAO's, derived from `vrf_seed`. The program derives the address itself, and takes no other account for it.
   - A request that fails emits nothing: the raffle stays Active.
-  - `WinnerDrawn` is emitted by the instruction that moves the raffle to Drawn. If PIG-146 splits `fulfill_draw` from finalize, the first of the two emits nothing.
+  - Landed: `fulfill_draw` emits `WinnerDrawn` once it has written the winner (PIG-146). Every field named like one of the Raffle's is read from the Raffle as it left it, and `vrf_request` is the account it read the randomness from ([instructions](instructions.md), section 3).
+  - A `fulfill_draw` that fails emits nothing: the raffle stays Drawing. A raffle has one `WinnerDrawn` at the most, since a second `fulfill_draw` fails.
 - **`cancel_raffle` (PIG-152).** One event for both edges. The break-glass cancel is the one whose raffle had a `DrawRequested`.
 - **`claim_prize` and `reclaim_prize` (PIG-82).** `amount` is what left the escrow, not `prize_amount`. For a Core prize it is 1.
 - **`close_entry_accounts` (PIG-147).** `wallets` and `nfts` list what this instruction closed, each once.
