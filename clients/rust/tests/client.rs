@@ -1088,6 +1088,67 @@ fn the_accounts_of_the_core_claim_and_reclaim_are_the_idls_and_a_callers_oracle(
     }
 }
 
+/// `close_entry_accounts` takes the raffle where the IDL derives it from its
+/// own creator and nonce, and nothing else of its own but the event
+/// authority and the program. No account signs, and only the raffle is
+/// written. The entry accounts are the caller's to append, each writable
+/// with the wallet that it names right after it, writable too: the parser
+/// reads the instruction's own accounts, and passes over them.
+#[test]
+fn the_accounts_of_close_entry_accounts_are_the_raffle_and_a_callers_entry_accounts() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let (creator, nonce, wallet, nft) = (key(7), 0x0807_0605_0403_0201_u64, key(1), key(3));
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    let value = |path: &str| match path {
+        "raffle.creator" => creator.to_bytes().to_vec(),
+        "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+    assert_eq!(
+        derived(&idl, "close_entry_accounts", "raffle", &value),
+        pda::raffle(&creator, nonce)
+    );
+    let instruction = instruction_of(&idl, "close_entry_accounts");
+    let listed: Vec<&str> = instruction["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|account| account["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, ["raffle", "event_authority", "program"]);
+    assert!(instruction["args"].as_array().unwrap().is_empty());
+
+    let mut accounts = client::accounts::CloseEntryAccounts {
+        raffle,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    }
+    .to_account_metas(None);
+    assert!(accounts.iter().all(|meta| !meta.is_signer));
+    let written: Vec<bool> = accounts.iter().map(|meta| meta.is_writable).collect();
+    assert_eq!(written, [true, false, false]);
+    // The wallet's position, and the receipt of its NFT.
+    for entry in [
+        pda::entry_position(&raffle, &wallet).0,
+        pda::entry_receipt(&raffle, &nft).0,
+    ] {
+        accounts.push(AccountMeta::new(entry, false));
+        accounts.push(AccountMeta::new(wallet, false));
+    }
+    let instruction =
+        Instruction::new_with_bytes(ID, &client::args::CloseEntryAccounts {}.data(), accounts);
+
+    // The discriminator, and no argument.
+    assert_eq!(instruction.data.len(), 8);
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::CloseEntryAccounts { accounts, .. }) => {
+            assert_eq!(accounts.raffle, raffle);
+        }
+        _ => panic!("not read as a CloseEntryAccounts"),
+    }
+}
+
 /// The winning entry is the first 8 bytes of the randomness as a
 /// little-endian `u64`, modulo the raffle's entries. The values are the ones
 /// that the program's own test holds `Raffle::winner_index` to: the bytes 1

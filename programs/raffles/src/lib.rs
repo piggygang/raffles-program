@@ -262,4 +262,21 @@ pub mod raffles {
     pub fn reclaim_core_prize<'info>(ctx: Context<'info, ReclaimCorePrize<'info>>) -> Result<()> {
         instructions::reclaim_core_prize::handle_reclaim_core_prize(ctx)
     }
+
+    /// Closes a batch of a raffle's entry accounts, positions and receipts,
+    /// and returns each one's rent to the wallet that paid it: the one the
+    /// account names, and no other. Anyone can, also while the program is
+    /// paused: once the raffle is Settled or Cancelled, or once a raffle that
+    /// is still Drawn has passed its backstop, `CLOSE_GRACE_SECS` after its
+    /// claim expiry, whatever became of its prize.
+    ///
+    /// Each entry account follows the instruction's own accounts, writable,
+    /// with the wallet it names right after it, writable too. The IDL lists
+    /// none of them. Every lamport an account holds goes to that wallet, and
+    /// the account is closed whole.
+    pub fn close_entry_accounts<'info>(
+        ctx: Context<'info, CloseEntryAccounts<'info>>,
+    ) -> Result<()> {
+        instructions::close_entry_accounts::handle_close_entry_accounts(ctx)
+    }
 }

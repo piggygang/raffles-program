@@ -10,6 +10,7 @@
 mod authority;
 mod cancel;
 mod claim;
+mod close;
 mod config;
 mod create;
 mod create_core;

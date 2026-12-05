@@ -10,6 +10,7 @@ pub mod cancel_raffle;
 pub mod claim_core_prize;
 pub mod claim_entries;
 pub mod claim_prize;
+pub mod close_entry_accounts;
 pub mod create_core_raffle;
 pub mod create_raffle;
 pub mod creator_add;
@@ -24,9 +25,10 @@ pub mod update_config;
 
 pub use {
     accept_authority::*, allowlist_add::*, allowlist_remove::*, cancel_raffle::*,
-    claim_core_prize::*, claim_entries::*, claim_prize::*, create_core_raffle::*, create_raffle::*,
-    creator_add::*, creator_remove::*, fulfill_draw::*, init_config::*, reclaim_core_prize::*,
-    reclaim_prize::*, request_draw::*, set_authority::*, update_config::*,
+    claim_core_prize::*, claim_entries::*, claim_prize::*, close_entry_accounts::*,
+    create_core_raffle::*, create_raffle::*, creator_add::*, creator_remove::*, fulfill_draw::*,
+    init_config::*, reclaim_core_prize::*, reclaim_prize::*, request_draw::*, set_authority::*,
+    update_config::*,
 };
 
 #[cfg(test)]
@@ -72,6 +74,7 @@ mod tests {
             "claim_core_prize" => ClaimCorePrize,
             "reclaim_prize" => ReclaimPrize,
             "reclaim_core_prize" => ReclaimCorePrize,
+            "close_entry_accounts" => CloseEntryAccounts,
         ];
 
         INSTRUCTIONS.assert_table("## 2. The instructions", "", &rows);

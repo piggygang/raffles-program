@@ -806,6 +806,47 @@ impl Raffle {
         Ok(())
     }
 
+    /// Whether the raffle's entry accounts can close at `now`, the cluster
+    /// time, and their wallets have the rent back: the gate of every close
+    /// (spec §9, R2, E-S6).
+    ///
+    /// - A raffle that is Settled or Cancelled lets them close at once, and
+    ///   for good: its state never changes again.
+    /// - A raffle that is still Drawn lets them close from its backstop on
+    ///   (`backstop_at`): `CLOSE_GRACE_SECS` after its claim expiry, whatever
+    ///   became of the prize (spec E-S8). A prize that can't move keeps the
+    ///   raffle Drawn, and the rent doesn't wait for it.
+    /// - Before that a close is too early. A raffle that is Active takes
+    ///   claims, which read the positions and the receipts, and one that is
+    ///   Drawing needs the winner's position for its draw. A raffle that is
+    ///   Drawn keeps them until its prize has moved, or until its backstop.
+    ///
+    /// The backstop counts from `drawn_at`, and both of its periods are
+    /// constants: once a raffle is Drawn, nothing moves the day its entry
+    /// accounts can close.
+    pub fn require_closable(&self, now: i64) -> Result<()> {
+        let open = self.state()?.is_terminal()
+            || self.backstop_at().is_some_and(|backstop| now >= backstop);
+        require!(open, RaffleError::CloseTooEarly);
+        Ok(())
+    }
+
+    /// Takes the `entry_accounts` that a close closed at `now` off
+    /// `open_entry_accounts`, which `close_raffle` waits to see at zero. The
+    /// gate comes first, as `require_closable` has it: a raffle that fails it
+    /// stays as it was.
+    ///
+    /// This is the one place a close is counted. The count can't go below
+    /// zero: the raffle counts every entry account of its own that exists
+    /// (`count_claim`), and a close takes off those alone, each once. Where
+    /// it would all the same, it stops at zero rather than fail: nothing
+    /// about the count may hold a refund back (spec §2, Invariant 1).
+    pub fn close_entry_accounts(&mut self, entry_accounts: u32, now: i64) -> Result<()> {
+        self.require_closable(now)?;
+        self.open_entry_accounts = self.open_entry_accounts.saturating_sub(entry_accounts);
+        Ok(())
+    }
+
     /// Entries can be claimed: the raffle is Active and `now` is before
     /// `end_ts`.
     pub fn is_live(&self, now: i64) -> bool {
@@ -3485,6 +3526,193 @@ mod tests {
         assert_eq!(raffle, ended(5));
         raffle.total_entries = 0;
         raffle.reclaim_prize(EscrowKind::Token, END).unwrap();
+    }
+
+    // The closes of the entry accounts.
+
+    /// When a raffle drawn at `DRAWN_AT` that is still Drawn lets its entry
+    /// accounts close: its backstop, the grace after its claim expiry.
+    const BACKSTOP: i64 = EXPIRY + CLOSE_GRACE_SECS;
+
+    /// A raffle in each terminal state, each way it gets there, with 5 entry
+    /// accounts open, as `ended` counts them: the winner's claim, the reclaim
+    /// at claim expiry, the cancel before the request and the break-glass
+    /// cancel. A raffle that settles without an entry has no entry account,
+    /// and is among them with its count at zero.
+    fn terminal() -> [Raffle; 5] {
+        let mut claimed = drawn();
+        claimed
+            .claim_prize(EscrowKind::Token, &key(21), DRAWN_AT)
+            .unwrap();
+        let mut expired = drawn();
+        expired.reclaim_prize(EscrowKind::Token, EXPIRY).unwrap();
+        let mut empty = ended(0);
+        empty.reclaim_prize(EscrowKind::Token, END).unwrap();
+        let mut cancelled = ended(5);
+        cancelled
+            .cancel(CancelReason::Other.into(), END - DAY, false)
+            .unwrap();
+        let mut stuck = drawing(5);
+        stuck
+            .cancel(CancelReason::DrawStuck.into(), STUCK_AT, false)
+            .unwrap();
+        [claimed, expired, empty, cancelled, stuck]
+    }
+
+    /// Spec §9, R2: a raffle that is Settled or Cancelled lets its entry
+    /// accounts close at once, and at any time after, whichever way it got
+    /// there. A close takes what it closed off the raffle's count, and
+    /// nothing else of the raffle changes: a Drawn raffle that settled keeps
+    /// its winner, and a cancelled one its reason.
+    #[test]
+    fn a_settled_or_cancelled_raffle_lets_its_entry_accounts_close_at_once() {
+        for raffle in terminal() {
+            assert!(raffle.state().unwrap().is_terminal());
+            let open = raffle.open_entry_accounts;
+            for now in [NOW, END, DRAWN_AT, BACKSTOP, i64::MAX] {
+                raffle.require_closable(now).unwrap();
+
+                let mut closed = raffle.clone();
+                let some = open.min(2);
+                closed.close_entry_accounts(some, now).unwrap();
+                assert_eq!(
+                    closed,
+                    Raffle {
+                        open_entry_accounts: open - some,
+                        ..raffle.clone()
+                    },
+                    "{:?}: {now}",
+                    raffle.state()
+                );
+            }
+        }
+    }
+
+    /// Spec E-S8: a raffle that is still Drawn lets its entry accounts close
+    /// from its backstop on, to the second: `CLOSE_GRACE_SECS` after its
+    /// claim expiry, 60 days after the draw, whatever became of its prize.
+    /// Before that a close is too early, and leaves the raffle as it was.
+    /// From then on the raffle stays Drawn: its prize stays in escrow, and
+    /// its reclaim stays open.
+    #[test]
+    fn a_drawn_raffle_lets_its_entry_accounts_close_from_its_backstop() {
+        assert_eq!(CLOSE_GRACE_SECS, 30 * DAY);
+        assert_eq!(BACKSTOP, DRAWN_AT + 60 * DAY);
+        let drawn = drawn();
+        assert_eq!(drawn.backstop_at(), Some(BACKSTOP));
+
+        for now in [DRAWN_AT, EXPIRY - 1, EXPIRY, EXPIRY + 1, BACKSTOP - 1] {
+            assert_error(drawn.require_closable(now), RaffleError::CloseTooEarly);
+            let mut raffle = drawn.clone();
+            assert_error(
+                raffle.close_entry_accounts(1, now),
+                RaffleError::CloseTooEarly,
+            );
+            assert_eq!(raffle, drawn, "{now}");
+        }
+        for now in [BACKSTOP, BACKSTOP + 1, i64::MAX] {
+            drawn.require_closable(now).unwrap();
+            let mut raffle = drawn.clone();
+            raffle.close_entry_accounts(5, now).unwrap();
+            assert_eq!(
+                raffle,
+                Raffle {
+                    open_entry_accounts: 0,
+                    ..drawn.clone()
+                },
+                "{now}"
+            );
+            // Still Drawn, and its prize still goes back to its creator.
+            raffle.reclaim_prize(EscrowKind::Token, now).unwrap();
+            assert_eq!(raffle.state().unwrap(), RaffleState::Settled);
+        }
+    }
+
+    /// Prize escrow §6: the backstop counts from the draw, and not from the
+    /// raffle's end. A raffle drawn a week after its end lets its entry
+    /// accounts close a week later than one drawn at once, to the second.
+    #[test]
+    fn the_backstop_counts_from_the_draw_and_not_from_the_end() {
+        let late = Raffle {
+            drawn_at: DRAWN_AT + 7 * DAY,
+            ..drawn()
+        };
+        let backstop = BACKSTOP + 7 * DAY;
+        assert_eq!(late.backstop_at(), Some(backstop));
+
+        for now in [BACKSTOP, backstop - 1] {
+            assert_error(late.require_closable(now), RaffleError::CloseTooEarly);
+        }
+        late.require_closable(backstop).unwrap();
+    }
+
+    /// Spec E-S6: a raffle that is Active or Drawing keeps its entry
+    /// accounts, however long it waits: a live raffle, one that has ended
+    /// and whose draw nobody requested, and one whose draw is stuck past the
+    /// break-glass delay without a cancel. Each close is too early, and
+    /// leaves the raffle as it was. A state byte the program doesn't know is
+    /// no state at all.
+    #[test]
+    fn an_active_or_drawing_raffle_keeps_its_entry_accounts() {
+        for (raffle, times) in [
+            (ended(5), [NOW, END, END + 365 * DAY, i64::MAX]),
+            (drawing(5), [END, STUCK_AT, STUCK_AT + 365 * DAY, i64::MAX]),
+        ] {
+            for now in times {
+                assert_error(raffle.require_closable(now), RaffleError::CloseTooEarly);
+                let mut closed = raffle.clone();
+                assert_error(
+                    closed.close_entry_accounts(1, now),
+                    RaffleError::CloseTooEarly,
+                );
+                assert_eq!(closed, raffle, "{now}");
+            }
+        }
+
+        for state in [9, u8::MAX] {
+            let unknown = Raffle {
+                state,
+                ..terminal()[0].clone()
+            };
+            assert_error(
+                unknown.require_closable(i64::MAX),
+                RaffleError::InvalidRaffleState,
+            );
+        }
+    }
+
+    /// The count comes down by what each close closed, in as many closes as
+    /// it takes, to zero. It doesn't go below: a close that counts more than
+    /// the raffle has open, which no instruction makes, stops it at zero and
+    /// refunds all the same (spec §2, Invariant 1).
+    #[test]
+    fn a_close_takes_its_accounts_off_the_count_and_stops_at_zero() {
+        let [settled, ..] = terminal();
+        assert_eq!(settled.open_entry_accounts, 5);
+        let mut raffle = settled.clone();
+
+        raffle.close_entry_accounts(2, END).unwrap();
+        assert_eq!(raffle.open_entry_accounts, 3);
+        raffle.close_entry_accounts(3, END).unwrap();
+        assert_eq!(raffle.open_entry_accounts, 0);
+        for more in [1, u32::MAX] {
+            raffle.close_entry_accounts(more, END).unwrap();
+            assert_eq!(
+                raffle,
+                Raffle {
+                    open_entry_accounts: 0,
+                    ..settled.clone()
+                }
+            );
+        }
+
+        // The most a raffle counts, in one close.
+        let mut full = Raffle {
+            open_entry_accounts: u32::MAX,
+            ..settled
+        };
+        full.close_entry_accounts(u32::MAX, END).unwrap();
+        assert_eq!(full.open_entry_accounts, 0);
     }
 
     #[test]
