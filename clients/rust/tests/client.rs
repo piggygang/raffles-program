@@ -1149,6 +1149,108 @@ fn the_accounts_of_close_entry_accounts_are_the_raffle_and_a_callers_entry_accou
     }
 }
 
+/// `close_raffle` takes the raffle where the IDL derives it from its own
+/// creator and nonce, and the raffle's `creator` and `prize_mint`, which the
+/// caller reads off the raffle. The IDL derives the vault from the raffle,
+/// and the escrow, the Raffle's associated token account for the mint:
+/// `pda` has both. `close_core_raffle` takes the raffle and its creator, and
+/// the vault the same way. No account signs, and every account of the
+/// raffle's is written, the creator's too.
+#[test]
+fn the_accounts_of_the_closes_of_a_raffle_are_where_the_idl_derives_them() {
+    let idl: serde_json::Value = serde_json::from_str(IDL).unwrap();
+    let key = |byte: u8| Pubkey::new_from_array([byte; 32]);
+    let (creator, nonce, mint) = (key(7), 0x0807_0605_0403_0201_u64, key(8));
+    let (raffle, _) = pda::raffle(&creator, nonce);
+    let value = |path: &str| match path {
+        "raffle.creator" => creator.to_bytes().to_vec(),
+        "raffle.nonce" => nonce.to_le_bytes().to_vec(),
+        "raffle" => raffle.to_bytes().to_vec(),
+        "prize_mint" => mint.to_bytes().to_vec(),
+        other => panic!("no value for {other}"),
+    };
+
+    for name in ["close_raffle", "close_core_raffle"] {
+        assert_eq!(
+            derived(&idl, name, "raffle", &value),
+            pda::raffle(&creator, nonce),
+            "{name}"
+        );
+        assert_eq!(
+            derived(&idl, name, "vault", &value),
+            pda::vault(&raffle),
+            "{name}"
+        );
+        let instruction = instruction_of(&idl, name);
+        let account = account_of(instruction, "creator");
+        assert!(
+            account["address"].is_null() && account["pda"].is_null(),
+            "{name}"
+        );
+        assert!(instruction["args"].as_array().unwrap().is_empty(), "{name}");
+    }
+    assert_eq!(
+        derived(&idl, "close_raffle", "escrow", &value),
+        pda::token_escrow(&raffle, &mint)
+    );
+    let prize_mint = account_of(instruction_of(&idl, "close_raffle"), "prize_mint");
+    assert!(prize_mint["address"].is_null() && prize_mint["pda"].is_null());
+
+    let metas = client::accounts::CloseRaffle {
+        raffle,
+        creator,
+        vault: pda::vault(&raffle).0,
+        prize_mint: mint,
+        escrow: pda::token_escrow(&raffle, &mint).0,
+        token_program: TOKEN_PROGRAM,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    }
+    .to_account_metas(None);
+    assert!(metas.iter().all(|meta| !meta.is_signer));
+    let written: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+    assert_eq!(
+        written,
+        [true, true, true, true, true, false, false, false, false]
+    );
+    let instruction = Instruction::new_with_bytes(ID, &client::args::CloseRaffle {}.data(), metas);
+
+    // The discriminator, and no argument.
+    assert_eq!(instruction.data.len(), 8);
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::CloseRaffle { accounts, .. }) => {
+            assert_eq!(
+                (accounts.raffle, accounts.creator, accounts.escrow),
+                (raffle, creator, pda::token_escrow(&raffle, &mint).0)
+            );
+        }
+        _ => panic!("not read as a CloseRaffle"),
+    }
+
+    let metas = client::accounts::CloseCoreRaffle {
+        raffle,
+        creator,
+        vault: pda::vault(&raffle).0,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    }
+    .to_account_metas(None);
+    assert!(metas.iter().all(|meta| !meta.is_signer));
+    let written: Vec<bool> = metas.iter().map(|meta| meta.is_writable).collect();
+    assert_eq!(written, [true, true, true, false, false, false]);
+    let instruction =
+        Instruction::new_with_bytes(ID, &client::args::CloseCoreRaffle {}.data(), metas);
+    assert_eq!(instruction.data.len(), 8);
+    match parsers::Instruction::parse(&instruction) {
+        Ok(parsers::Instruction::CloseCoreRaffle { accounts, .. }) => {
+            assert_eq!((accounts.raffle, accounts.creator), (raffle, creator));
+        }
+        _ => panic!("not read as a CloseCoreRaffle"),
+    }
+}
+
 /// The winning entry is the first 8 bytes of the randomness as a
 /// little-endian `u64`, modulo the raffle's entries. The values are the ones
 /// that the program's own test holds `Raffle::winner_index` to: the bytes 1

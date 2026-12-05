@@ -15,7 +15,8 @@ use {
         harness::{
             accept_authority, allowlist_add, allowlist_remove, cancel_raffle,
             cancel_raffle_accounts, claim_core_prize, claim_core_prize_accounts, claim_entries,
-            claim_prize, claim_prize_accounts, close_entry_accounts, create_core_raffle,
+            claim_prize, claim_prize_accounts, close_core_raffle, close_core_raffle_accounts,
+            close_entry_accounts, close_raffle, close_raffle_accounts, create_core_raffle,
             create_core_raffle_accounts, create_raffle, create_raffle_accounts, creator_add,
             creator_remove, decode_event, entry_accounts, fulfill_draw, fulfill_draw_accounts,
             label, piggy_rules, reclaim_core_prize, reclaim_core_prize_accounts, reclaim_prize,
@@ -296,8 +297,9 @@ struct Ran {
     /// asset's raffle cancelled; the token's prize claimed by its winner; the
     /// asset's returned to its creator; the prize of a second token's raffle
     /// that nobody entered returned too; the prize of a second asset's raffle
-    /// claimed by its winner; that raffle's entry accounts closed; the
-    /// removes, with the authority handed on.
+    /// claimed by its winner; that raffle's entry accounts closed; the second
+    /// token's raffle closed, then the second asset's; the removes, with the
+    /// authority handed on.
     sent: Vec<Sent>,
     /// The config, the wallet's entry, the token's, the two raffles and the
     /// claiming wallet's position as the program stored them: the token's
@@ -315,6 +317,8 @@ struct Ran {
     raffles: [Pubkey; 4],
     /// The second asset, which the second asset's raffle had for its prize.
     asset: Pubkey,
+    /// Created the four raffles, and had the last two's lamports back.
+    creator: Pubkey,
     /// Who asked for the two prizes' return.
     caller: Pubkey,
     /// The wallet that claimed in the token's raffle.
@@ -324,7 +328,7 @@ struct Ran {
     entered: [Pubkey; 2],
 }
 
-/// Each of the nineteen instructions the program has so far: a config made
+/// Each of the twenty-one instructions the program has so far: a config made
 /// and changed, a wallet added to the Creator Registry and a prize of each
 /// path to the Prize Allowlist, a raffle created for a token and one for a
 /// Core asset, a claim that enters two NFTs in the first of them, the
@@ -332,8 +336,9 @@ struct Ran {
 /// answered, the second raffle cancelled before its draw, the first's prize
 /// claimed and the second's returned to its creator, the prize of a third
 /// raffle, of a token, returned without an entry, and the prize of a fourth,
-/// of an asset, claimed, and the fourth's entry accounts closed, the
-/// registry's entries removed again, and the authority handed on.
+/// of an asset, claimed, and the fourth's entry accounts closed, the third
+/// and the fourth raffle closed, the registry's entries removed again, and
+/// the authority handed on.
 ///
 /// The third and the fourth raffle are made, entered and drawn in
 /// transactions that aren't among those returned: each instruction is in one
@@ -500,6 +505,12 @@ fn every_instruction() -> Ran {
         &[close_entry_accounts(create_second_core.raffle, &closes)],
         &[],
     ));
+    // The third and the fourth raffle are over, with their prizes out and no
+    // entry account open: anyone closes each, a token's and an asset's.
+    let close = close_raffle_accounts(create_second.raffle, wallet, mint);
+    sent.push(test.send(&[close_raffle(&close)], &[]));
+    let close_core = close_core_raffle_accounts(create_second_core.raffle, wallet);
+    sent.push(test.send(&[close_core_raffle(&close_core)], &[]));
     let stored = |address: Pubkey| test.svm.get_account(&address).unwrap().data;
     let accounts = [
         pda::config().0,
@@ -537,6 +548,7 @@ fn every_instruction() -> Ran {
             create_second_core.raffle,
         ],
         asset: second_asset,
+        creator: wallet,
         caller: caller.pubkey(),
         claimed_by: holder.pubkey(),
         entered: [nft, pig],
@@ -562,7 +574,7 @@ fn the_client_reads_each_event_from_its_transaction() {
             sent.events().iter().map(kind).collect()
         })
         .collect();
-    let expected: [&[&[u8]]; 14] = [
+    let expected: [&[&[u8]]; 16] = [
         &[ConfigInitialized::DISCRIMINATOR],
         &[
             ConfigUpdated::DISCRIMINATOR,
@@ -581,6 +593,8 @@ fn the_client_reads_each_event_from_its_transaction() {
         &[PrizeReclaimed::DISCRIMINATOR],
         &[PrizeClaimed::DISCRIMINATOR],
         &[EntryAccountsClosed::DISCRIMINATOR],
+        &[RaffleClosed::DISCRIMINATOR],
+        &[RaffleClosed::DISCRIMINATOR],
         &[
             CreatorRemoved::DISCRIMINATOR,
             PrizeDelisted::DISCRIMINATOR,
@@ -597,7 +611,7 @@ fn the_client_reads_each_event_from_its_transaction() {
     // Two events of one kind are told apart by what they name: each prize
     // has its own add and its own remove, and each raffle its own create.
     let events = |transaction: usize| ran.sent[transaction].events();
-    let (listed, delisted) = (events(1), events(13));
+    let (listed, delisted) = (events(1), events(15));
     for (place, (kind, address)) in ran.prizes.into_iter().enumerate() {
         assert_eq!(
             decode_event::<PrizeAllowlisted>(&listed[2 + place].data),
@@ -710,8 +724,20 @@ fn the_client_reads_each_event_from_its_transaction() {
         }
     );
 
-    // And the client reads each of them: the nineteen instructions' sixteen
-    // kinds.
+    // The two closes name their raffle and its creator: the third, a
+    // token's, and the fourth, an asset's.
+    for (transaction, raffle) in [(13, ran.raffles[2]), (14, ran.raffles[3])] {
+        assert_eq!(
+            decode_event::<RaffleClosed>(&events(transaction)[0].data),
+            RaffleClosed {
+                raffle,
+                creator: ran.creator,
+            }
+        );
+    }
+
+    // And the client reads each of them: the twenty-one instructions' seventeen
+    // kinds, every event the program has.
     for event in ran.sent.iter().flat_map(Sent::events) {
         let data = [EVENT_TAG, &event.data].concat();
         assert!(matches!(read_event(&data), Some(Ok(_))));

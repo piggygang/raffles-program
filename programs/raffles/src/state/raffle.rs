@@ -58,7 +58,8 @@ impl RaffleState {
     }
 
     /// Settled and Cancelled: the state never changes again, and the entry
-    /// accounts can close.
+    /// accounts can close. So can the raffle, once its prize is out and its
+    /// entry accounts are closed.
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Settled | Self::Cancelled)
     }
@@ -113,9 +114,10 @@ impl CancelReason {
 
 /// One raffle, at `[RAFFLE_SEED, creator, nonce]`.
 ///
-/// The creator pays its rent and gets it back from `close_raffle`. The Raffle
-/// PDA is also the escrow's authority: it signs the prize out to the winner,
-/// or back to the creator, and to nobody else.
+/// The creator pays its rent and gets it back from `close_raffle`, or
+/// `close_core_raffle` for a Core prize. The Raffle PDA is also the escrow's
+/// authority: it signs the prize out to the winner, or back to the creator,
+/// and to nobody else.
 #[account]
 #[derive(Debug, PartialEq, Eq, InitSpace)]
 pub struct Raffle {
@@ -138,8 +140,8 @@ pub struct Raffle {
     /// An [`EscrowKind`].
     pub escrow_kind: u8,
     /// Set once the prize has left escrow, by `claim_prize` or
-    /// `reclaim_prize`. `close_raffle` requires it: nothing could sign a Core
-    /// asset out of a closed Raffle (spec D22).
+    /// `reclaim_prize`. The closes of the raffle require it: nothing could
+    /// sign a Core asset out of a closed Raffle (spec D22).
     pub prize_out: bool,
     /// The prize: a classic SPL Token mint, or the Core asset itself.
     pub prize_mint: Pubkey,
@@ -153,9 +155,9 @@ pub struct Raffle {
     /// Entries handed out so far, bonuses included. The next claim's range
     /// starts here, and the draw picks an index below it.
     pub total_entries: u32,
-    /// `EntryPosition`s and `EntryReceipt`s that aren't closed yet.
-    /// `close_raffle` requires zero: closing one needs this account (spec
-    /// E-S9).
+    /// `EntryPosition`s and `EntryReceipt`s that aren't closed yet. The
+    /// closes of the raffle require zero: closing one needs this account
+    /// (spec E-S9).
     pub open_entry_accounts: u32,
     /// Lamports the creator put into the vault at create, to pay for the
     /// draw (spec R14).
@@ -844,6 +846,45 @@ impl Raffle {
     pub fn close_entry_accounts(&mut self, entry_accounts: u32, now: i64) -> Result<()> {
         self.require_closable(now)?;
         self.open_entry_accounts = self.open_entry_accounts.saturating_sub(entry_accounts);
+        Ok(())
+    }
+
+    /// Whether the raffle closes, by the instruction that closes a raffle
+    /// whose prize is escrowed as `kind`: `close_raffle` for a token, and
+    /// `close_core_raffle` for a Core asset (spec §9, E-S9). The close takes
+    /// the Raffle whole, with its escrow and its vault, and every lamport
+    /// goes to `creator`.
+    ///
+    /// It is checked in that order: the escrow, the state, the prize, and the
+    /// entry accounts.
+    ///
+    /// - The instruction is the one for the raffle's escrow. A token's close
+    ///   closes the escrow account as well, which a Core asset has none of. A
+    ///   token's raffle closed by a Core asset's instruction would leave its
+    ///   escrow and the escrow's rent behind for good.
+    /// - The raffle is over: Settled or Cancelled, whose state never changes
+    ///   again. One that is Active or Drawing has its draw to come. One that is
+    ///   Drawn still has its prize for its winner or its creator, also once
+    ///   its entry accounts have closed at its backstop.
+    /// - Its prize has left escrow (prize escrow §6). A Settled raffle's has,
+    ///   and a Cancelled raffle's once it is reclaimed. Nothing could sign a
+    ///   Core asset out of a closed Raffle, and the Token program closes no
+    ///   escrow with the prize in it.
+    /// - Every entry account is closed (spec E-S9). `close_entry_accounts`
+    ///   checks its gate against the Raffle, so an entry account that outlived
+    ///   it could never refund. Anyone can close them, so nobody holds a
+    ///   creator's close back by leaving one open.
+    ///
+    /// This is the one place a close of a raffle is checked. It writes
+    /// nothing: the account goes.
+    pub fn close_raffle(&self, kind: EscrowKind) -> Result<()> {
+        require!(self.escrow_kind()? == kind, RaffleError::EscrowKindMismatch);
+        require!(self.state()?.is_terminal(), RaffleError::RaffleNotOver);
+        require!(self.prize_out, RaffleError::PrizeInEscrow);
+        require!(
+            self.open_entry_accounts == 0,
+            RaffleError::EntryAccountsOpen
+        );
         Ok(())
     }
 
@@ -3713,6 +3754,233 @@ mod tests {
         };
         full.close_entry_accounts(u32::MAX, END).unwrap();
         assert_eq!(full.open_entry_accounts, 0);
+    }
+
+    // The close of a raffle.
+
+    /// `terminal`'s raffles as a close finds them once everything before it
+    /// has run: the prize out, a cancelled raffle's by its reclaim, and every
+    /// entry account closed.
+    fn over() -> [Raffle; 5] {
+        terminal().map(|mut raffle| {
+            if !raffle.prize_out {
+                raffle.reclaim_prize(EscrowKind::Token, i64::MAX).unwrap();
+            }
+            raffle
+                .close_entry_accounts(raffle.open_entry_accounts, i64::MAX)
+                .unwrap();
+            raffle
+        })
+    }
+
+    /// Spec §9, E-S9: every way a raffle ends lets it close, once its prize
+    /// is out and its entry accounts are closed. The winner's claim, the
+    /// reclaim at claim expiry and without an entry settle a raffle with its
+    /// prize out, and a cancelled raffle has it out once it is reclaimed.
+    /// Each closes by the instruction of its own escrow, whichever it is.
+    #[test]
+    fn a_settled_or_cancelled_raffle_closes_once_its_prize_and_entry_accounts_are_out() {
+        for (way, raffle) in terminal().into_iter().enumerate() {
+            let cancelled = raffle.state().unwrap() == RaffleState::Cancelled;
+            assert_eq!(raffle.prize_out, !cancelled, "{way}");
+            // Each check that stands in the way, in turn.
+            let mut raffle = raffle;
+            if cancelled {
+                assert_error(
+                    raffle.close_raffle(EscrowKind::Token),
+                    RaffleError::PrizeInEscrow,
+                );
+                raffle.reclaim_prize(EscrowKind::Token, STUCK_AT).unwrap();
+            }
+            if raffle.open_entry_accounts > 0 {
+                assert_error(
+                    raffle.close_raffle(EscrowKind::Token),
+                    RaffleError::EntryAccountsOpen,
+                );
+                raffle.close_entry_accounts(5, STUCK_AT).unwrap();
+            }
+            for &kind in EscrowKind::ALL {
+                escrowed_as(kind, raffle.clone())
+                    .close_raffle(kind)
+                    .unwrap();
+            }
+        }
+        // `over` gets each there the same way.
+        for raffle in over() {
+            raffle.close_raffle(EscrowKind::Token).unwrap();
+        }
+    }
+
+    /// Spec E-S9, the issue's acceptance: a raffle that isn't over doesn't
+    /// close, however long it waits. One that is Active takes entries or has
+    /// its draw or its reclaim to come, without an entry too, and one that is
+    /// Drawing has its draw in flight, also past the break-glass delay. One
+    /// that is Drawn still has its prize for its winner or its creator. Nor
+    /// does a raffle close in one of those states with its prize out and no
+    /// entry account open, which no instruction writes. A state byte the
+    /// program doesn't know is no state at all.
+    #[test]
+    fn a_raffle_that_is_not_over_does_not_close() {
+        for raffle in [ended(5), ended(0), drawing(5), drawn()] {
+            assert!(!raffle.state().unwrap().is_terminal());
+            for raffle in [
+                raffle.clone(),
+                Raffle {
+                    prize_out: true,
+                    open_entry_accounts: 0,
+                    ..raffle
+                },
+            ] {
+                assert_error(
+                    raffle.close_raffle(EscrowKind::Token),
+                    RaffleError::RaffleNotOver,
+                );
+            }
+        }
+
+        for state in [9, u8::MAX] {
+            let unknown = Raffle {
+                state,
+                ..over()[0].clone()
+            };
+            assert_error(
+                unknown.close_raffle(EscrowKind::Token),
+                RaffleError::InvalidRaffleState,
+            );
+        }
+    }
+
+    /// Spec E-S8, E-S9: a raffle whose prize can't move stays Drawn, and
+    /// doesn't close. Its entry accounts close at its backstop, and the raffle
+    /// still waits for its prize. Once the block lifts, its reclaim settles
+    /// it, and then it closes: the creator, and not the entrants, waits for
+    /// the prize.
+    #[test]
+    fn a_raffle_whose_prize_never_moves_never_closes() {
+        let mut raffle = drawn();
+        raffle.close_entry_accounts(5, BACKSTOP).unwrap();
+        assert_eq!(raffle.open_entry_accounts, 0);
+        assert_error(
+            raffle.close_raffle(EscrowKind::Token),
+            RaffleError::RaffleNotOver,
+        );
+
+        raffle.reclaim_prize(EscrowKind::Token, BACKSTOP).unwrap();
+        raffle.close_raffle(EscrowKind::Token).unwrap();
+    }
+
+    /// Prize escrow §6: a cancelled raffle holds its prize until it is
+    /// reclaimed, and doesn't close before, also with no entry account open:
+    /// a Core asset left on a closed Raffle could never be signed out. A
+    /// raffle that is Settled without its prize out is one that no
+    /// instruction writes, and doesn't close either.
+    #[test]
+    fn a_raffle_closes_only_once_its_prize_is_out() {
+        let [.., cancelled, stuck] = terminal();
+        for raffle in [cancelled, stuck] {
+            let mut raffle = Raffle {
+                open_entry_accounts: 0,
+                ..raffle
+            };
+            for &kind in EscrowKind::ALL {
+                assert_error(
+                    escrowed_as(kind, raffle.clone()).close_raffle(kind),
+                    RaffleError::PrizeInEscrow,
+                );
+            }
+            raffle.reclaim_prize(EscrowKind::Token, STUCK_AT).unwrap();
+            assert_eq!(raffle.state().unwrap(), RaffleState::Cancelled);
+            raffle.close_raffle(EscrowKind::Token).unwrap();
+        }
+
+        let settled = Raffle {
+            prize_out: false,
+            ..over()[0].clone()
+        };
+        assert_eq!(settled.state().unwrap(), RaffleState::Settled);
+        assert_error(
+            settled.close_raffle(EscrowKind::Token),
+            RaffleError::PrizeInEscrow,
+        );
+    }
+
+    /// Spec E-S9: a raffle closes once every entry account is closed, and not
+    /// while one is open, however many: an entry account that outlived its
+    /// Raffle could never refund.
+    #[test]
+    fn a_raffle_with_an_entry_account_open_does_not_close() {
+        let [settled, ..] = over();
+        for open in [1, 5, u32::MAX] {
+            let mut raffle = Raffle {
+                open_entry_accounts: open,
+                ..settled.clone()
+            };
+            assert_error(
+                raffle.close_raffle(EscrowKind::Token),
+                RaffleError::EntryAccountsOpen,
+            );
+            raffle.close_entry_accounts(open, END).unwrap();
+            raffle.close_raffle(EscrowKind::Token).unwrap();
+        }
+    }
+
+    /// Each instruction closes the raffles of its own escrow: a token's close
+    /// no Core asset's raffle, and a Core asset's no token's, whose escrow it
+    /// would leave behind. A byte that is no escrow kind is refused as that.
+    #[test]
+    fn a_raffle_closes_by_the_instruction_of_its_escrow() {
+        for (escrowed, asked) in [
+            (EscrowKind::Token, EscrowKind::Core),
+            (EscrowKind::Core, EscrowKind::Token),
+        ] {
+            for raffle in over() {
+                assert_error(
+                    escrowed_as(escrowed, raffle).close_raffle(asked),
+                    RaffleError::EscrowKindMismatch,
+                );
+            }
+        }
+
+        let unknown = Raffle {
+            escrow_kind: 2,
+            ..over()[0].clone()
+        };
+        for &kind in EscrowKind::ALL {
+            assert_error(unknown.close_raffle(kind), RaffleError::InvalidEscrowKind);
+        }
+    }
+
+    /// The escrow, the state, the prize and then the entry accounts: a close
+    /// with several of them wrong gets the error of the first.
+    #[test]
+    fn a_closes_checks_come_in_their_order() {
+        let mut raffle = Raffle {
+            escrow_kind: EscrowKind::Core.into(),
+            prize_out: false,
+            ..drawn()
+        };
+        assert_eq!(raffle.open_entry_accounts, 5);
+
+        assert_error(
+            raffle.close_raffle(EscrowKind::Token),
+            RaffleError::EscrowKindMismatch,
+        );
+        assert_error(
+            raffle.close_raffle(EscrowKind::Core),
+            RaffleError::RaffleNotOver,
+        );
+        raffle.state = RaffleState::Cancelled.into();
+        assert_error(
+            raffle.close_raffle(EscrowKind::Core),
+            RaffleError::PrizeInEscrow,
+        );
+        raffle.prize_out = true;
+        assert_error(
+            raffle.close_raffle(EscrowKind::Core),
+            RaffleError::EntryAccountsOpen,
+        );
+        raffle.open_entry_accounts = 0;
+        raffle.close_raffle(EscrowKind::Core).unwrap();
     }
 
     #[test]

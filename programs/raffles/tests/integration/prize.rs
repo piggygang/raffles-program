@@ -99,7 +99,7 @@ fn drawn(draw: &mut Draw) -> [Keypair; 3] {
 /// and a week long, whose prize is `amount` of `mint`, which the deployer
 /// holds in its associated token account. The allowlist lists the mint
 /// here, unless it does already. From here on it is `draw`'s raffle.
-fn token_raffle(draw: &mut Draw, nonce: u64, mint: Pubkey, amount: u64) -> Pubkey {
+pub(crate) fn token_raffle(draw: &mut Draw, nonce: u64, mint: Pubkey, amount: u64) -> Pubkey {
     let deployer = draw.deployer.insecure_clone();
     if draw.test.prize_entry(PrizeKind::Mint, &mint).is_none() {
         allowlist(&mut draw.test, &deployer, PrizeKind::Mint, mint);
@@ -118,7 +118,12 @@ fn token_raffle(draw: &mut Draw, nonce: u64, mint: Pubkey, amount: u64) -> Pubke
 /// is `asset`, of `collection`, which the deployer owns. The allowlist lists
 /// the collection here, unless it does already. From here on it is
 /// `draw`'s raffle.
-fn core_raffle(draw: &mut Draw, nonce: u64, asset: Pubkey, collection: Pubkey) -> Pubkey {
+pub(crate) fn core_raffle(
+    draw: &mut Draw,
+    nonce: u64,
+    asset: Pubkey,
+    collection: Pubkey,
+) -> Pubkey {
     let deployer = draw.deployer.insecure_clone();
     if draw
         .test
@@ -145,7 +150,7 @@ fn core_raffle(draw: &mut Draw, nonce: u64, asset: Pubkey, collection: Pubkey) -
 
 /// A raffle whose prize is a pig of the raffle's own Core collection, which
 /// the deployer owns: `draw`'s raffle from here on. The pig.
-fn pig_raffle(draw: &mut Draw, nonce: u64) -> Pubkey {
+pub(crate) fn pig_raffle(draw: &mut Draw, nonce: u64) -> Pubkey {
     let deployer = draw.deployer.pubkey();
     let collection = draw.collection;
     let pig = core_collection_asset(&mut draw.test, collection, deployer);
@@ -190,7 +195,7 @@ fn reclaim(draw: &Draw, caller: &Keypair) -> Instruction {
 
 /// The winner's claim of the raffle's Core prize, with the collection that
 /// the asset names now.
-fn claim_asset(draw: &Draw, winner: &Keypair) -> Instruction {
+pub(crate) fn claim_asset(draw: &Draw, winner: &Keypair) -> Instruction {
     let raffle = draw.stored();
     let collection = collection_of(&draw.test, &raffle.prize_mint);
     claim_core_prize(&claim_core_prize_accounts(
@@ -203,7 +208,7 @@ fn claim_asset(draw: &Draw, winner: &Keypair) -> Instruction {
 
 /// `caller`'s reclaim of the raffle's Core prize, for its creator, with the
 /// collection that the asset names now.
-fn reclaim_asset(draw: &Draw, caller: &Keypair) -> Instruction {
+pub(crate) fn reclaim_asset(draw: &Draw, caller: &Keypair) -> Instruction {
     let raffle = draw.stored();
     let collection = collection_of(&draw.test, &raffle.prize_mint);
     reclaim_core_prize(&reclaim_core_prize_accounts(
@@ -217,7 +222,7 @@ fn reclaim_asset(draw: &Draw, caller: &Keypair) -> Instruction {
 
 /// The collection that the Core asset at `asset` names, if it names one:
 /// what a client reads before it builds a claim or a reclaim.
-fn collection_of(test: &Test, asset: &Pubkey) -> Option<Pubkey> {
+pub(crate) fn collection_of(test: &Test, asset: &Pubkey) -> Option<Pubkey> {
     match core_asset_at(test, asset).base.update_authority {
         UpdateAuthority::Collection(collection) => Some(collection),
         UpdateAuthority::None | UpdateAuthority::Address(_) => None,

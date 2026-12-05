@@ -1220,6 +1220,67 @@ pub fn close_entry_accounts(raffle: Pubkey, closes: &[(Pubkey, Pubkey)]) -> Inst
     )
 }
 
+/// The accounts of a `close_raffle` of `raffle`, whose prize is a token, as
+/// a client that follows the IDL places them: the vault, which the IDL
+/// derives from the raffle, the escrow, the Raffle's associated token account
+/// for `prize_mint`, the two programs, the event authority and the program.
+/// The caller gives the raffle, its creator and its mint, which it reads off
+/// the raffle. A test changes what it is about.
+pub fn close_raffle_accounts(
+    raffle: Pubkey,
+    creator: Pubkey,
+    prize_mint: Pubkey,
+) -> raffles::accounts::CloseRaffle {
+    raffles::accounts::CloseRaffle {
+        raffle,
+        creator,
+        vault: pda::vault(&raffle).0,
+        prize_mint,
+        escrow: pda::token_escrow(&raffle, &prize_mint).0,
+        token_program: spl_token::ID,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `close_raffle` with `accounts`. It has no argument: its data is its
+/// discriminator.
+pub fn close_raffle(accounts: &raffles::accounts::CloseRaffle) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::CloseRaffle {}.data(),
+        accounts.to_account_metas(None),
+    )
+}
+
+/// The accounts of a `close_core_raffle` of `raffle`, whose prize is a Core
+/// asset: the vault, the system program, the event authority and the
+/// program, with the raffle and its creator from the caller. A test changes
+/// what it is about.
+pub fn close_core_raffle_accounts(
+    raffle: Pubkey,
+    creator: Pubkey,
+) -> raffles::accounts::CloseCoreRaffle {
+    raffles::accounts::CloseCoreRaffle {
+        raffle,
+        creator,
+        vault: pda::vault(&raffle).0,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: raffles::ID,
+    }
+}
+
+/// `close_core_raffle` with `accounts`. It has no argument either.
+pub fn close_core_raffle(accounts: &raffles::accounts::CloseCoreRaffle) -> Instruction {
+    Instruction::new_with_bytes(
+        raffles::ID,
+        &raffles::instruction::CloseCoreRaffle {}.data(),
+        accounts.to_account_metas(None),
+    )
+}
+
 /// The entry accounts of `wallet` in `raffle`, as a close takes them: its
 /// position, then the receipt of each of `nfts`, each with the wallet.
 pub fn entry_accounts(raffle: &Pubkey, wallet: &Pubkey, nfts: &[Pubkey]) -> Vec<(Pubkey, Pubkey)> {
