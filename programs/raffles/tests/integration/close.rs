@@ -61,37 +61,37 @@ fn section() -> &'static str {
 
 /// When the raffles here are drawn: ORAO answers, and the winner is
 /// recorded, a minute and a half after the raffle's end.
-const DRAWN_AT: i64 = END + 90;
+pub(crate) const DRAWN_AT: i64 = END + 90;
 /// Their claim expiry, which ends the winner's claim window.
-const EXPIRY: i64 = DRAWN_AT + CLAIM_WINDOW_SECS;
+pub(crate) const EXPIRY: i64 = DRAWN_AT + CLAIM_WINDOW_SECS;
 /// Their backstop: from here on a raffle of theirs that is still Drawn lets
 /// its entry accounts close.
-const BACKSTOP: i64 = EXPIRY + CLOSE_GRACE_SECS;
+pub(crate) const BACKSTOP: i64 = EXPIRY + CLOSE_GRACE_SECS;
 /// When the break-glass cancel of a raffle whose draw was requested at `END`
 /// is first allowed.
-const STUCK_AT: i64 = END + BREAK_GLASS_DELAY_SECS;
+pub(crate) const STUCK_AT: i64 = END + BREAK_GLASS_DELAY_SECS;
 
 /// A wallet that entered a raffle, and the pigs it entered there.
-struct Entrant {
-    wallet: Keypair,
-    pigs: Vec<Pubkey>,
+pub(crate) struct Entrant {
+    pub(crate) wallet: Keypair,
+    pub(crate) pigs: Vec<Pubkey>,
 }
 
 impl Entrant {
-    fn key(&self) -> Pubkey {
+    pub(crate) fn key(&self) -> Pubkey {
         self.wallet.pubkey()
     }
 
     /// Its entry accounts in `raffle`, each with itself as their wallet: its
     /// position, then the receipt of each of its pigs.
-    fn accounts(&self, raffle: &Pubkey) -> Vec<(Pubkey, Pubkey)> {
+    pub(crate) fn accounts(&self, raffle: &Pubkey) -> Vec<(Pubkey, Pubkey)> {
         entry_accounts(raffle, &self.key(), &self.pigs)
     }
 }
 
 /// A wallet enters `pigs` pigs of its own in the raffle: a position and a
 /// receipt each.
-fn enter(draw: &mut Draw, pigs: usize) -> Entrant {
+pub(crate) fn enter(draw: &mut Draw, pigs: usize) -> Entrant {
     let wallet = draw.test.stranger();
     let raffle = draw.raffle;
     let pigs = draw.claim_in(raffle, &wallet, pigs);
@@ -100,12 +100,12 @@ fn enter(draw: &mut Draw, pigs: usize) -> Entrant {
 
 /// Three wallets enter the raffle, with 2, 3 and 4 pigs: 3 positions and 9
 /// receipts.
-fn three_entrants(draw: &mut Draw) -> [Entrant; 3] {
+pub(crate) fn three_entrants(draw: &mut Draw) -> [Entrant; 3] {
     [enter(draw, 2), enter(draw, 3), enter(draw, 4)]
 }
 
 /// The entry accounts of `entrants` in the raffle, entrant by entrant.
-fn every_account(draw: &Draw, entrants: &[Entrant]) -> Vec<(Pubkey, Pubkey)> {
+pub(crate) fn every_account(draw: &Draw, entrants: &[Entrant]) -> Vec<(Pubkey, Pubkey)> {
     entrants
         .iter()
         .flat_map(|entrant| entrant.accounts(&draw.raffle))
@@ -114,7 +114,7 @@ fn every_account(draw: &Draw, entrants: &[Entrant]) -> Vec<(Pubkey, Pubkey)> {
 
 /// The raffle's draw: requested at its end, and answered with entry 3, which
 /// `winner` holds. Anyone records the winner at `DRAWN_AT`.
-fn draw_it(draw: &mut Draw, winner: &Keypair) {
+pub(crate) fn draw_it(draw: &mut Draw, winner: &Keypair) {
     draw.test.set_time(END);
     draw.requested();
     draw.test.set_time(DRAWN_AT);
@@ -125,7 +125,7 @@ fn draw_it(draw: &mut Draw, winner: &Keypair) {
 }
 
 /// The winner's claim of the raffle's token prize, which settles it.
-fn claim(draw: &Draw, winner: &Keypair) -> Instruction {
+pub(crate) fn claim(draw: &Draw, winner: &Keypair) -> Instruction {
     let raffle = draw.stored();
     claim_prize(&claim_prize_accounts(
         winner.pubkey(),
@@ -135,7 +135,7 @@ fn claim(draw: &Draw, winner: &Keypair) -> Instruction {
 }
 
 /// `caller`'s reclaim of the raffle's token prize, for its creator.
-fn reclaim(draw: &Draw, caller: &Keypair) -> Instruction {
+pub(crate) fn reclaim(draw: &Draw, caller: &Keypair) -> Instruction {
     let raffle = draw.stored();
     reclaim_prize(&reclaim_prize_accounts(
         caller.pubkey(),
@@ -146,7 +146,7 @@ fn reclaim(draw: &Draw, caller: &Keypair) -> Instruction {
 }
 
 /// The authority's cancel of the raffle before its draw is requested.
-fn cancel(draw: &Draw) -> Instruction {
+pub(crate) fn cancel(draw: &Draw) -> Instruction {
     cancel_raffle(
         &cancel_raffle_accounts(draw.deployer.pubkey(), draw.raffle, None),
         CancelReason::Other,
@@ -156,7 +156,7 @@ fn cancel(draw: &Draw) -> Instruction {
 /// Three entrants, the draw, and the winner's claim at `DRAWN_AT`: a raffle
 /// that is Settled, with 12 entry accounts open. The entrants, the winner
 /// second.
-fn settled(draw: &mut Draw) -> [Entrant; 3] {
+pub(crate) fn settled(draw: &mut Draw) -> [Entrant; 3] {
     let entrants = three_entrants(draw);
     draw_it(draw, &entrants[1].wallet);
     let instruction = claim(draw, &entrants[1].wallet);
@@ -168,7 +168,7 @@ fn settled(draw: &mut Draw) -> [Entrant; 3] {
 /// A raffle of the deployer's with `nonce`, created at the cluster's time and
 /// a week long, whose prize is one token of `mint`, which the deployer holds:
 /// `draw`'s raffle from here on.
-fn raffle_of(draw: &mut Draw, nonce: u64, mint: Pubkey) {
+pub(crate) fn raffle_of(draw: &mut Draw, nonce: u64, mint: Pubkey) {
     let deployer = draw.deployer.insecure_clone();
     allowlist(&mut draw.test, &deployer, PrizeKind::Mint, mint);
     let accounts = create_raffle_accounts(deployer.pubkey(), nonce, mint, PrizeKind::Mint, mint);
@@ -179,14 +179,14 @@ fn raffle_of(draw: &mut Draw, nonce: u64, mint: Pubkey) {
 }
 
 /// The close of `closes` in the raffle.
-fn close(draw: &Draw, closes: &[(Pubkey, Pubkey)]) -> Instruction {
+pub(crate) fn close(draw: &Draw, closes: &[(Pubkey, Pubkey)]) -> Instruction {
     close_entry_accounts(draw.raffle, closes)
 }
 
 /// The accounts that `instruction` names, as they are in the VM: what a
 /// failed instruction has to leave as it found it. The transaction's payer
 /// is left out: a failed transaction still costs it the fee.
-fn accounts_of(test: &Test, instruction: &Instruction) -> Vec<Option<Account>> {
+pub(crate) fn accounts_of(test: &Test, instruction: &Instruction) -> Vec<Option<Account>> {
     instruction
         .accounts
         .iter()
@@ -197,7 +197,7 @@ fn accounts_of(test: &Test, instruction: &Instruction) -> Vec<Option<Account>> {
 
 /// The failure of `instruction`, which mustn't go through, with nothing
 /// signing but the payer. Nothing that it names changes.
-fn fail(test: &mut Test, instruction: Instruction) -> FailedTransactionMetadata {
+pub(crate) fn fail(test: &mut Test, instruction: Instruction) -> FailedTransactionMetadata {
     let before = accounts_of(test, &instruction);
     let failed = match test.try_send(std::slice::from_ref(&instruction), &[]) {
         Ok(sent) => panic!("it went through:\n{}", sent.meta.pretty_logs()),
@@ -209,7 +209,7 @@ fn fail(test: &mut Test, instruction: Instruction) -> FailedTransactionMetadata 
 
 /// The error with which the program refuses `instruction`, which names no
 /// account: one of the program's own, or Anchor's for an account short.
-fn refused(test: &mut Test, instruction: Instruction) -> u32 {
+pub(crate) fn refused(test: &mut Test, instruction: Instruction) -> u32 {
     let failed = fail(test, instruction);
     let logs = failed.meta.pretty_logs();
     assert_eq!(failed_program(&failed), raffles::ID, "{logs}");
@@ -220,7 +220,7 @@ fn refused(test: &mut Test, instruction: Instruction) -> u32 {
 /// The error of Anchor's with which the program refuses `instruction` for
 /// the account in `account`'s place. The number alone could be about another
 /// account.
-fn refused_at(test: &mut Test, instruction: Instruction, account: &str) -> u32 {
+pub(crate) fn refused_at(test: &mut Test, instruction: Instruction, account: &str) -> u32 {
     let failed = fail(test, instruction);
     let logs = failed.meta.pretty_logs();
     assert_eq!(failed_program(&failed), raffles::ID, "{logs}");

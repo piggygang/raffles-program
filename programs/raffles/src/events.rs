@@ -274,13 +274,15 @@ pub struct EntryAccountsClosed {
     pub nfts: Vec<Pubkey>,
 }
 
-/// `close_raffle` closed the Raffle, its draw-fee vault and its token escrow.
-/// Its address is free again: a later `RaffleCreated` there is another
-/// raffle.
+/// `close_raffle` closed the Raffle, its draw-fee vault and its token escrow,
+/// or `close_core_raffle` the Raffle and its vault, and every lamport they
+/// held went to `creator`. Its address is free again: a later `RaffleCreated`
+/// there is another raffle.
 #[event]
 #[derive(Debug, PartialEq, Eq)]
 pub struct RaffleClosed {
     pub raffle: Pubkey,
+    /// Where the rent and the rest of the draw fee went.
     pub creator: Pubkey,
 }
 

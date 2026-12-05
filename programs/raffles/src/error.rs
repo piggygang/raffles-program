@@ -143,6 +143,12 @@ pub enum RaffleError {
     CloseTooEarly,
     #[msg("the close names no entry account")]
     EmptyClose,
+    #[msg("the raffle can't close before it is settled or cancelled")]
+    RaffleNotOver,
+    #[msg("the prize hasn't left escrow yet")]
+    PrizeInEscrow,
+    #[msg("the raffle has entry accounts that aren't closed yet")]
+    EntryAccountsOpen,
 }
 
 #[cfg(test)]
@@ -222,6 +228,9 @@ mod tests {
         RaffleError::ClaimWindowOpen,
         RaffleError::CloseTooEarly,
         RaffleError::EmptyClose,
+        RaffleError::RaffleNotOver,
+        RaffleError::PrizeInEscrow,
+        RaffleError::EntryAccountsOpen,
     ];
 
     #[test]
@@ -275,5 +284,7 @@ mod tests {
         assert_eq!(u32::from(RaffleError::ClaimWindowOpen), 6065);
         assert_eq!(u32::from(RaffleError::CloseTooEarly), 6066);
         assert_eq!(u32::from(RaffleError::EmptyClose), 6067);
+        assert_eq!(u32::from(RaffleError::RaffleNotOver), 6068);
+        assert_eq!(u32::from(RaffleError::EntryAccountsOpen), 6070);
     }
 }

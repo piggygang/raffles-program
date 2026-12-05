@@ -5,7 +5,7 @@
 | Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
-| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request and for each later one, `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner, and `RaffleCancelled` by `cancel_raffle`. `PrizeClaimed` is emitted by the two claims of a prize, and `PrizeReclaimed` by the two reclaims, and `EntryAccountsClosed` by `close_entry_accounts`, with the positions and the receipts it closed (section 7). `RaffleClosed` lands with `close_raffle` (PIG-153). |
+| Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request and for each later one, `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner, and `RaffleCancelled` by `cancel_raffle`. `PrizeClaimed` is emitted by the two claims of a prize, and `PrizeReclaimed` by the two reclaims, and `EntryAccountsClosed` by `close_entry_accounts`, with the positions and the receipts it closed (section 7). `RaffleClosed` is emitted by `close_raffle` and `close_core_raffle`, once a raffle is closed. |
 | Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
 
 ## Summary
@@ -59,7 +59,7 @@ The program emits events with Anchor's `emit_cpi!`: it invokes itself, and the e
 | `PrizeReclaimed` | `bb51f4223f007ad8` | `reclaim_prize`, and `reclaim_core_prize` for a Core prize | Settled, or still Cancelled: its `state` says which |
 | `RaffleCancelled` | `7b53fe7f35f49f66` | `cancel_raffle`, the break-glass cancel included | Cancelled |
 | `EntryAccountsClosed` | `99bd445f47abae2e` | `close_entry_accounts` | As before: Settled, Cancelled, or Drawn past the backstop |
-| `RaffleClosed` | `942fccf61b6f7631` | `close_raffle` | Gone: the account is closed |
+| `RaffleClosed` | `942fccf61b6f7631` | `close_raffle`, and `close_core_raffle` for a Core prize | Gone: the account is closed |
 
 A discriminator is the first 8 bytes of `sha256("event:<name>")`, so it never changes while the name doesn't.
 
@@ -307,7 +307,7 @@ Borsh, little-endian, like the accounts. Offsets count from the start of the eve
 
 ### RaffleClosed
 
-`close_raffle` closed the Raffle, its draw-fee vault and its token escrow.
+`close_raffle` closed the Raffle, its draw-fee vault and its token escrow, or `close_core_raffle` the Raffle and its vault for a Core prize. Every lamport they held went to `creator`.
 
 | Offset | Field | Type | Bytes | Notes |
 | ---: | --- | --- | ---: | --- |
@@ -344,6 +344,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 
 - **A cancel.** `RaffleCancelled` says that the raffle is Cancelled, which authority cancelled it and why. Its `cancel_reason` is `DrawStuck` exactly for the break-glass cancel, whose raffle had a `DrawRequested`. Its entries are void from then on, and it has no `WinnerDrawn`.
 - **Rent.** `EntryAccountsClosed` names every position and receipt that closed. Each one's rent went to its wallet: a position's to its own, a receipt's to the wallet of the `EntriesClaimed` that entered the NFT.
+- **A close.** `RaffleClosed` says that the raffle's account is gone, with its vault and a token's escrow, and that every lamport of them went to its `creator`. From then on its events are all that is left of it, and `RaffleCreated` has what never changed.
 - **Config and registries.** Their events say that something changed and what the change log should show. The live values are read from the accounts: an add and a remove in one slot can't be ordered (architecture §3b).
 - **An event is applied once.** Its identity is its transaction's signature and its `event_index` (section 1). A reader that gets an event again, from a replay or a second source, drops it: adding a claim's range and receipts a second time would count them twice.
 - **Events can arrive in any order, and their fields are of two kinds.**
@@ -414,7 +415,10 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - `open_entry_accounts` is the raffle's count after the close: what `close_raffle` waits to see at zero. Each account's rent went to the wallet that it named (section 5).
   - The raffle is as before: Settled, Cancelled, or Drawn past its backstop. No field of the event says which, and none needs to: a close changes no state.
   - A close that fails emits nothing: every account it named stays open, with its rent.
-- **`close_raffle` (PIG-153).** If it gets a way to return lamports that reach the vault after the close, that instruction needs an event of its own.
+- **`close_raffle` and `close_core_raffle` (PIG-153).** Landed. One event for both, emitted once the Raffle is closed ([instructions](instructions.md), section 3).
+  - `creator` is the raffle's own `creator`, where every lamport of the Raffle, its vault and a token's escrow went. The event names neither the lamports nor the tokens burned: the transaction's balances have both.
+  - A raffle has one at the most: its account is gone after it, and a second close fails. A close that fails emits nothing: the raffle stays as it was.
+  - Nothing returns what an answer of ORAO's brings the vault's address after the close ([instructions](instructions.md), section 8). An instruction that one day does needs an event of its own.
 - **The indexer (PIG-119, PIG-78).** Section 1 for finding an event, section 5 for folding them, and the layouts here or the release's Rust client ([releases](releases.md)).
 - **The IDL (PIG-117).** An event is in the IDL from the moment it is declared, whether or not an instruction emits it. An account is there only once an instruction names it ([account model](account-model.md), section 9).
 

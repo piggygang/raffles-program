@@ -908,6 +908,103 @@
       "args": []
     },
     {
+      "name": "close_core_raffle",
+      "docs": [
+        "`close_raffle` for a raffle whose prize is a Metaplex Core asset,",
+        "which has no escrow account: the Raffle and its vault close, and the",
+        "creator has every lamport of both. The asset has to have left the",
+        "Raffle, which nothing could sign it out of once it is closed."
+      ],
+      "discriminator": [
+        221,
+        232,
+        183,
+        240,
+        157,
+        43,
+        70,
+        35
+      ],
+      "accounts": [
+        {
+          "name": "raffle",
+          "docs": [
+            "The raffle to close, closed here. Its seeds are its own creator and",
+            "nonce, so the account is a raffle at the address its create gave it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  102,
+                  102,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle.creator",
+                "account": "Raffle"
+              },
+              {
+                "kind": "account",
+                "path": "raffle.nonce",
+                "account": "Raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "docs": [
+            "The raffle's creator, where every lamport of the close goes."
+          ],
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "The raffle's draw-fee vault, emptied here."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "close_entry_accounts",
       "docs": [
         "Closes a batch of a raffle's entry accounts, positions and receipts,",
@@ -966,6 +1063,215 @@
               }
             ]
           }
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_raffle",
+      "docs": [
+        "Closes a raffle whose prize is a token, with its escrow and its",
+        "draw-fee vault, and pays every lamport the three hold to the raffle's",
+        "creator, and to no other account: their rent, what the draw left of",
+        "the fee, and what anyone sent them. Anyone can, also while the program",
+        "is paused: once the raffle is Settled or Cancelled, its prize has left",
+        "escrow, and its entry accounts are closed.",
+        "",
+        "Tokens that the escrow still holds, which somebody sent it after the",
+        "prize left, are burned: the Token program closes no account that holds",
+        "some. The raffle's address is free again."
+      ],
+      "discriminator": [
+        220,
+        129,
+        128,
+        51,
+        70,
+        66,
+        209,
+        124
+      ],
+      "accounts": [
+        {
+          "name": "raffle",
+          "docs": [
+            "The raffle to close, closed here. Its seeds are its own creator and",
+            "nonce, so the account is a raffle at the address its create gave it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  102,
+                  102,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle.creator",
+                "account": "Raffle"
+              },
+              {
+                "kind": "account",
+                "path": "raffle.nonce",
+                "account": "Raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "docs": [
+            "The raffle's creator, where every lamport of the close goes."
+          ],
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "The raffle's draw-fee vault, emptied here."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raffle"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_mint",
+          "docs": [
+            "The prize: the mint the raffle names. What the escrow still holds of",
+            "it is burned."
+          ],
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "docs": [
+            "The escrow: the Raffle's associated token account for the prize,",
+            "closed here."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "raffle"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  6,
+                  221,
+                  246,
+                  225,
+                  215,
+                  101,
+                  161,
+                  147,
+                  217,
+                  203,
+                  225,
+                  70,
+                  206,
+                  235,
+                  121,
+                  172,
+                  28,
+                  180,
+                  133,
+                  237,
+                  95,
+                  91,
+                  55,
+                  145,
+                  58,
+                  140,
+                  245,
+                  133,
+                  126,
+                  255,
+                  0,
+                  169
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "prize_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         },
         {
           "name": "event_authority"
@@ -3313,6 +3619,21 @@
       "code": 6067,
       "name": "EmptyClose",
       "msg": "the close names no entry account"
+    },
+    {
+      "code": 6068,
+      "name": "RaffleNotOver",
+      "msg": "the raffle can't close before it is settled or cancelled"
+    },
+    {
+      "code": 6069,
+      "name": "PrizeInEscrow",
+      "msg": "the prize hasn't left escrow yet"
+    },
+    {
+      "code": 6070,
+      "name": "EntryAccountsOpen",
+      "msg": "the raffle has entry accounts that aren't closed yet"
     }
   ],
   "types": [
@@ -4297,9 +4618,10 @@
       "docs": [
         "One raffle, at `[RAFFLE_SEED, creator, nonce]`.",
         "",
-        "The creator pays its rent and gets it back from `close_raffle`. The Raffle",
-        "PDA is also the escrow's authority: it signs the prize out to the winner,",
-        "or back to the creator, and to nobody else."
+        "The creator pays its rent and gets it back from `close_raffle`, or",
+        "`close_core_raffle` for a Core prize. The Raffle PDA is also the escrow's",
+        "authority: it signs the prize out to the winner, or back to the creator,",
+        "and to nobody else."
       ],
       "type": {
         "kind": "struct",
@@ -4359,8 +4681,8 @@
             "name": "prize_out",
             "docs": [
               "Set once the prize has left escrow, by `claim_prize` or",
-              "`reclaim_prize`. `close_raffle` requires it: nothing could sign a Core",
-              "asset out of a closed Raffle (spec D22)."
+              "`reclaim_prize`. The closes of the raffle require it: nothing could",
+              "sign a Core asset out of a closed Raffle (spec D22)."
             ],
             "type": "bool"
           },
@@ -4404,9 +4726,9 @@
           {
             "name": "open_entry_accounts",
             "docs": [
-              "`EntryPosition`s and `EntryReceipt`s that aren't closed yet.",
-              "`close_raffle` requires zero: closing one needs this account (spec",
-              "E-S9)."
+              "`EntryPosition`s and `EntryReceipt`s that aren't closed yet. The",
+              "closes of the raffle require zero: closing one needs this account",
+              "(spec E-S9)."
             ],
             "type": "u32"
           },
@@ -4609,9 +4931,10 @@
     {
       "name": "RaffleClosed",
       "docs": [
-        "`close_raffle` closed the Raffle, its draw-fee vault and its token escrow.",
-        "Its address is free again: a later `RaffleCreated` there is another",
-        "raffle."
+        "`close_raffle` closed the Raffle, its draw-fee vault and its token escrow,",
+        "or `close_core_raffle` the Raffle and its vault, and every lamport they",
+        "held went to `creator`. Its address is free again: a later `RaffleCreated`",
+        "there is another raffle."
       ],
       "type": {
         "kind": "struct",
@@ -4622,6 +4945,9 @@
           },
           {
             "name": "creator",
+            "docs": [
+              "Where the rent and the rest of the draw fee went."
+            ],
             "type": "pubkey"
           }
         ]

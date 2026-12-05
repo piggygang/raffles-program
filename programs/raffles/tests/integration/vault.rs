@@ -12,7 +12,8 @@ use {
     crate::{
         harness::{
             accept_authority, allowlist_add, allowlist_remove, cancel_raffle,
-            cancel_raffle_accounts, create_core_raffle, create_core_raffle_accounts, create_raffle,
+            cancel_raffle_accounts, close_core_raffle, close_core_raffle_accounts, close_raffle,
+            close_raffle_accounts, create_core_raffle, create_core_raffle_accounts, create_raffle,
             create_raffle_accounts, creator_add, creator_remove, decode_event, grouped,
             init_config, label, longest_terms, reclaim_core_prize, reclaim_core_prize_accounts,
             reclaim_prize, reclaim_prize_accounts, set_authority, settings, terms, update_config,
@@ -31,7 +32,7 @@ use {
         events::{
             AuthorityAccepted, AuthorityProposed, ConfigInitialized, ConfigUpdated, CreatorAdded,
             CreatorRemoved, PrizeAllowlisted, PrizeDelisted, PrizeReclaimed, RaffleCancelled,
-            RaffleCreated,
+            RaffleClosed, RaffleCreated,
         },
         state::{
             CancelReason, Config, ConfigUpdate, Creation, CreatorEntry, EscrowKind, PrizeEntry,
@@ -850,13 +851,15 @@ fn a_vault_cancels_a_partners_raffle() {
     assert_eq!(test.tokens(&accounts.escrow), 1);
 }
 
-/// Spec D21: a DAO Drop's prize comes back without a proposal. Nobody enters
-/// the vault's raffle of a token, nor its raffle of a pig, and once they end
-/// a stranger returns each prize to the vault: a reclaim is anyone's to ask
-/// for, and pays only the raffle's creator. The vault signs nothing, and its
-/// members approve nothing.
+/// Spec D21, E-S9: a DAO Drop's prize comes back without a proposal, and so
+/// does its rent. Nobody enters the vault's raffle of a token, nor its raffle
+/// of a pig, and once they end a stranger returns each prize to the vault: a
+/// reclaim is anyone's to ask for, and pays only the raffle's creator. Then
+/// anyone closes both raffles, and the vault has back every lamport of their
+/// Raffles, of the token's escrow and of their draw-fee vaults. The vault
+/// signs nothing, and its members approve nothing.
 #[test]
-fn a_dao_drops_prize_comes_back_to_the_vault_without_a_proposal() {
+fn a_dao_drops_prize_and_rent_come_back_to_the_vault_without_a_proposal() {
     let (mut test, vault) = handed_over();
     let prize = nft(&mut test);
     give(&mut test, prize, vault.address, 1);
@@ -919,6 +922,39 @@ fn a_dao_drops_prize_comes_back_to_the_vault_without_a_proposal() {
             (RaffleState::Settled, true)
         );
     }
+
+    // Anyone closes both, and the vault has every lamport of them.
+    let raffles = [token_raffle.raffle, pig_raffle.raffle];
+    let held = test.lamports(&token_raffle.escrow)
+        + raffles
+            .iter()
+            .map(|raffle| test.lamports(raffle) + test.lamports(&pda::vault(raffle).0))
+            .sum::<u64>();
+    let before = test.lamports(&vault.address);
+    let closes = [
+        close_raffle(&close_raffle_accounts(
+            token_raffle.raffle,
+            vault.address,
+            prize,
+        )),
+        close_core_raffle(&close_core_raffle_accounts(
+            pig_raffle.raffle,
+            vault.address,
+        )),
+    ];
+    for (close, raffle) in closes.into_iter().zip(raffles) {
+        let sent = test.send(&[close], &[]);
+        assert_eq!(
+            sent.event::<RaffleClosed>(),
+            RaffleClosed {
+                raffle,
+                creator: vault.address,
+            }
+        );
+        assert_eq!(sent.events()[0].stack_height, 2);
+        assert!(test.raffle(&raffle).is_none());
+    }
+    assert_eq!(test.lamports(&vault.address), before + held);
 }
 
 /// What the program refuses a wallet, it refuses a vault: the members'

@@ -279,4 +279,26 @@ pub mod raffles {
     ) -> Result<()> {
         instructions::close_entry_accounts::handle_close_entry_accounts(ctx)
     }
+
+    /// Closes a raffle whose prize is a token, with its escrow and its
+    /// draw-fee vault, and pays every lamport the three hold to the raffle's
+    /// creator, and to no other account: their rent, what the draw left of
+    /// the fee, and what anyone sent them. Anyone can, also while the program
+    /// is paused: once the raffle is Settled or Cancelled, its prize has left
+    /// escrow, and its entry accounts are closed.
+    ///
+    /// Tokens that the escrow still holds, which somebody sent it after the
+    /// prize left, are burned: the Token program closes no account that holds
+    /// some. The raffle's address is free again.
+    pub fn close_raffle(ctx: Context<CloseRaffle>) -> Result<()> {
+        instructions::close_raffle::handle_close_raffle(ctx)
+    }
+
+    /// `close_raffle` for a raffle whose prize is a Metaplex Core asset,
+    /// which has no escrow account: the Raffle and its vault close, and the
+    /// creator has every lamport of both. The asset has to have left the
+    /// Raffle, which nothing could sign it out of once it is closed.
+    pub fn close_core_raffle(ctx: Context<CloseCoreRaffle>) -> Result<()> {
+        instructions::close_core_raffle::handle_close_core_raffle(ctx)
+    }
 }
