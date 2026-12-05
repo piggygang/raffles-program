@@ -1,27 +1,709 @@
 # PiggyGang Raffles program
 
-The Anchor program behind PiggyGang Raffles: escrowed prizes, free per-NFT entries for Piggy holders, an ORAO VRF draw, and settlement with rent refunds. It is the only source of truth for raffle state; the indexer, the crank and the frontend all read from it. The product spec and the system architecture live in `docs/` of [piggygang/raffles](https://github.com/piggygang/raffles).
+Free raffles for Piggy holders, on Solana. A creator escrows a prize, holders enter with the Piggies in their wallets, [ORAO VRF](https://github.com/orao-network/solana-vrf) draws the winner, and every lamport of rent goes back to whoever paid it.
 
-So far the program has its account model, its events, and twenty-one instructions. Eight are the authority's, for the config, its authority and the two registries: `init_config`, `update_config`, `set_authority` and `accept_authority`, then `creator_add`, `creator_remove`, `allowlist_add` and `allowlist_remove`. The ninth is `create_raffle` (PIG-85, PIG-141): it checks the creator and the prize against the registries, holds the raffle's terms to the config, escrows the prize, copies the config's rules onto the raffle and puts the draw fee into the raffle's vault. The tenth is `create_core_raffle` (PIG-142), which does the same for a Metaplex Core asset: the Raffle itself comes to own it, and an asset that someone else could still move, burn or freeze there is refused. The eleventh is `claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145): it proves that each NFT of a claim is a Piggy by the raffle's own membership rule, a Token Metadata NFT or a Metaplex Core asset, and that the wallet holds it and controls it alone. For a Core asset that is what the asset's own plugins say: a claim doesn't read its collection, whose own plugins the authority vouches for with the rule. Each NFT it proves is an entry. It gets a receipt, so it enters a raffle once, whoever holds it afterwards, and the wallet's position holds the entries' indexes and counts them against the raffle's cap. A wallet that has entered an NFT of each of the three collections has the Full Gang set, and the raffle's bonus on top of the cap, once: a wallet at its cap still completes the set, with NFTs that are no entries of their own. A raffle's creator can't enter it. The twelfth is `request_draw` (PIG-83): anyone sends it once a raffle has ended with an entry. It asks ORAO VRF for the randomness that the winner is drawn from, with a seed of the raffle's own that nobody could know ahead, has the raffle's vault pay for it, and moves the raffle to Drawing. Where ORAO hasn't answered by the retry timeout, anyone sends it again, with a new seed (PIG-152). The thirteenth is `fulfill_draw` (PIG-146): once ORAO has answered, anyone sends it with the entry position that holds the winning entry, and the raffle is Drawn with its winner. The fourteenth is `cancel_raffle` (PIG-152): the authority cancels a raffle before its draw is requested, with a reason that the raffle keeps, and seven days after the request it cancels a raffle whose draw is stuck, while ORAO hasn't answered. The next four take a prize out of escrow (PIG-82). `claim_prize` pays a token to the raffle's winner, within 30 days of the draw. `reclaim_prize` returns it to the raffle's creator, and to nobody else, once the raffle has ended without an entry, its winner's claim window has closed, or it is cancelled: anyone can ask for that, the crank among them. `claim_core_prize` and `reclaim_core_prize` do the same for a Metaplex Core asset. Then comes `close_entry_accounts` (PIG-147): anyone sends it once a raffle is settled or cancelled, or once a raffle whose prize can't move has reached its backstop, 60 days after its draw. It closes the raffle's positions and receipts, and returns each one's rent to the wallet that paid it, and to no other. The last two are `close_raffle` and `close_core_raffle` (PIG-153), for a raffle of a token and one of a Core asset: anyone sends one once a raffle is settled or cancelled, its prize is out and its entry accounts are closed. It closes the raffle, with its escrow and its vault, and returns every lamport they hold to the raffle's creator, and to no other: their rent and what the draw left of the fee. Tokens that somebody sent the escrow after the prize left are burned. So a raffle takes entries, has its winner drawn and its prize claimed or returned, or is cancelled, its entrants have their rent back, and its creator has back everything it fronted but what the draw cost. The repo is Rust: the program, its tests and their harness. The one exception is the TypeScript client in `clients/ts`, which CI generates from the IDL.
+This repository is the Anchor program behind PiggyGang Raffles. It is the only source of truth for raffle state: the indexer, the crank and the app all read from it. The product spec and the system architecture live in `docs/` of [piggygang/raffles](https://github.com/piggygang/raffles).
 
-[docs/account-model.md](docs/account-model.md) has every account's layout, size and rent, the addresses they live at, and the raffle state machine (PIG-86).
-
-[docs/events.md](docs/events.md) has every event's layout, and how the program emits them: as inner instructions, not log lines (PIG-117).
-
-[docs/instructions.md](docs/instructions.md) has every instruction: its accounts and arguments, what it checks, the errors, the pause, how the authority moves from the deployer's key to a Squads vault (PIG-81), how the Creator Registry and the Prize Allowlist are kept (PIG-140), how a raffle is created on them, on what terms and at what cost (PIG-85, PIG-141), how a Core asset becomes a prize (PIG-142), how a claim proves its NFTs and enters them (PIG-84, PIG-143, PIG-144), how a draw is requested and paid for (PIG-83) and asked for again (PIG-152), how its winner is recorded (PIG-146), how the authority cancels a raffle (PIG-152), how a prize leaves escrow, to its winner or back to its creator (PIG-82), and how a raffle's entry accounts close, with their rent back to the wallets that paid it (PIG-147).
-
-[docs/releases.md](docs/releases.md) has how the program's interface is released and consumed (PIG-117): the IDL, a TypeScript client and a Rust client per tag, `deployments.json`, which says what each cluster runs, and the one line with which the indexer, raffles-services and the app pin a release.
-
-The PIG-114 spike, `programs/vrf-spike` with its devnet driver `spikes/vrf-driver`, tried ORAO VRF on devnet. It went with PIG-146, once `request_draw` and `fulfill_draw` were whole in the raffles program, and before its end-to-end devnet run: a draw of the raffles program on devnet takes its place. Its findings are in [docs/spikes/pig-114-vrf-on-devnet.md](docs/spikes/pig-114-vrf-on-devnet.md), and the `draw` tests measure the real instructions.
-
-`scripts/fixtures` builds devnet stand-ins for the Piggy collections, prize assets and test wallets, with mainnet's on-chain structure (PIG-115). See [scripts/fixtures/README.md](scripts/fixtures/README.md).
-
-The PIG-133 spike, `programs/claim-spike`, measured `claim_entries`' holder proofs and receipts on LiteSVM for transaction size and compute units. It went with PIG-145, once the real claim was whole. Its findings are in [docs/spikes/pig-133-claim-entries-budget.md](docs/spikes/pig-133-claim-entries-budget.md), and the `claim` tests measure the real claim.
-
-| Cluster | Program ID |
+|  |  |
 | --- | --- |
-| devnet | `RAFA9shRkA8Q9h2bSzCHGtaXNTE39yHV8DtxdguSsYM` |
-| mainnet | gets its own program ID at launch |
+| Program ID | `RAFA9shRkA8Q9h2bSzCHGtaXNTE39yHV8DtxdguSsYM` on devnet. Mainnet gets its own ID at launch. |
+| Framework | Anchor 1.2.2 on the Solana 3 crates, tested in-process on LiteSVM |
+| Randomness | ORAO VRF, never a slot hash or a blockhash |
+| NFTs | Metaplex Token Metadata and Metaplex Core, as entries and as prizes |
+| Interface | [`idls/raffles.json`](idls/raffles.json), with a [Rust client](clients/rust) and a [TypeScript client](clients/ts) generated from it |
+| Status | All 21 instructions have landed. No release is tagged and `deployments.json` records no deployment yet: `v0.1.0` and the first devnet deploy come with PIG-155. |
+
+## Contents
+
+- [Quick start](#quick-start)
+- [How a raffle works](#how-a-raffle-works)
+- [Instructions](#instructions)
+- [Accounts and addresses](#accounts-and-addresses)
+- [Using the program from a client](#using-the-program-from-a-client): [TypeScript](#typescript) and [Rust](#rust)
+- [Events](#events)
+- [Errors](#errors)
+- [Fairness](#fairness)
+- [Toolchain](#toolchain), [Build](#build) and [Test](#test)
+- [Changing the program](#changing-the-program)
+- [CI](#ci)
+- [Releases](#releases)
+- [Deploy to devnet](#deploy-to-devnet)
+- [Keys](#keys)
+- [Dependencies](#dependencies)
+- [Layout](#layout)
+- [Further reading](#further-reading)
+
+## Quick start
+
+You need the [toolchain](#toolchain): Anchor 1.2.2, Agave 4.1.2 and Rust 1.95.0.
+
+```sh
+git clone https://github.com/piggygang/raffles-program
+cd raffles-program
+anchor build --ignore-keys   # target/deploy/raffles.so and target/idl/raffles.json
+cargo test                   # the LiteSVM suite: no validator, no network
+```
+
+Always pass `--ignore-keys`, and never run `anchor keys sync` or `anchor deploy`. [Build](#build) explains why.
+
+## How a raffle works
+
+| Role | Who | What they do |
+| --- | --- | --- |
+| Authority | `Config.authority`: the deployer's key at first, a Squads v4 vault on mainnet | Sets the rules, keeps the Creator Registry and the Prize Allowlist, pauses, cancels |
+| Creator | The authority, or a wallet in the Creator Registry | Puts up an allowlisted prize, and pays the raffle's rent and its draw fee |
+| Entrant | Any wallet that holds Piggies, except the raffle's creator | Enters each Piggy for free, and fronts rent that comes back in full |
+| Anyone | Usually the crank | Requests the draw, records the winner, returns prizes and closes accounts |
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active: create_raffle
+    Active --> Active: claim_entries, until end_ts
+    Active --> Drawing: request_draw, once ended with entries
+    Active --> Settled: reclaim_prize, once ended without entries
+    Active --> Cancelled: cancel_raffle, before the draw
+    Drawing --> Drawing: request_draw again, after 750 slots unanswered
+    Drawing --> Drawn: fulfill_draw
+    Drawing --> Cancelled: cancel_raffle, after 7 days stuck
+    Drawn --> Settled: claim_prize within 30 days, or reclaim_prize after
+    Settled --> [*]: close_entry_accounts, then close_raffle
+    Cancelled --> [*]: reclaim_prize, close_entry_accounts, then close_raffle
+```
+
+A Metaplex Core prize uses the `core` twins: `create_core_raffle`, `claim_core_prize`, `reclaim_core_prize` and `close_core_raffle`. [docs/account-model.md](docs/account-model.md), section 7, has the full state machine.
+
+1. **Create.** The creator calls `create_raffle` for an SPL token prize, an NFT or an amount of a fungible token, or `create_core_raffle` for a Core asset. An entry of the Prize Allowlist has to admit the prize. The prize goes into escrow: a token into the Raffle PDA's associated token account, and a Core asset to the Raffle PDA as its new owner. The draw fee goes into the raffle's vault. The raffle copies `Config`'s membership rules, bonus and duration bounds, so no later change of `Config` reaches it.
+2. **Enter.** Until `end_ts`, a holder calls `claim_entries` with a batch of NFTs. Each one has to be a Piggy by one of the raffle's three membership rules, held by the signer, and neither frozen nor delegated: a listed or staked NFT doesn't count. Each gets an `EntryReceipt`, so it enters the raffle once, whoever holds it later, and adds one entry to the wallet's `EntryPosition`, up to the raffle's cap. A wallet that enters an NFT under each of the three rules gets the Full Gang bonus, once.
+3. **Draw.** Once the raffle has ended, anyone calls `request_draw`: the vault pays ORAO for randomness, and the entries are final. When ORAO's authorities have answered, usually within seconds, anyone calls `fulfill_draw` with the position that holds the winning entry. If ORAO leaves a request unanswered for 750 slots, anyone asks again. If it stays unanswered for 7 days, the authority can cancel the raffle as stuck.
+4. **Settle.** The winner calls `claim_prize` within 30 days of the draw. After that, or when the raffle ended without entries or was cancelled, anyone can call `reclaim_prize`. The prize goes back to the creator, and to nobody else.
+5. **Close.** Once the raffle is settled or cancelled, anyone calls `close_entry_accounts`, which refunds each position's and receipt's rent to the wallet that paid it. Then anyone calls `close_raffle`, which burns any non-native tokens the escrow still holds, then pays the lamports of the Raffle, its escrow and its vault to the creator. If a prize can't move, its raffle's entry accounts can still close 60 days after the draw.
+
+### Numbers
+
+The cap, the bonus and the raffle length are `Config` settings, shown at the spec's values. The timers are constants, so they never change under a running raffle. SOL amounts are at today's rent, 5,080 lamports a byte.
+
+| What | Value | Set by |
+| --- | --- | --- |
+| Entries per wallet | 1 to 10 per raffle, chosen by the creator | `RaffleTerms.entry_cap`, at most `Config.entry_cap`, which is at most 10 |
+| Full Gang bonus | 3 more entries, once per wallet: 13 entries at the most | `Config.full_gang_bonus` |
+| Raffle length | 1 hour to 30 days | `Config.min_duration` and `Config.max_duration` |
+| Claim window | 30 days from the draw | `CLAIM_WINDOW_SECS` |
+| Entry-account backstop | 30 days after the claim window closes | `CLOSE_GRACE_SECS` |
+| Draw retry | 750 slots, about 5 minutes | `VRF_RETRY_TIMEOUT_SLOTS` |
+| Break-glass cancel | 7 days after the first draw request | `BREAK_GLASS_DELAY_SECS` |
+| Draw fee | 0.0155 SOL, paid at create: enough for three randomness requests | `Raffle::draw_fee` |
+| An entrant's rent | 0.0025 SOL for a first NFT, 0.0012 SOL for each one after it, all refunded | [Account model](docs/account-model.md), section 3 |
+| A creator's outlay | 0.0215 SOL with a token prize, 0.0200 SOL with a Core prize, rent and draw fee | The same |
+| What a draw costs the creator | 0.0018 SOL on mainnet when ORAO answers the first request: its fee and the rent its request account keeps | The same. The close returns the rest. |
+
+## Instructions
+
+There are 21 instructions. "Nobody" means that no account signs, and whoever pays the transaction fee can send it.
+
+| Step | Instruction | Signer | What it does |
+| --- | --- | --- | --- |
+| Admin | `init_config` | The program's upgrade authority | Creates `Config`, the settings singleton |
+| | `update_config` | Authority | Changes only the settings it names, the pause flag included |
+| | `set_authority`, `accept_authority` | Authority, then the new authority | Hands the authority over in two steps |
+| | `creator_add`, `creator_remove` | Authority | Adds a wallet to the Creator Registry, or removes it |
+| | `allowlist_add`, `allowlist_remove` | Authority | Allows prizes from a certified collection, a mint or a Core collection, or stops allowing them |
+| Create | `create_raffle` | Creator | Creates a raffle with an SPL token prize, escrows the prize and funds the draw |
+| | `create_core_raffle` | Creator | The same with a Metaplex Core asset |
+| Enter | `claim_entries` | Entrant | Enters a batch of the signer's NFTs |
+| Draw | `request_draw` | Nobody | Asks ORAO for randomness, and asks again after the retry timeout |
+| | `fulfill_draw` | Nobody | Records the winner from ORAO's answer |
+| | `cancel_raffle` | Authority | Cancels a raffle before its draw, or after 7 days stuck in it |
+| Settle | `claim_prize`, `claim_core_prize` | Winner | Pays the prize to the winner within the claim window |
+| | `reclaim_prize`, `reclaim_core_prize` | Anyone | Returns the prize to the creator |
+| Close | `close_entry_accounts` | Nobody | Closes positions and receipts, and refunds each one's rent to its wallet |
+| | `close_raffle`, `close_core_raffle` | Nobody | Closes the raffle, its escrow and its vault, and pays every lamport to the creator |
+
+- **A pause** blocks the two creates, `claim_entries` and `request_draw`. Everything that pays out or refunds stays open, and so do the authority's instructions and `fulfill_draw`: a pause never holds back a prize, a refund or a winner.
+- **Every instruction emits one event** with `emit_cpi!`, so every account list ends with the event authority and the program.
+- **An optional account that you leave out** is the program's own address in its place, as Anchor expects. Both clients fill it in.
+- **Some instructions take more accounts than the IDL lists.** `claim_entries` takes each NFT's accounts and its receipt. `close_entry_accounts` takes each entry account and its wallet. The claim and reclaim of a Core prize take the account of any oracle that mpl-core's transfer needs. The examples below show how to append them.
+- **Only the program's upgrade authority can run `init_config`.** The program reads that authority from its ProgramData account, so nobody can create the config ahead of the team after a deploy.
+
+[docs/instructions.md](docs/instructions.md) has each instruction's accounts, its checks in the order it makes them, and its errors.
+
+## Accounts and addresses
+
+| Account | Seeds | Bytes | Rent, lamports | Paid by, and refunded to |
+| --- | --- | ---: | ---: | --- |
+| `Config` | `"config"` | 373 | 2,545,080 | The upgrade authority. Never closed. |
+| `CreatorEntry` | `"creator"`, wallet | 113 | 1,224,280 | The authority |
+| `PrizeEntry` | `"prize"`, kind, address | 82 | 1,066,800 | The authority |
+| `Raffle` | `"raffle"`, creator, nonce | 753 | 4,475,480 | The creator |
+| Draw-fee vault | `"vault"`, raffle | 0 | 650,240 | The creator |
+| Token escrow | The Raffle's associated token account for the prize mint | 165 | 1,488,440 | The creator |
+| `EntryPosition` | `"position"`, raffle, wallet | 132 | 1,320,800 | The wallet |
+| `EntryReceipt` | `"receipt"`, raffle, NFT | 105 | 1,183,640 | The wallet |
+
+- **`nonce`** is a `u64` that the creator picks, little-endian in the seed. A raffle's address is known before the raffle exists, so its rules document can name it. A nonce is free again once its raffle is closed.
+- **`kind`** is one byte, a `PrizeKind`. **The NFT** in a receipt's seeds is a Token Metadata mint, or a Core asset's address.
+- **`Config`** is always at `AreDz3k5FfTvLpjN3dV2kjyGqTiWc8EJKf6bjVmpsrqU`, and the event authority at `3f6dc3nyP4ZooeA8GZcwSp1XnCHenMUR6XJjieozXaBC`.
+- **The vault** is a system account with no data: through the system program, only such an account can pay ORAO. **The escrow** belongs to the Raffle PDA, which signs every payout. A Core prize has no escrow account, because the Raffle PDA owns the asset.
+- **Rent** is at 5,080 lamports a byte, devnet's and mainnet's rate today. The program reads the Rent sysvar, and assumes no figure.
+
+The IDL types these fields as `u8`. Their values never change:
+
+| Field | Values |
+| --- | --- |
+| `Raffle.state` | 0 `Active`, 1 `Drawing`, 2 `Drawn`, 3 `Settled`, 4 `Cancelled` |
+| `Raffle.escrow_kind` | 0 `Token`, 1 `Core` |
+| `Raffle.cancel_reason` | 0 `NotCancelled`, 1 `PrizeDefect`, 2 `RulesDefect`, 3 `EntriesCompromised`, 4 `DrawStuck`, 255 `Other` |
+| `MembershipRule.kind` | 0 `TmCreator`, 1 `CoreCollection` |
+| `PrizeEntry.kind` | 0 `Collection`, 1 `Mint`, 2 `CoreCollection` |
+
+**Finding accounts.** Positions and receipts both start with `bump`, `raffle` and `wallet`. A `memcmp` on the raffle at offset 9 finds a raffle's entry accounts, and one on the wallet at offset 41 finds a wallet's. Add the discriminator at offset 0 to pick one kind: `91b102f4ffdb9c77` for `EntryPosition` and `02cdbff20c47871d` for `EntryReceipt`. `EntryReceipt` isn't in the IDL, because no instruction names it among its own accounts: [docs/account-model.md](docs/account-model.md), section 4, has its layout, and both clients derive its address.
+
+## Using the program from a client
+
+Both clients are generated from the IDL of record, `idls/raffles.json`, at one release, so neither can describe an interface other than its release's.
+
+| | Rust: `raffles-client` | TypeScript: `@piggygang/raffles-client` |
+| --- | --- | --- |
+| Made by | `declare_program!` over the IDL | [Codama](https://github.com/codama-idl/codama), for [`@solana/kit`](https://github.com/anza-xyz/kit) 8.5 or later |
+| Instructions | `client::accounts::*` and `client::args::*` | `get*Instruction`, and `get*InstructionAsync`, which derives every address the IDL can |
+| Addresses | `pda::*`, those under other programs included | `find*Pda` and `findVrfRequestPda` |
+| Accounts | `accounts::*`, with `AccountDeserialize` | `fetch*`, `fetchMaybe*` and `decode*` |
+| Events | `read_event`, into `parsers::Event` | `getEventData`, `identifyRafflesEvent` and `parse*Event` |
+| Errors | `error::RafflesError` | `isRafflesError`, `getRafflesErrorMessage` and `RAFFLES_ERROR__*` |
+| The draw | `draw_seed` and `winner_index` | `getDrawSeed` and `getWinnerIndex` |
+
+Pin a release, and bump the pin to move to another:
+
+```toml
+[dependencies]
+# Add `default-features = false` for the IDL alone, with no dependency.
+raffles-client = { git = "https://github.com/piggygang/raffles-program", tag = "v0.1.0" }
+```
+
+```json
+{
+  "dependencies": {
+    "@piggygang/raffles-client": "https://github.com/piggygang/raffles-program/releases/download/v0.1.0/raffles-client.tgz",
+    "@solana/kit": "^8.5.0"
+  }
+}
+```
+
+- **No release is tagged yet.** Until `v0.1.0`, take the Rust client at a commit, with `rev = "<sha>"`. Take the TypeScript client from a CI run's `ts-client` artifact, or pack it yourself: `cd clients/ts && npm ci --ignore-scripts && npm run build && npm pack --ignore-scripts`.
+- **The Rust client builds on Rust 1.90,** and re-exports its `anchor_lang`, so you need no Anchor of your own.
+- **The TypeScript client is ES modules only.** It needs neither `@solana/web3.js` nor a `Buffer` polyfill.
+- **Set a compute-unit limit** on each transaction: what a simulation used, plus 10%. The priority fee is charged on the limit.
+
+[docs/releases.md](docs/releases.md) has the rest, the drift check among it.
+
+### TypeScript
+
+#### Read a raffle
+
+```ts
+import { createSolanaRpc } from "@solana/kit";
+import {
+  fetchMaybeEntryPosition,
+  fetchRaffle,
+  findEntryPositionPda,
+  findRafflePda,
+} from "@piggygang/raffles-client";
+
+const rpc = createSolanaRpc("https://api.devnet.solana.com");
+
+// A raffle lives at [b"raffle", creator, nonce]: the creator picks the nonce.
+const [raffleAddress] = await findRafflePda({ creator, nonce: 42n });
+const raffle = await fetchRaffle(rpc, raffleAddress);
+const { state, endTs, totalEntries, entryCap } = raffle.data;
+
+// A wallet's entries: its position exists from its first claim on.
+const [positionAddress] = await findEntryPositionPda({ raffle: raffleAddress, wallet: walletAddress });
+const position = await fetchMaybeEntryPosition(rpc, positionAddress);
+if (position.exists) {
+  const { entriesClaimed, bonusAwarded, ranges, rangeCount } = position.data;
+  console.log(entriesClaimed, bonusAwarded, ranges.slice(0, rangeCount));
+}
+```
+
+#### Create a raffle
+
+```ts
+import { findPrizeEntryPda, getCreateRaffleInstructionAsync } from "@piggygang/raffles-client";
+
+// The Prize Allowlist entry that admits the prize. Its kind is a PrizeKind:
+// 0 a certified collection (by its collection mint), 1 one mint, 2 a Core collection.
+const [prizeEntry] = await findPrizeEntryPda({ kind: 0, address: collectionMint });
+
+const createRaffle = await getCreateRaffleInstructionAsync({
+  creator, // a TransactionSigner: Config.authority, or a wallet in the Creator Registry
+  prizeEntry,
+  prizeMint, // the prize: a classic SPL Token mint
+  creatorToken, // the creator's token account that holds it
+  nonce: 42n, // the creator's own number for the raffle: one raffle per nonce at a time
+  prizeAmount: 1n,
+  terms: {
+    endTs: BigInt(Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60), // within Config's bounds
+    entryCap: 10, // 1 to Config.entry_cap
+    fullGangBonus: 3, // has to be Config.full_gang_bonus
+    rulesHash, // sha256 of the rules document's bytes, never all zero
+    rulesUri: "ar://bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U", // 1 to 96 bytes
+    title: "Piggy Gang #4521", // 1 to 64 bytes
+    description: "Hold a Piggy, win a Piggy.", // at most 100 bytes, kept in RaffleCreated only
+  },
+});
+// The builder derives the raffle, its vault, the creator's registry entry, the
+// prize's metadata, the escrow, Config, the event authority and the programs.
+```
+
+The string limits are in bytes of UTF-8, not characters: check them before you build. A creator who has a raffle at that nonce already gets the system program's error 0, "already in use". `create_core_raffle` takes the asset and its collection in place of the mint, its metadata and the token accounts, and no `prizeAmount`.
+
+#### Enter a raffle
+
+```ts
+import { AccountRole, address, getAddressEncoder, getProgramDerivedAddress } from "@solana/kit";
+import { findEntryReceiptPda, getClaimEntriesInstructionAsync } from "@piggygang/raffles-client";
+
+// Token Metadata's account for a mint: an address under another program,
+// which the client has no function for.
+const TOKEN_METADATA = address("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
+const [metadata] = await getProgramDerivedAddress({
+  programAddress: TOKEN_METADATA,
+  seeds: ["metadata", getAddressEncoder().encode(TOKEN_METADATA), getAddressEncoder().encode(mint)],
+});
+
+// Two NFTs: a Token Metadata Piggy under the raffle's rule 0, and a Core
+// Piggy under its rule 2. One byte per NFT: its index in raffle.membershipRules.
+const claim = await getClaimEntriesInstructionAsync({
+  wallet, // a TransactionSigner: holds the NFTs, and pays the rent of what the claim creates
+  raffle: raffleAddress,
+  ruleIndexes: new Uint8Array([0, 2]),
+});
+
+// The IDL lists none of the NFTs' accounts: append them, in ruleIndexes order.
+// A Token Metadata NFT brings the wallet's token account and the mint's metadata,
+// a Core NFT brings the asset, and every NFT ends with its receipt, writable.
+const [mintReceipt] = await findEntryReceiptPda({ raffle: raffleAddress, nft: mint });
+const [assetReceipt] = await findEntryReceiptPda({ raffle: raffleAddress, nft: asset });
+const claimEntries = {
+  ...claim,
+  accounts: [
+    ...claim.accounts,
+    { address: tokenAccount, role: AccountRole.READONLY },
+    { address: metadata, role: AccountRole.READONLY },
+    { address: mintReceipt, role: AccountRole.WRITABLE },
+    { address: asset, role: AccountRole.READONLY },
+    { address: assetReceipt, role: AccountRole.WRITABLE },
+  ],
+};
+```
+
+One transaction holds 8 Token Metadata NFTs, 12 Core assets, or a mix while `400 + 100 × Token Metadata + 67 × Core` stays within 1,232 bytes. A claim enters whole or not at all: it fails if one NFT fails, or if it has more NFTs than the wallet has left under the cap. The exception is a claim that completes the Full Gang set, which may go past the cap by the NFTs that complete it.
+
+#### Request the draw
+
+```ts
+import { address, assertAccountExists, fetchEncodedAccount, getAddressDecoder, getU64Decoder } from "@solana/kit";
+import {
+  fetchRaffle,
+  findVrfRequestPda,
+  getDrawSeed,
+  getRequestDrawInstructionAsync,
+} from "@piggygang/raffles-client";
+
+// 1. A recent slot and its hash: the newest entry of the SlotHashes sysvar, whose
+//    data is a u64 count, then (slot: u64, hash: [u8; 32]) entries, newest first.
+const slotHashes = await fetchEncodedAccount(rpc, address("SysvarS1otHashes111111111111111111111111111"));
+assertAccountExists(slotHashes);
+const slot = getU64Decoder().decode(slotHashes.data, 8);
+const slotHash = slotHashes.data.slice(16, 48);
+
+// 2. ORAO's treasury: the 32 bytes at offset 40 of ORAO's network state.
+const networkState = await fetchEncodedAccount(rpc, address("5ER1oENnV4srxYdAynUfRzWeQCPQaqMiAp4VqyMbSqnK"));
+assertAccountExists(networkState);
+const vrfTreasury = getAddressDecoder().decode(networkState.data, 40);
+
+// 3. The request's seed, and ORAO's account for it. The first request is
+//    number 1. A later one is number vrfRequests + 1, and names the request it replaces.
+const raffle = await fetchRaffle(rpc, raffleAddress);
+const { vrfRequests, vrfSeed } = raffle.data;
+const seed = await getDrawSeed({ raffle: raffleAddress, request: vrfRequests + 1, slotHash });
+const [vrfRequest] = await findVrfRequestPda({ seed });
+const vrfPreviousRequest = vrfRequests > 0 ? (await findVrfRequestPda({ seed: vrfSeed }))[0] : undefined;
+
+const requestDraw = await getRequestDrawInstructionAsync({
+  raffle: raffleAddress,
+  vrfTreasury,
+  vrfRequest,
+  vrfPreviousRequest,
+  slot,
+});
+```
+
+The slot has to be among the 152 newest that SlotHashes has a hash for. Fetch the transaction's blockhash at the same moment: the slot then stays in that window for as long as the blockhash is valid. The slot's hash only keeps the seed from being known ahead of time. The winner comes from ORAO's answer, never from a hash.
+
+#### Record the winner
+
+```ts
+import {
+  type Base58EncodedBytes,
+  assertAccountExists,
+  fetchEncodedAccount,
+  getBase58Decoder,
+  parseBase64RpcAccount,
+} from "@solana/kit";
+import {
+  ENTRY_POSITION_DISCRIMINATOR,
+  RAFFLES_PROGRAM_ADDRESS,
+  decodeEntryPosition,
+  fetchRaffle,
+  findVrfRequestPda,
+  getFulfillDrawInstructionAsync,
+  getWinnerIndex,
+} from "@piggygang/raffles-client";
+
+// 1. ORAO's answer to the latest request: byte 8 is 1 once a quorum has
+//    answered, and the randomness is the 64 bytes from offset 73.
+const raffle = await fetchRaffle(rpc, raffleAddress);
+const [vrfRequest] = await findVrfRequestPda({ seed: raffle.data.vrfSeed });
+const answer = await fetchEncodedAccount(rpc, vrfRequest);
+assertAccountExists(answer);
+if (answer.data[8] !== 1) throw new Error("ORAO hasn't answered yet: try again in a few seconds");
+const winning = getWinnerIndex({ randomness: answer.data.slice(73, 137), totalEntries: raffle.data.totalEntries });
+if (winning === null) throw new Error("a raffle without entries has no draw");
+
+// 2. The position whose ranges hold the winning entry. A raffle's positions are
+//    the program's accounts with EntryPosition's discriminator and the raffle at offset 9.
+const base58 = getBase58Decoder();
+const positions = await rpc
+  .getProgramAccounts(RAFFLES_PROGRAM_ADDRESS, {
+    encoding: "base64",
+    filters: [
+      { memcmp: { offset: 0n, encoding: "base58", bytes: base58.decode(ENTRY_POSITION_DISCRIMINATOR) as Base58EncodedBytes } },
+      { memcmp: { offset: 9n, encoding: "base58", bytes: raffleAddress as string as Base58EncodedBytes } },
+    ],
+  })
+  .send();
+const winner = positions
+  .map(({ pubkey, account }) => decodeEntryPosition(parseBase64RpcAccount(pubkey, account)))
+  .find(({ data }) =>
+    data.ranges.slice(0, data.rangeCount).some(({ start, count }) => winning >= start && winning < start + count),
+  );
+if (!winner) throw new Error("no position holds the winning entry");
+
+const fulfillDraw = await getFulfillDrawInstructionAsync({
+  raffle: raffleAddress,
+  vrfRequest,
+  entryPosition: winner.address,
+});
+```
+
+The winning entry is the first 8 bytes of ORAO's randomness, as a little-endian `u64`, modulo `totalEntries`. Any other position of the raffle fails with `NotWinningPosition`, so whoever sends `fulfill_draw` has no say in the winner. An indexer can skip the scan: it knows each position's ranges from the `EntriesClaimed` events.
+
+#### Read events
+
+```ts
+import { getBase58Encoder } from "@solana/kit";
+import {
+  RAFFLES_PROGRAM_ADDRESS,
+  RafflesEvent,
+  getEventData,
+  identifyRafflesEvent,
+  parseEntriesClaimedEvent,
+  parseWinnerDrawnEvent,
+} from "@piggygang/raffles-client";
+
+const transaction = await rpc
+  .getTransaction(signature, { encoding: "json", maxSupportedTransactionVersion: 0 })
+  .send();
+// A failed transaction keeps its inner instructions, and none of them happened.
+if (!transaction?.meta || transaction.meta.err) throw new Error("no events in a failed transaction");
+
+const { meta } = transaction;
+const keys = [
+  ...transaction.transaction.message.accountKeys,
+  ...(meta.loadedAddresses?.writable ?? []),
+  ...(meta.loadedAddresses?.readonly ?? []),
+];
+for (const { instructions } of meta.innerInstructions ?? []) {
+  for (const instruction of instructions) {
+    if (keys[instruction.programIdIndex] !== RAFFLES_PROGRAM_ADDRESS) continue;
+    const data = getEventData(getBase58Encoder().encode(instruction.data));
+    if (!data) continue; // the program's own instruction under a Squads vault: no event
+
+    switch (identifyRafflesEvent(data)) {
+      case RafflesEvent.EntriesClaimed: {
+        const { wallet, range, bonusEntries, nfts } = parseEntriesClaimedEvent(data);
+        console.log(`${wallet} entered ${nfts.length} NFTs: entries ${range.start}..${range.start + range.count} (bonus ${bonusEntries})`);
+        break;
+      }
+      case RafflesEvent.WinnerDrawn: {
+        const { winner, winnerIndex, totalEntries } = parseWinnerDrawnEvent(data);
+        console.log(`${winner} won with entry ${winnerIndex} of ${totalEntries}`);
+        break;
+      }
+    }
+  }
+}
+```
+
+`identifyRafflesEvent` throws on an event that a later release added: pin the release that the cluster runs.
+
+#### Handle errors
+
+```ts
+import {
+  RAFFLES_ERROR__NFT_ALREADY_ENTERED,
+  getRafflesErrorMessage,
+  isRafflesError,
+} from "@piggygang/raffles-client";
+
+try {
+  await send(); // whatever sends the transaction you built from transactionMessage
+} catch (error) {
+  if (isRafflesError(error, transactionMessage, RAFFLES_ERROR__NFT_ALREADY_ENTERED)) {
+    // 6048: one of the NFTs is in this raffle already, perhaps entered by its last owner.
+  } else if (isRafflesError(error, transactionMessage)) {
+    console.error(getRafflesErrorMessage(error.context.code));
+  } else {
+    throw error;
+  }
+}
+```
+
+### Rust
+
+#### Derive addresses
+
+```rust
+use raffles_client::{anchor_lang::prelude::Pubkey, pda};
+
+pub fn addresses(creator: Pubkey, wallet: Pubkey, nft: Pubkey, prize_mint: Pubkey) {
+    let (raffle, _bump) = pda::raffle(&creator, 42);
+    let (vault, _) = pda::vault(&raffle); // the draw-fee vault
+    let (escrow, _) = pda::token_escrow(&raffle, &prize_mint); // the Raffle's ATA
+    let (position, _) = pda::entry_position(&raffle, &wallet);
+    let (receipt, _) = pda::entry_receipt(&raffle, &nft); // nft: a mint, or a Core asset
+}
+```
+
+`pda` also has the addresses under other programs that instructions take: `token_metadata`, `token_account`, `program_data`, `vrf_network_state` and `vrf_request`.
+
+#### Decode an account
+
+```rust
+use raffles_client::{accounts::Raffle, anchor_lang::AccountDeserialize};
+
+/// `data` is the account's data, as your RPC client returns it.
+pub fn read_raffle(data: &[u8]) -> raffles_client::anchor_lang::Result<Raffle> {
+    // Checks the discriminator, then reads the fields with Borsh.
+    let raffle = Raffle::try_deserialize(&mut &data[..])?;
+    println!(
+        "state {}, {} entries, ends at {}",
+        raffle.state, raffle.total_entries, raffle.end_ts
+    );
+    Ok(raffle)
+}
+```
+
+#### Build an instruction
+
+```rust
+use raffles_client::{
+    anchor_lang::{
+        prelude::Pubkey,
+        solana_program::{
+            instruction::{AccountMeta, Instruction},
+            system_program,
+        },
+        InstructionData, ToAccountMetas,
+    },
+    client, pda, ID,
+};
+
+/// A claim with a Token Metadata Piggy under the raffle's rule 0 and a Core
+/// Piggy under its rule 2.
+pub fn claim_entries(
+    wallet: Pubkey,
+    raffle: Pubkey,
+    token_account: Pubkey,
+    mint: Pubkey,
+    asset: Pubkey,
+) -> Instruction {
+    let mut accounts = client::accounts::ClaimEntries {
+        wallet,
+        config: pda::config().0,
+        raffle,
+        entry_position: pda::entry_position(&raffle, &wallet).0,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    }
+    .to_account_metas(None);
+    // Each NFT's accounts follow, in the order of `rule_indexes`, its receipt last.
+    accounts.extend([
+        AccountMeta::new_readonly(token_account, false),
+        AccountMeta::new_readonly(pda::token_metadata(&mint).0, false),
+        AccountMeta::new(pda::entry_receipt(&raffle, &mint).0, false),
+        AccountMeta::new_readonly(asset, false),
+        AccountMeta::new(pda::entry_receipt(&raffle, &asset).0, false),
+    ]);
+    let args = client::args::ClaimEntries {
+        rule_indexes: vec![0, 2],
+    };
+    Instruction::new_with_bytes(ID, &args.data(), accounts)
+}
+```
+
+An optional account is an `Option<Pubkey>` in `client::accounts`: `None` places the program's address, as Anchor expects.
+
+#### Request the draw and find the winner
+
+```rust
+use raffles_client::{
+    accounts::{EntryPosition, Raffle},
+    anchor_lang::{
+        prelude::Pubkey,
+        solana_program::{instruction::Instruction, system_program},
+        InstructionData, ToAccountMetas,
+    },
+    client, draw_seed, pda, winner_index, ID,
+};
+
+const SLOT_HASHES: Pubkey = Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111");
+const ORAO_VRF: Pubkey = Pubkey::from_str_const("VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y");
+
+/// The raffle's next randomness request. `slot` and `slot_hash` are one of the
+/// 152 newest entries of the SlotHashes sysvar, and `vrf_treasury` is the 32
+/// bytes at offset 40 of ORAO's network state (`pda::vrf_network_state`).
+pub fn request_draw(
+    address: Pubkey,
+    raffle: &Raffle,
+    slot: u64,
+    slot_hash: &[u8; 32],
+    vrf_treasury: Pubkey,
+) -> Instruction {
+    let seed = draw_seed(&address, raffle.vrf_requests + 1, slot_hash);
+    let accounts = client::accounts::RequestDraw {
+        config: pda::config().0,
+        raffle: address,
+        vault: pda::vault(&address).0,
+        slot_hashes: SLOT_HASHES,
+        vrf_network_state: pda::vrf_network_state().0,
+        vrf_treasury,
+        // A later request names the one it replaces. A first one names none.
+        vrf_previous_request: (raffle.vrf_requests > 0)
+            .then(|| pda::vrf_request(&raffle.vrf_seed).0),
+        vrf_request: pda::vrf_request(&seed).0,
+        vrf_program: ORAO_VRF,
+        system_program: system_program::ID,
+        event_authority: pda::event_authority().0,
+        program: ID,
+    };
+    let args = client::args::RequestDraw { slot };
+    Instruction::new_with_bytes(ID, &args.data(), accounts.to_account_metas(None))
+}
+
+/// Whether `position` holds the entry that ORAO's `randomness` draws: the one
+/// `fulfill_draw` takes as the winner's.
+pub fn is_winner(raffle: &Raffle, randomness: &[u8; 64], position: &EntryPosition) -> bool {
+    let Some(index) = winner_index(randomness, raffle.total_entries) else {
+        return false;
+    };
+    position
+        .ranges
+        .iter()
+        .take(usize::from(position.range_count))
+        .any(|range| {
+            index
+                .checked_sub(range.start)
+                .is_some_and(|offset| offset < u32::from(range.count))
+        })
+}
+```
+
+ORAO's request account holds the randomness once byte 8 is 1: the 64 bytes from offset 73.
+
+#### Read events
+
+```rust
+use raffles_client::{parsers::Event, read_event};
+
+/// `data` is an inner instruction's data, where the instruction is the
+/// raffles program's and its transaction succeeded.
+pub fn on_inner_instruction(data: &[u8]) {
+    match read_event(data) {
+        Some(Ok(Event::EntriesClaimed(claimed))) => {
+            println!("{} entered {} NFTs", claimed.wallet, claimed.nfts.len());
+        }
+        Some(Ok(Event::WinnerDrawn(drawn))) => {
+            println!("{} won with entry {}", drawn.winner, drawn.winner_index);
+        }
+        Some(Ok(_)) => {}
+        Some(Err(error)) => eprintln!("an event this release doesn't know: {error}"),
+        None => {} // not an event
+    }
+}
+```
+
+## Events
+
+Each instruction emits exactly one event, with Anchor's `emit_cpi!`: the program calls itself, and the event is the data of that inner instruction. Nothing is logged, so don't read `logMessages`. An event is an inner instruction of a **successful** transaction where:
+
+- the program is `RAFA9shRkA8Q9h2bSzCHGtaXNTE39yHV8DtxdguSsYM`,
+- the one account is the event authority, `3f6dc3nyP4ZooeA8GZcwSp1XnCHenMUR6XJjieozXaBC`, as a signer,
+- the data starts with Anchor's event tag, `e445a52e51cb9a1d`, followed by the event's 8-byte discriminator and its fields in Borsh.
+
+Only the program can sign for its event authority, so such an instruction is always the program's own event. Walk the inner instructions at every depth: under a Squads vault, the program's own instruction is an inner instruction too.
+
+| Event | Emitted by | The raffle is then |
+| --- | --- | --- |
+| `ConfigInitialized`, `ConfigUpdated` | `init_config`, `update_config` | |
+| `AuthorityProposed`, `AuthorityAccepted` | `set_authority`, `accept_authority` | |
+| `CreatorAdded`, `CreatorRemoved` | `creator_add`, `creator_remove` | |
+| `PrizeAllowlisted`, `PrizeDelisted` | `allowlist_add`, `allowlist_remove` | |
+| `RaffleCreated` | Both creates | Active |
+| `EntriesClaimed` | `claim_entries` | Active |
+| `DrawRequested` | `request_draw`, for every request | Drawing |
+| `WinnerDrawn` | `fulfill_draw` | Drawn |
+| `RaffleCancelled` | `cancel_raffle` | Cancelled |
+| `PrizeClaimed` | Both claims of a prize | Settled |
+| `PrizeReclaimed` | Both reclaims | Settled, or still Cancelled: its `state` says which |
+| `EntryAccountsClosed` | `close_entry_accounts` | As it was |
+| `RaffleClosed` | Both closes of a raffle | Gone |
+
+`RaffleCreated` carries everything about a raffle that never changes, the description included, so a raffle's history outlives its account. [docs/events.md](docs/events.md) has every layout and discriminator, and what an indexer rebuilds from them.
+
+## Errors
+
+The program's own errors are `RaffleError`, numbered from 6000. A number never changes, and a new error goes at the end. Anchor's account checks keep Anchor's numbers, such as 2006 `ConstraintSeeds` for an account at the wrong address or 3005 `AccountNotEnoughKeys` for missing accounts. Another program's error keeps that program's number.
+
+The ones a client meets most:
+
+| Code | Error | What to do |
+| ---: | --- | --- |
+| 6009 | `Paused` | Wait: the authority has paused creates, claims and draw requests. Payouts and refunds still work. |
+| 6020 | `CreatorNotApproved` | Create from the authority or from a wallet in the Creator Registry |
+| 6021 | `PrizeNotAllowlisted` | Pass the Prize Allowlist entry that admits the prize |
+| 6025 | `InvalidDuration` | Set `end_ts` between `Config`'s shortest and longest duration from now |
+| 6027 | `FullGangBonusMismatch` | Set `full_gang_bonus` to `Config.full_gang_bonus` |
+| 6035 | `RaffleNotLive` | Stop: the raffle has ended, or isn't Active, so it takes no entries |
+| 6039 | `NftNotHeld` | Pass the signer's token account, holding the NFT, or a Core asset the signer owns |
+| 6040 | `NftDelegatedOrFrozen` | Delist or unstake the NFT first: a frozen or delegated NFT doesn't count |
+| 6042 | `MembershipRuleNotMet` | Check the rule index: the NFT isn't a Piggy under the rule it names |
+| 6046 | `CreatorCannotEnter` | Enter from another wallet: a creator can't enter their own raffle |
+| 6047 | `EntryCapExceeded` | Claim fewer NFTs: the wallet is at or near the raffle's cap |
+| 6048 | `NftAlreadyEntered` | Leave that NFT out: it is in this raffle already, perhaps from its last owner |
+| 6050 | `RaffleNotEnded` | Wait for `end_ts` |
+| 6052 | `SeedSlotNotRecent` | Read SlotHashes again: the slot isn't among the 152 newest |
+| 6053 | `VrfRequestExists` | Name another slot: somebody asked ORAO for that seed already |
+| 6054 | `VrfRequestNotFulfilled` | Retry in a few seconds: ORAO hasn't answered yet |
+| 6055 | `NotWinningPosition` | Pass the position whose ranges hold the winning entry |
+| 6056 | `VrfRequestTooRecent` | Wait: a later request comes 750 slots after the latest one |
+| 6061 | `NotWinner` | Sign as the winner. Anyone else reclaims, after the claim window. |
+| 6062 | `ClaimWindowClosed` | Call `reclaim_prize`: the 30 days are over, and the prize goes back to the creator |
+| 6066 | `CloseTooEarly` | Wait until the raffle is settled or cancelled, or 60 days past its draw |
+| 6070 | `EntryAccountsOpen` | Close the raffle's entry accounts first |
+
+[docs/instructions.md](docs/instructions.md) has every error, in section 6, and every check of each instruction, in the order it makes them.
 
 ## Fairness
 
@@ -51,8 +733,6 @@ A raffle's winner is drawn from randomness that [ORAO VRF](https://github.com/or
 
 The scripts for versions, deployments and the drift check also need `jq`, and `scripts/dump-orao-fixtures.sh` needs `jq` and `bc`.
 
-CI checks that the Anchor and Solana pins agree. To install:
-
 ```sh
 # AVM must be v1-capable to install Anchor 1.x (avm self-update, once it is).
 cargo install avm --git https://github.com/otter-sec/anchor --tag v1.2.2 --locked --force
@@ -64,7 +744,7 @@ sh -c "$(curl -sSfL https://release.anza.xyz/v4.1.2/install)"
 cargo install solana-verify --version 0.5.2 --locked
 ```
 
-If the active Solana CLI isn't 4.1.2, Anchor switches to it for each command and back afterwards, so make 4.1.2 the active release. Rustup installs Rust 1.95.0 on the first `cargo` command, and `cargo build-sbf` downloads platform-tools v1.57 on the first build.
+If the active Solana CLI isn't 4.1.2, Anchor switches to it for each command and back afterwards, so make 4.1.2 the active release. Rustup installs Rust 1.95.0 on the first `cargo` command, and `cargo build-sbf` downloads platform-tools v1.57 on the first build. CI checks that the Anchor and Solana pins agree.
 
 ## Build
 
@@ -74,7 +754,9 @@ anchor build --ignore-keys
 
 This builds `target/deploy/raffles.so` and the IDL at `target/idl/raffles.json`.
 
-The IDL is also committed, as `idls/raffles.json`: the IDL of record, which a release publishes and both clients are generated from. A change to the program's interface changes the built IDL, and the tests then fail until the committed one is the same:
+**`--ignore-keys` is deliberate.** Anchor compares `declare_id!` with `target/deploy/raffles-keypair.json`, a random key that the build generates when none exists. The real program keypair never enters the repo, so that check can only fail. **Never run `anchor keys sync` or `anchor deploy`**: the first rewrites the program ID to the throwaway key, and the second deploys to it. The tests load the binary at `raffles::ID`, so they never need the program keypair.
+
+**The IDL is committed** as `idls/raffles.json`: the IDL of record, which a release publishes and both clients are generated from. A change to the program's interface changes the built IDL, and the tests fail until the committed one is the same:
 
 ```sh
 cp target/idl/raffles.json idls/raffles.json
@@ -82,49 +764,117 @@ cp target/idl/raffles.json idls/raffles.json
 
 Without the Anchor CLI, take the file from the `idl` artifact of the pull request's CI run.
 
-`--ignore-keys` is deliberate. Anchor compares `declare_id!` against `target/deploy/raffles-keypair.json`, a random key that the build generates when none exists. The real program keypair never enters the repo, so that check can only ever fail. **Never run `anchor keys sync` or `anchor deploy`**: the first rewrites the program ID to the throwaway key, and the second deploys to it.
-
 ## Test
 
 ```sh
-anchor test    # build, then cargo test
-cargo test     # rerun after a build
+anchor test    # anchor build, then cargo test
+cargo test     # the tests alone, against the last build
 ```
 
-The tests run in-process on [LiteSVM](https://github.com/LiteSVM/litesvm): no validator, no network, a few seconds for the suite. Each test gets a fresh VM with `raffles` from `target/deploy` at its declared address, so build before running `cargo test` alone. The VM's deployer holds the program's upgrade authority, as after a deploy.
+The tests run in-process on [LiteSVM](https://github.com/LiteSVM/litesvm): no validator and no network, a few seconds for the whole suite. Each test gets a fresh VM with `target/deploy/raffles.so` at the program's ID, so build before you run `cargo test` on its own.
 
-The VM also runs Token Metadata and mpl-core, and for the authority's tests Squads v4: their mainnet bytecode, dumped into `programs/raffles/tests/fixtures` along with the deploy each came from, Squads' program config account, Piggy Gang's Core collection with one of its pigs, and the Token Metadata accounts of a SOL Gang and a Girl Gang pig. Token Metadata and Squads are immutable on mainnet; when mpl-core ships an upgrade, refresh the dump with `scripts/dump-fixtures.sh` and commit it. The script reads only, and the `solana` CLI still wants a default signer for it. For the draw's tests the VM also runs ORAO VRF, as devnet has it: its bytecode, its network state and its treasury are in `programs/raffles/tests/fixtures/orao`, and `scripts/dump-orao-fixtures.sh` refreshes them. Keys of the tests' stand in for ORAO's fulfillment authorities, so ORAO's own request and fulfillment run. Smoke tests in `metaplex.rs` create an NFT, a token, a Core collection and a Core asset through them. The registry tests and the tests of the two creates make their prizes with the same builders, and the claim's tests mint their Piggies that way: an NFT that its creator verifies, as the fixture set makes its stand-ins.
+The VM also runs the programs that the raffles program works with, as the clusters run them: Token Metadata and mpl-core dumped from mainnet in every test, Squads v4 from mainnet for the vault tests, and ORAO VRF from devnet, with its network state and its treasury, for the draw's. Test keys stand in for ORAO's fulfillment authorities, so ORAO's own request and fulfillment run, with no mock.
 
-The tests are one binary, `programs/raffles/tests/integration`, with a module per area and a shared `harness`. Add new areas as modules there, not as new files in `tests/`, so LiteSVM links once.
+The unit tests sit next to the code in `programs/raffles/src`: `state/`, `events.rs`, `instructions.rs` and `error.rs`. They hold the docs to the code, so every layout, size, rent figure, enum value, state transition, event, instruction and error in the docs is checked. The integration tests are modules of `programs/raffles/tests/integration`:
 
-The account model has unit tests next to its types, in `programs/raffles/src/state`. They check every layout, size, rent figure, enum value and state transition against [docs/account-model.md](docs/account-model.md), so a change to an account fails until the document says the same. The events have the same in `programs/raffles/src/events.rs`, against [docs/events.md](docs/events.md). The list of instructions, their arguments and the errors have it in `instructions.rs`, `state/config.rs` and `error.rs`, against [docs/instructions.md](docs/instructions.md).
+| Module | What it covers |
+| --- | --- |
+| `config`, `authority`, `registry` | The authority's instructions: who may call them, what they write, each way they fail, and their events |
+| `create`, `create_core` | Both creates, byte for byte, and what the Core escrow assumes of mpl-core, against mainnet's own bytecode |
+| `claim` | Each holder proof against every look-alike, the receipts and positions, the cap, the Full Gang bonus, the spec's worked examples, and a claim's size and compute |
+| `draw`, `cancel` | Draw requests and retries, ORAO's answer, the winner, and both kinds of cancel |
+| `prize`, `close`, `close_raffle` | Claims and reclaims of both prize kinds, and the refunds of both closes |
+| `vault` | The authority's instructions and the creates, sent as Squads v4 vault transactions |
+| `interface` | The committed IDL, the events document and the Rust client, against the program |
 
-The `config`, `authority`, `registry`, `create`, `create_core`, `claim`, `draw`, `cancel`, `prize`, `close` and `close_raffle` modules of the integration tests run each instruction: who can call it, what `Config`, a registry entry or a raffle holds afterwards, each way it fails, and the event it emits, read from the transaction's inner instructions. The `registry` module also holds what `create_raffle` reads: an entry exists from its add to its remove, and at no other time. The `create` module holds a raffle, its escrow and its vault to their bytes, a raffle's copy of the config to surviving every later change of it, and a failed create to leaving nothing behind. The `create_core` module does the same for a Core prize, and runs what the design assumes of mpl-core against mainnet's own bytecode: which plugins are refused, and who can still reach an asset that a Raffle owns. The `claim` module holds a claim to what makes an NFT a Piggy that its wallet holds: each look-alike that Token Metadata can make, a Piggy that was sold, listed or frozen, and mainnet's own rules against two of mainnet's pigs. It holds an entry to what a claim writes: a receipt that keeps its NFT out of a second claim whoever holds it, a position's ranges between other wallets', the cap across a wallet's transactions, and the rent a wallet fronts. It holds the Full Gang bonus to once for a wallet, across claims and at the cap, and runs each of the spec's worked examples. It measures a claim's size and its compute. The `draw` module holds a request to who may send it and when, to the seed it asks ORAO for and the slot it names, to a request account that nobody asked ORAO for first, and to the vault paying: a vault that can't fails the request whole. It runs ORAO's answer too, the rent that comes back with it, and `fulfill_draw` on it: the first entry and the last, a wallet's later ranges, each position that isn't the winner's, and a second answer. It asks again after the retry timeout, and never once ORAO has answered. The `cancel` module holds a cancel to the authority, to the time before the request, and to the break-glass delay, and holds an answer that is out to standing. The `prize` module holds a prize's way out of escrow to the winner within the claim window and to the creator after it, for a token and for a Core asset. The `close` module holds the entry accounts' rent to the wallets that paid it, and to the raffle's end or its backstop. The `close_raffle` module holds a raffle's close to everything the Raffle, its escrow and its vault held going to its creator, once its prize is out and its entry accounts are closed: tokens sent to the escrow after the payout are burned, and a pause holds nothing back. The `vault` module runs the authority's instructions, a cancel among them, and the two creates as Squads vault transactions: a multisig of two out of three, a transaction for its vault, the approvals and the execution, all by the Squads program that mainnet runs. `squads.rs` builds those instructions by hand, because Squads' own crate is on an older Solana SDK.
+### Writing a test
 
-LiteSVM takes a transaction of any size. The harness refuses one over 1,232 bytes, the most a cluster takes.
+The integration tests are one binary, `programs/raffles/tests/integration`, with a module per area. Add a module there, never a new file under `tests/`, so LiteSVM links once. `harness.rs` builds every instruction and gives each test a fresh VM:
 
-The `interface` module of the integration tests holds the released interface to the program: the committed IDL is the one the build wrote, the events and instructions documents list the IDL's events, instructions and errors, with each instruction's accounts as the IDL orders them, and the Rust client in `clients/rust` has the program's ID, version and addresses and reads the events it emits and the accounts it stores.
+```rust
+use {
+    crate::harness::{settings, update_config, Test},
+    raffles::{error::RaffleError, events::ConfigUpdated, state::ConfigUpdate},
+    solana_signer::Signer,
+};
 
-The `claim` module prints what a claim's compute came to:
+#[test]
+fn only_the_authority_pauses_the_program() {
+    // A fresh VM: raffles from target/deploy, Token Metadata and mpl-core from
+    // mainnet, a funded payer, and a deployer that holds the upgrade authority.
+    let mut test = Test::new();
+    test.init_config(settings(0));
+    let pause = ConfigUpdate {
+        paused: Some(true),
+        ..ConfigUpdate::default()
+    };
+
+    // A stranger fails with the program's own error, and nothing changes.
+    let stranger = test.stranger();
+    let error = test.send_err(&[update_config(stranger.pubkey(), pause)], &[&stranger]);
+    assert_eq!(error, u32::from(RaffleError::Unauthorized));
+    assert!(!test.config().paused);
+
+    // The authority's pause lands, and its event is an inner instruction.
+    let authority = test.deployer.insecure_clone();
+    let sent = test.send(&[update_config(authority.pubkey(), pause)], &[&authority]);
+    assert!(test.config().paused);
+    assert!(sent.event::<ConfigUpdated>().paused);
+}
+```
+
+- **Sending.** `Test::send` panics with the program's logs when a transaction fails. `Test::send_err` returns the program error that a failing one ends with, and `Test::try_send` returns any failure. All three refuse a transaction over 1,232 bytes, as a cluster would.
+- **Which account, which program.** An Anchor error can be about any of an instruction's accounts, so a test that expects one also checks which account Anchor names, with `failed_account`. Squads numbers its errors from 6000 too, so a test that expects an error also checks which program failed, with `failed_program`.
+- **Time and blocks.** Move time with `test.set_time`, or with `svm.warp_to_slot` and `svm.set_sysvar(&Clock { .. })`. LiteSVM makes no blocks: call `test.make_blocks` before a draw names a slot.
+- **Rent.** LiteSVM's Rent sysvar still has the old rate, 6,960 lamports a byte. A test about lamports sets today's: `svm.set_sysvar(&solana_rent::Rent::with_lamports_per_byte(5_080))`.
+- **ORAO and Squads** load only where a test calls `Orao::load` or makes a `squads::Vault`. `Orao::steer` makes ORAO's answer draw a given entry.
+- **Compute** varies with the bump searches that a run's keys need: 1,500 units for each further try (`harness::UNITS_PER_TRY`). Take the tries out before you compare, and never hold compute to a tight bar.
+
+Some tests print what an instruction costs:
 
 ```sh
 cargo test -p raffles --test integration claim::a_claims_compute -- --nocapture
+cargo test -p raffles --test integration draw::a_request_fits -- --nocapture
+cargo test -p raffles --test integration draw::fulfill_draw_fits -- --nocapture
+cargo test -p raffles --test integration close_raffle::each_close_fits -- --nocapture
 ```
 
-One of its tests runs the fixture set (PIG-115) through `claim_entries`: each stand-in passes and each look-alike fails. The accounts are in `programs/raffles/tests/fixtures/stand-ins`, and come from `scripts/fixtures/localnet.sh`, which builds the set on a local validator.
+### Fixtures
 
-CI runs the blocks below, each from the repository root:
+- **Mainnet programs and accounts.** `programs/raffles/tests/fixtures` holds Token Metadata, mpl-core and Squads v4 as mainnet runs them, Squads' program config account, Piggy Gang's Core collection with one of its pigs, and the Token Metadata accounts of a SOL Gang and a Girl Gang pig. Token Metadata and Squads are immutable on mainnet. When mpl-core ships an upgrade, refresh the dump with `scripts/dump-fixtures.sh` and commit it: the script only reads, but the `solana` CLI still wants a default signer for it.
+- **ORAO VRF** is in `programs/raffles/tests/fixtures/orao`, as devnet runs it, and `scripts/dump-orao-fixtures.sh` refreshes it. The `draw` tests hold ORAO to what a request relies on.
+- **The fixture set's stand-ins** are in `programs/raffles/tests/fixtures/stand-ins`. `scripts/fixtures/localnet.sh` builds them on a local validator, and the `claim` tests run each through `claim_entries`: every stand-in passes, and every look-alike fails. [scripts/fixtures/README.md](scripts/fixtures/README.md) has the set.
+
+## Changing the program
+
+`programs/raffles/src/lib.rs` only dispatches. Each instruction lives in `src/instructions/<name>.rs`, with its `#[derive(Accounts)]` struct and a `handle_<name>` function, and each account in `src/state/<account>.rs`. A few rules keep the interface stable and the docs true:
+
+- **Docs are tested.** The unit tests compare `docs/account-model.md`, `docs/events.md` and `docs/instructions.md` with the code and the IDL. Change an account, an event or an instruction together with its document. A new instruction needs a row in section 2 of the instructions document, and a section with its accounts table in section 3.
+- **Commit the IDL.** After a change to the interface, run `anchor build --ignore-keys` and copy `target/idl/raffles.json` over `idls/raffles.json`.
+- **Never renumber anything.** A new error goes at the end of `RaffleError`. A kind, state or reason is a `u8` field with an enum declared through `byte_enum!`, and its values never change. An event's name and fields never change either: a new need gets a new event.
+- **Emit once, at the end.** Call `emit_cpi!` after the instruction's last change, with `#[event_cpi]` on its accounts struct. Never `emit!`: readers take events from inner instructions, not from logs.
+- **Move a raffle's state through `Raffle::transition`,** which knows the state machine's six edges and refuses anything else.
+- **Write seeds that come from arguments as method calls,** such as `kind.to_le_bytes()`, never `&[kind]`. Anchor leaves an address it can't read out of the IDL without a warning, and the clients derive their addresses from the IDL.
+- **Keep a `/// CHECK:` comment to one line.** Anchor drops that line from the IDL's docs, and would keep a second one.
+- **No `unwrap`, `expect`, `panic`, lossy `as` or float arithmetic** in program code. `[workspace.lints]` warns on them, CI denies warnings, and the answer is a `RaffleError`. Tests may unwrap.
+- **Lay accounts out with `bump` first** and fixed-size fields before variable-length ones, and keep `_reserved` bytes at zero.
+
+Each of the four documents has a section on what later changes have to keep true, instruction by instruction.
+
+## CI
+
+The gate, from the repository root:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 anchor build --ignore-keys
 cargo test --workspace
+scripts/version.sh check       # one version for the program, the IDL and both clients
+scripts/deployments.sh check   # a well-formed deployments.json
 ```
 
-Clippy flags `unwrap`, `expect`, `panic`, lossy `as` casts and float arithmetic in program code; test code may unwrap. The lint set lives in `[workspace.lints]` in `Cargo.toml`.
-
-`scripts/fixtures` is a workspace of its own, because `cargo build-sbf` builds every workspace member for SBF and an RPC client doesn't compile there. CI checks it in a separate job:
+CI also checks that `Cargo.lock` has a single `solana-program`. Each workspace beside the program's has a CI job of its own. `scripts/fixtures` is a workspace apart because `cargo build-sbf` builds every member of the program's workspace for SBF, and an RPC client doesn't compile there:
 
 ```sh
 cd scripts/fixtures
@@ -133,7 +883,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The two clients have a job each. The Rust client is its own workspace, and its consumers build on Rust 1.90:
+The Rust client is its own workspace too, and builds on its consumers' Rust 1.90:
 
 ```sh
 cd clients/rust
@@ -143,7 +893,7 @@ cargo test --locked
 cargo +1.90 build --locked
 ```
 
-Nothing the TypeScript client generates is committed:
+Nothing the TypeScript client generates is committed. Its job runs on Node 24:
 
 ```sh
 cd clients/ts
@@ -152,7 +902,30 @@ npm run build
 npm test
 ```
 
-CI also checks that the program, the IDL and both clients are at one version (`scripts/version.sh check`), that `deployments.json` is well-formed (`scripts/deployments.sh check`), and that the drift check fails on a deliberate mismatch.
+The `idl-drift` job proves that the drift check fails on a deliberate mismatch, and the `verifiable` job builds the program with `solana-verify` and uploads the result as the `raffles-verifiable` artifact.
+
+## Releases
+
+A tag `vX.Y.Z` is a release. The program, the IDL and both clients share its version (`scripts/version.sh`), and `.github/workflows/release.yml` runs the whole gate on the tag before it publishes:
+
+| Artifact | What it is |
+| --- | --- |
+| `raffles.json` | The IDL: `idls/raffles.json` at the tag |
+| `raffles.so` | The verifiable build, the one `scripts/deploy-devnet.sh` deploys |
+| `raffles-client.tgz` | The TypeScript client |
+| `SHA256SUMS` | The hashes of the three |
+
+The Rust client is the tag itself, as a git dependency. A release never changes: a fix is the next version. `deployments.json` says which release each cluster runs and since which slot, and it only grows.
+
+A repository that keeps its own copy of the IDL checks it against its pinned release in CI:
+
+```yaml
+- uses: piggygang/raffles-program/.github/actions/idl-drift@v0.1.0
+  with:
+    idl: idls/raffles.json
+```
+
+To cut a release, run `scripts/version.sh set <version>`, rebuild, copy the IDL, and merge. A maintainer then tags the merged commit. [docs/releases.md](docs/releases.md) has the whole process, the versioning rules and how each consumer pins a release.
 
 ## Deploy to devnet
 
@@ -177,9 +950,9 @@ The script refuses to deploy when:
 - the authority keypair doesn't match the program's upgrade authority on devnet
 - `HEAD` moves while it builds
 
-It upgrades when the program exists and does the first deploy otherwise. After deploying, it checks that the on-chain hash matches the build. Then it records the deployment in `deployments.json`: the release, the commit, the slot and the hashes. Commit that file. It is what tells the indexer, raffles-services and the app which interface devnet speaks, and an `--untagged` deployment is recorded without a version, so they can tell that no release describes it ([docs/releases.md](docs/releases.md), section 3).
+It upgrades the program when it exists, and does the first deploy otherwise. After deploying, it checks that the on-chain hash matches the build. Then it records the deployment in `deployments.json`: the release, the commit, the slot and the hashes. Commit that file: it tells the indexer, raffles-services and the app which interface devnet speaks. An `--untagged` deployment is recorded without a version, so they can tell that no release describes it ([docs/releases.md](docs/releases.md), section 3).
 
-The public devnet RPC rate-limits the write transactions of a deploy, so set `RAFFLES_DEVNET_RPC_URL` to a Helius devnet URL. The build image is `linux/amd64`, so it runs under emulation and slower on Apple Silicon. An interrupted deploy leaves a buffer account holding the SOL; reclaim it with `solana program close --buffers -k <authority keypair> -u devnet`.
+The public devnet RPC rate-limits the write transactions of a deploy, so set `RAFFLES_DEVNET_RPC_URL` to a Helius devnet URL. The build image is `linux/amd64`, so it runs under emulation, and slower, on Apple Silicon. An interrupted deploy leaves a buffer account holding the SOL: reclaim it with `solana program close --buffers -k <authority keypair> -u devnet`.
 
 ## Keys
 
@@ -188,48 +961,61 @@ No key ever enters the repo. `*-keypair.json` is gitignored as a backstop.
 | Key | Default path | Needed for |
 | --- | --- | --- |
 | Program keypair (`RAFA…`) | `~/.config/solana/piggygang/raffles-program-devnet.json` | The first devnet deploy only |
-| Devnet upgrade authority | `~/.config/solana/piggygang/raffles-devnet-authority.json` | Every devnet deploy; it also pays, so keep a few SOL on it |
+| Devnet upgrade authority | `~/.config/solana/piggygang/raffles-devnet-authority.json` | Every devnet deploy. It also pays, so keep a few SOL on it. |
 | Devnet fixtures seed | `~/.config/solana/piggygang/devnet-fixtures-seed.json` | `scripts/fixtures` on devnet: every fixture key derives from it (PIG-115) |
 
-The raffles keys and the fixtures seed are team secrets. Their canonical copies live in the team password manager: copy them to the paths above. You can also point `RAFFLES_PROGRAM_KEYPAIR` and `RAFFLES_DEVNET_AUTHORITY` at the raffles keys, and `--seed-file` at the seed. After the first deploy, the program keypair has no further use, because the address is permanent and only the upgrade authority can change the program. If the authority doesn't exist yet, create it once and store it in the password manager:
+The raffles keys and the fixtures seed are team secrets. Their canonical copies live in the team password manager: copy them to the paths above. You can also point `RAFFLES_PROGRAM_KEYPAIR` and `RAFFLES_DEVNET_AUTHORITY` at the raffles keys, and `--seed-file` at the seed. After the first deploy the program keypair has no further use: the address is permanent, and only the upgrade authority can change the program. If the authority doesn't exist yet, create it once and store it in the password manager:
 
 ```sh
 solana-keygen new -o ~/.config/solana/piggygang/raffles-devnet-authority.json
 solana airdrop 2 -u devnet -k ~/.config/solana/piggygang/raffles-devnet-authority.json
 ```
 
-The program ID changes only through a reviewed edit of `declare_id!` and of both `[programs.*]` entries in `Anchor.toml`. On mainnet the upgrade authority will be the Squads v4 vault, as the architecture lays out; the mainnet program and its verified-build submission are out of scope here.
+The program ID changes only through a reviewed edit of `declare_id!` and of both `[programs.*]` entries in `Anchor.toml`. On mainnet the upgrade authority will be the Squads v4 vault, as the architecture lays out. The mainnet program and its verified-build submission are out of scope here.
 
 ## Dependencies
 
-Anchor 1.2.2 is built on the Solana 3 crates, and every dependency is aligned to that one SDK. `anchor-lang` has its `event-cpi` feature on, because the program emits events as inner instructions ([docs/events.md](docs/events.md)), and `init-if-needed`, because `create_raffle` takes an escrow that someone created before the raffle, and `claim_entries` the position that a wallet's earlier claim opened ([docs/instructions.md](docs/instructions.md)).
+Anchor 1.2.2 is built on the Solana 3 crates, and every dependency is aligned to that one SDK. `anchor-lang` has its `event-cpi` feature on, because the program emits events as inner instructions ([docs/events.md](docs/events.md)). It also has `init-if-needed`, because `create_raffle` takes an escrow that someone may have created before the raffle, and `claim_entries` the position that a wallet's earlier claim opened ([docs/instructions.md](docs/instructions.md)).
 
-- **Token Metadata** comes through `anchor-spl`'s `metadata` feature (`anchor_spl::metadata::mpl_token_metadata`). It pins the `mpl-token-metadata` release built on Solana 3; the latest stable, 5.1.1, is still Solana 2.
-- **mpl-core** is used without its `anchor` features, which target Anchor 0.31/0.32.
+- **Token Metadata** comes through `anchor-spl`'s `metadata` feature (`anchor_spl::metadata::mpl_token_metadata`). It pins the `mpl-token-metadata` release built on Solana 3: the latest stable, 5.1.1, is still on Solana 2.
+- **mpl-core** is used without its `anchor` features, which target Anchor 0.31 and 0.32.
 - **ORAO VRF** is `orao-solana-vrf` with its `cpi` feature alone. Its client half needs a newer Rust, and without one of its `solana-v*` features the crate follows the Solana crates that `anchor-lang` is on. `src/vrf.rs` is the one module that names it.
 - **sha256** comes from `solana-sha256-hasher`, for a draw's seed: Anchor's own `solana_program` has no hash. Off-chain it needs the crate's `sha2` feature, which the manifest turns on for every target but Solana's.
-- **One Solana SDK.** The Metaplex crates ask for `solana-program` 3, and `Cargo.lock` has it once. CI fails if a second `solana-program` appears: a dependency that brought another major would bring a second SDK.
-- **LiteSVM** is 0.16, which runs the Agave 4.2 runtime. That's the newest that builds on Rust 1.95: 0.15 breaks against the 4.2 crates, and 0.17 and later need the 4.3 runtime, which needs Rust 1.97. The workspace uses resolver 3, so `cargo update` stays on versions that build with `rust-version`.
+- **One Solana SDK.** The Metaplex crates ask for `solana-program` 3, and `Cargo.lock` has it once. CI fails if a second `solana-program` appears: a dependency that brought another major version would bring a second SDK.
+- **LiteSVM** is 0.16, which runs the Agave 4.2 runtime. That is the newest that builds on Rust 1.95: 0.15 breaks against the 4.2 crates, and 0.17 and later need the 4.3 runtime, which needs Rust 1.97. The workspace uses resolver 3, so `cargo update` stays on versions that build with `rust-version`.
 
 ## Layout
 
 ```text
-programs/raffles/src/                 the program
-programs/raffles/tests/integration/   LiteSVM tests: harness and one module per area
+programs/raffles/src/                 the program: lib.rs dispatches to instructions/, the accounts
+                                      are in state/, then events.rs, error.rs, constants.rs and vrf.rs
+programs/raffles/tests/integration/   LiteSVM tests: the harness and one module per area
 programs/raffles/tests/fixtures/      Token Metadata, mpl-core and Squads v4 dumped from mainnet,
                                       mainnet pigs, the fixture set's stand-ins, and ORAO VRF
                                       dumped from devnet
-scripts/fixtures/                     PIG-115 devnet fixtures (its own workspace) and their outputs
 idls/raffles.json                     the IDL of record: what a release publishes
 clients/rust/                         the Rust client, from the IDL (its own workspace)
 clients/ts/                           the TypeScript client, generated from the IDL by Codama
 deployments.json                      which release each cluster runs, and since which slot
-docs/account-model.md                 accounts, sizes, rent and the state machine
-docs/events.md                        events, their layouts and how they are emitted
-docs/instructions.md                  instructions, their accounts, arguments and errors
-docs/releases.md                      releases, pinning one, deployments.json and the drift check
-docs/spikes/                          spike write-ups
+docs/                                 the account model, the instructions, the events, the
+                                      releases, and the spikes' write-ups
 scripts/                              deploy-devnet.sh, the fixture dumps (dump-*.sh), and
                                       version.sh, deployments.sh and idl-drift.sh for releases
+scripts/fixtures/                     the devnet fixtures (PIG-115), its own workspace
 .github/actions/idl-drift/            the drift check, as an action for the consumers
 ```
+
+## Further reading
+
+| Document | What it has |
+| --- | --- |
+| [docs/account-model.md](docs/account-model.md) | Every account's layout, size and rent, the addresses, the enums, the constants and the state machine |
+| [docs/instructions.md](docs/instructions.md) | Every instruction's accounts, arguments, checks and errors, the pause, and the authority's hand-over |
+| [docs/events.md](docs/events.md) | Every event's layout, how the program emits events, and what a reader rebuilds from them |
+| [docs/releases.md](docs/releases.md) | Releases, pinning a client, `deployments.json` and the drift check |
+| [docs/spikes/pig-114-vrf-on-devnet.md](docs/spikes/pig-114-vrf-on-devnet.md) | Why the draw uses ORAO VRF: its latency and cost on devnet, and what it asks you to trust |
+| [docs/spikes/pig-133-claim-entries-budget.md](docs/spikes/pig-133-claim-entries-budget.md) | How many NFTs a claim fits in a transaction, by size and by compute |
+| [scripts/fixtures/README.md](scripts/fixtures/README.md) | The devnet stand-ins for the Piggy collections, the prizes and the test wallets |
+| [clients/ts/README.md](clients/ts/README.md) | The TypeScript client on its own |
+
+The two spikes' programs are gone from the tree: `request_draw` and `fulfill_draw` took over from PIG-114's, and `claim_entries` from PIG-133's. The repository's history has both.
