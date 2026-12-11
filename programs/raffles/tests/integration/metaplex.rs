@@ -296,12 +296,13 @@ pub fn metadata(test: &Test, mint: &Pubkey) -> Metadata {
     Metadata::safe_deserialize(&account.data).unwrap()
 }
 
-/// `owner` burns its NFT `mint`, of `collection`. Token Metadata closes the
-/// token account and the edition, and keeps the metadata account as one byte.
-pub fn burn_nft(test: &mut Test, mint: Pubkey, owner: &Keypair, collection: Pubkey) {
+/// `owner` burns its NFT `mint`, of `collection` where it is of one: a
+/// Piggy is of none. Token Metadata closes the token account and the edition,
+/// and keeps the metadata account as one byte.
+pub fn burn_nft(test: &mut Test, mint: Pubkey, owner: &Keypair, collection: Option<Pubkey>) {
     let burn = BurnV1Builder::new()
         .authority(owner.pubkey())
-        .collection_metadata(Some(Metadata::find_pda(&collection).0))
+        .collection_metadata(collection.map(|collection| Metadata::find_pda(&collection).0))
         .metadata(Metadata::find_pda(&mint).0)
         .edition(Some(MasterEdition::find_pda(&mint).0))
         .mint(mint)
@@ -1113,7 +1114,7 @@ fn the_payer_signs_once_where_a_helper_names_it_too() {
     let item = collection_item(&mut test, collection, true);
     assert_eq!(held(&test, &item), 1);
 
-    burn_nft(&mut test, item, &payer, collection);
+    burn_nft(&mut test, item, &payer, Some(collection));
 
     assert_eq!(mint(&test, &item).supply, 0);
 }

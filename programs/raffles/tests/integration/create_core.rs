@@ -1368,10 +1368,10 @@ fn a_delisted_collection_keeps_its_raffle_and_enters_no_other() {
 
 // Spec E-C10: plugins that reach an asset in escrow.
 
-/// A permanent transfer, burn or freeze delegate on the asset: its authority
-/// could take, destroy or lock the prize while the Raffle owns it. The freeze
-/// delegate is refused whether or not it has frozen the asset yet, and each
-/// of them whoever holds it.
+/// Spec E-C10: a permanent transfer, burn or freeze delegate on the asset.
+/// Its authority could take, destroy or lock the prize while the Raffle owns
+/// it. The freeze delegate is refused whether or not it has frozen the asset
+/// yet, and each of them whoever holds it.
 #[test]
 fn a_permanent_delegate_on_the_asset_refuses_the_prize() {
     let (mut test, deployer) = initialized();
@@ -1400,8 +1400,9 @@ fn a_permanent_delegate_on_the_asset_refuses_the_prize() {
     }
 }
 
-/// The same on the collection, where the delegate reaches every asset of
-/// it: none of them is a prize, though no asset has a plugin of its own.
+/// Spec E-C10: the same on the collection, where the delegate reaches every
+/// asset of it: none of them is a prize, though no asset has a plugin of its
+/// own.
 #[test]
 fn a_permanent_delegate_on_the_collection_refuses_its_assets() {
     let (mut test, deployer) = initialized();
@@ -1425,8 +1426,9 @@ fn a_permanent_delegate_on_the_collection_refuses_its_assets() {
     }
 }
 
-/// An external plugin on the asset or on its collection, whatever it does:
-/// an oracle that can refuse a transfer, and data that has no say in one.
+/// Spec E-C10: an external plugin on the asset or on its collection, whatever
+/// it does: an oracle that can refuse a transfer, and data that has no say in
+/// one.
 #[test]
 fn an_external_plugin_refuses_the_prize() {
     let (mut test, deployer) = initialized();
@@ -1492,9 +1494,9 @@ fn a_collection_that_gains_an_external_plugin_admits_no_further_prize() {
 }
 
 /// mpl-core is upgradeable. A plugin of a type this build doesn't know could
-/// be the next permanent delegate, so it is refused, on the asset and on the
-/// collection. The mpl-core among the fixtures writes no such type: the byte
-/// is put into an account it wrote.
+/// be the next permanent delegate (spec E-C10), so it is refused, on the
+/// asset and on the collection. The mpl-core among the fixtures writes no
+/// such type: the byte is put into an account it wrote.
 #[test]
 fn a_plugin_the_program_does_not_know_refuses_the_prize() {
     let (mut test, deployer) = initialized();

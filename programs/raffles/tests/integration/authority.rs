@@ -33,6 +33,9 @@ fn pause() -> ConfigUpdate {
     }
 }
 
+/// Spec E-A5: `set_authority` only proposes. Until the successor accepts, it
+/// has no say, and the authority keeps all of its own: an update of the
+/// authority's leaves the proposal as it was, for the successor to accept.
 #[test]
 fn set_authority_proposes_and_leaves_the_authority_in_charge() {
     let (mut test, deployer, successor) = initialized();
@@ -78,6 +81,11 @@ fn set_authority_proposes_and_leaves_the_authority_in_charge() {
     assert_eq!(test.config().authority, successor.pubkey());
 }
 
+/// Spec E-A5: the authority moves with two signatures. The authority's
+/// `set_authority` proposes a successor, and the successor's
+/// `accept_authority` completes the move. From then on the old authority is
+/// out, though it still holds the program's upgrade authority, and the new
+/// one is in.
 #[test]
 fn accept_authority_completes_the_transfer() {
     let (mut test, deployer, successor) = initialized();

@@ -59,7 +59,7 @@ const WINDOW: usize = VRF_SEED_SLOT_WINDOW as usize;
 
 /// Bytes of ORAO's request account once it is fulfilled: its discriminator,
 /// then the request with its randomness in place of the responses.
-const FULFILLED_SPACE: usize = 8 + orao_solana_vrf::state::RandomnessV2::FULFILLED_SIZE;
+pub(crate) const FULFILLED_SPACE: usize = 8 + orao_solana_vrf::state::RandomnessV2::FULFILLED_SIZE;
 
 /// A raffle that takes entries until `END`, in a VM that runs ORAO, on a
 /// chain with a block for each of the slots behind it.
@@ -1977,11 +1977,11 @@ fn the_answer_to_a_replaced_request_is_never_read() {
     );
 }
 
-/// An answer that is out stands (PIG-114 §3). Once ORAO has answered the
-/// latest request, nobody asks again, however long after the timeout: the
-/// request is refused, the raffle and its vault stay as they were, and
-/// anyone records the winner from that answer. Otherwise whoever didn't like
-/// the winner could ask again, and drop it.
+/// Spec E-D4: an answer that is out stands (PIG-114 §3). Once ORAO has
+/// answered the latest request, nobody asks again, however long after the
+/// timeout: the request is refused, the raffle and its vault stay as they
+/// were, and anyone records the winner from that answer. Otherwise whoever
+/// didn't like the winner could ask again, and drop it.
 #[test]
 fn a_request_that_orao_answered_is_not_asked_for_again() {
     let mut draw = Draw::new();
@@ -2444,10 +2444,10 @@ fn an_answer_records_the_winner_and_moves_the_raffle_to_drawn() {
     assert_eq!(before[1..], after[1..]);
 }
 
-/// The issue's acceptance: the raffle's first entry and its last can each
-/// win. The position that holds the entry that ORAO's answer draws is the
-/// only one that passes: the others fail with `NotWinningPosition`, and
-/// leave the raffle as it was.
+/// Spec E-D6, the issue's acceptance: the raffle's first entry and its last
+/// can each win. The position that holds the entry that ORAO's answer draws
+/// is the only one that passes: the others fail with `NotWinningPosition`,
+/// and leave the raffle as it was.
 #[test]
 fn the_first_entry_and_the_last_can_win() {
     for (index, holder) in [(0, 0), (8, 2)] {
@@ -2791,9 +2791,10 @@ fn the_answer_is_read_from_the_request_of_the_raffles_latest_seed() {
     assert_eq!(event.vrf_request, own);
 }
 
-/// A pause doesn't hold a winner back (section 5 of the document): ORAO's
-/// answer is out, and anyone records it while the program is paused. The
-/// claim window counts from then. The pause still blocks a request.
+/// Spec E-D10: a pause doesn't hold a winner back (section 5 of the
+/// document). ORAO's answer is out, and anyone records it while the program
+/// is paused. The claim window counts from then, so the winner loses none of
+/// it to the pause. The pause still blocks a request.
 #[test]
 fn a_pause_does_not_hold_the_winner_back() {
     let mut draw = Draw::new();

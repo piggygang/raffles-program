@@ -178,6 +178,12 @@ pub struct Vault {
 }
 
 impl Vault {
+    /// The multisig's three members. Each is a wallet of its own, with a key
+    /// that signs for nobody but itself outside Squads.
+    pub fn members(&self) -> &[Keypair; 3] {
+        &self.members
+    }
+
     /// A multisig whose vault has a balance of its own: it pays the rent of
     /// what it creates.
     pub fn new(test: &mut Test) -> Self {

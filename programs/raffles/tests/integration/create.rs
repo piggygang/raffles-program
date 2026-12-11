@@ -616,6 +616,8 @@ fn a_creator_escrows_only_what_it_holds() {
         assert_eq!(failed_program(&failed), spl_token::ID, "{amount}");
         assert_eq!(custom_error(&failed), 1, "{amount}");
         assert!(create.raffle(&test).is_none());
+        let escrow = test.svm.get_account(&create.accounts.escrow);
+        assert!(escrow.is_none(), "{amount}");
     }
 
     // What the creator does hold goes through.
@@ -1619,7 +1621,7 @@ fn a_collection_entry_refuses_a_prize_whose_metadata_is_no_metadata() {
     let (mut test, deployer) = initialized();
     let creator = partner(&mut test, &deployer);
     let (collection, item) = listed_collection(&mut test, &deployer, creator.pubkey());
-    burn_nft(&mut test, item, &creator, collection);
+    burn_nft(&mut test, item, &creator, Some(collection));
     let remains = test.svm.get_account(&pda::token_metadata(&item).0).unwrap();
     assert_eq!(remains.owner, mpl_token_metadata::ID);
     assert_eq!(remains.data, [0]);
@@ -2165,7 +2167,8 @@ fn a_create_states_the_configs_full_gang_bonus() {
 
 /// Spec E-C8: every raffle carries published rules. A create without a URI,
 /// or with a hash of all zero bytes, is refused. What the URI says is the
-/// rules page's to check (rules §2): the program takes 1 to 96 bytes.
+/// rules page's to check (rules §2, spec E-I6): the program takes 1 to 96
+/// bytes.
 #[test]
 fn a_raffle_without_published_rules_is_refused() {
     let (mut test, deployer) = initialized();

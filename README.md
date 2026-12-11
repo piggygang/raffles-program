@@ -11,7 +11,7 @@ This repository is the Anchor program behind PiggyGang Raffles. It is the only s
 | Randomness | ORAO VRF, never a slot hash or a blockhash |
 | NFTs | Metaplex Token Metadata and Metaplex Core, as entries and as prizes |
 | Interface | [`idls/raffles.json`](idls/raffles.json), with a [Rust client](clients/rust) and a [TypeScript client](clients/ts) generated from it |
-| Status | All 21 instructions have landed. No release is tagged and `deployments.json` records no deployment yet: `v0.1.0` and the first devnet deploy come with PIG-155. |
+| Status | All 21 instructions have landed, and every edge case of the spec that the program has a part in has its tests ([docs/edge-cases.md](docs/edge-cases.md)). No release is tagged and `deployments.json` records no deployment yet: `v0.1.0` and the first devnet deploy come with PIG-155. |
 
 ## Contents
 
@@ -784,8 +784,10 @@ The unit tests sit next to the code in `programs/raffles/src`: `state/`, `events
 | `claim` | Each holder proof against every look-alike, the receipts and positions, the cap, the Full Gang bonus, the spec's worked examples, and a claim's size and compute |
 | `draw`, `cancel` | Draw requests and retries, ORAO's answer, the winner, and both kinds of cancel |
 | `prize`, `close`, `close_raffle` | Claims and reclaims of both prize kinds, and the refunds of both closes |
+| `lifecycle` | A raffle's whole life from its create to its close, every lamport accounted for, and the edge cases that span its instructions: an entrant that sells what it entered, and a pause in the middle of it all |
 | `vault` | The authority's instructions and the creates, sent as Squads v4 vault transactions |
 | `interface` | The committed IDL, the events document and the Rust client, against the program |
+| `edge_cases` | [docs/edge-cases.md](docs/edge-cases.md) against the tests: every row of the spec's §11 names the tests that show it, and each of them cites its row |
 
 ### Writing a test
 
@@ -850,6 +852,7 @@ cargo test -p raffles --test integration close_raffle::each_close_fits -- --noca
 `programs/raffles/src/lib.rs` only dispatches. Each instruction lives in `src/instructions/<name>.rs`, with its `#[derive(Accounts)]` struct and a `handle_<name>` function, and each account in `src/state/<account>.rs`. A few rules keep the interface stable and the docs true:
 
 - **Docs are tested.** The unit tests compare `docs/account-model.md`, `docs/events.md` and `docs/instructions.md` with the code and the IDL. Change an account, an event or an instruction together with its document. A new instruction needs a row in section 2 of the instructions document, and a section with its accounts table in section 3.
+- **Every edge case of the spec keeps its tests.** `docs/edge-cases.md` names the tests of each row of spec §11, and each of them cites its row in its doc comment ("Spec E-C1: …"). Rename or move such a test, and change its line there: the `edge_cases` tests compare the two.
 - **Commit the IDL.** After a change to the interface, run `anchor build --ignore-keys` and copy `target/idl/raffles.json` over `idls/raffles.json`.
 - **Never renumber anything.** A new error goes at the end of `RaffleError`. A kind, state or reason is a `u8` field with an enum declared through `byte_enum!`, and its values never change. An event's name and fields never change either: a new need gets a new event.
 - **Emit once, at the end.** Call `emit_cpi!` after the instruction's last change, with `#[event_cpi]` on its accounts struct. Never `emit!`: readers take events from inner instructions, not from logs.
@@ -859,7 +862,7 @@ cargo test -p raffles --test integration close_raffle::each_close_fits -- --noca
 - **No `unwrap`, `expect`, `panic`, lossy `as` or float arithmetic** in program code. `[workspace.lints]` warns on them, CI denies warnings, and the answer is a `RaffleError`. Tests may unwrap.
 - **Lay accounts out with `bump` first** and fixed-size fields before variable-length ones, and keep `_reserved` bytes at zero.
 
-Each of the four documents has a section on what later changes have to keep true, instruction by instruction.
+Each of the five documents has a section on what later changes have to keep true.
 
 ## CI
 
@@ -998,7 +1001,7 @@ clients/rust/                         the Rust client, from the IDL (its own wor
 clients/ts/                           the TypeScript client, generated from the IDL by Codama
 deployments.json                      which release each cluster runs, and since which slot
 docs/                                 the account model, the instructions, the events, the
-                                      releases, and the spikes' write-ups
+                                      edge cases, the releases, and the spikes' write-ups
 scripts/                              deploy-devnet.sh, the fixture dumps (dump-*.sh), and
                                       version.sh, deployments.sh and idl-drift.sh for releases
 scripts/fixtures/                     the devnet fixtures (PIG-115), its own workspace
@@ -1012,6 +1015,7 @@ scripts/fixtures/                     the devnet fixtures (PIG-115), its own wor
 | [docs/account-model.md](docs/account-model.md) | Every account's layout, size and rent, the addresses, the enums, the constants and the state machine |
 | [docs/instructions.md](docs/instructions.md) | Every instruction's accounts, arguments, checks and errors, the pause, and the authority's hand-over |
 | [docs/events.md](docs/events.md) | Every event's layout, how the program emits events, and what a reader rebuilds from them |
+| [docs/edge-cases.md](docs/edge-cases.md) | Every edge case of the spec (§11): what the program does in it, and the tests that show it |
 | [docs/releases.md](docs/releases.md) | Releases, pinning a client, `deployments.json` and the drift check |
 | [docs/spikes/pig-114-vrf-on-devnet.md](docs/spikes/pig-114-vrf-on-devnet.md) | Why the draw uses ORAO VRF: its latency and cost on devnet, and what it asks you to trust |
 | [docs/spikes/pig-133-claim-entries-budget.md](docs/spikes/pig-133-claim-entries-budget.md) | How many NFTs a claim fits in a transaction, by size and by compute |

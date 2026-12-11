@@ -26,11 +26,11 @@ use {
             CLAIM_ACCOUNTS, GIRL_GANG, MAX_TRANSACTION_BYTES, PIGGY_GANG, SOL_GANG, UNITS_PER_TRY,
         },
         metaplex::{
-            approve, cloned_asset, cloned_piggy, core_add_collection_plugin, core_add_plugin,
-            core_approve_plugin_authority, core_asset_at, core_burn, core_collection,
-            core_collection_asset, core_collection_asset_with, core_collection_with, core_owner,
-            core_revoke_plugin_authority, core_transfer, core_update_plugin,
-            create_associated_token_account, delegated, freeze_delegated, give,
+            approve, burn_nft, cloned_asset, cloned_piggy, core_add_collection_plugin,
+            core_add_plugin, core_approve_plugin_authority, core_asset_at, core_burn,
+            core_collection, core_collection_asset, core_collection_asset_with,
+            core_collection_with, core_owner, core_revoke_plugin_authority, core_transfer,
+            core_update_plugin, create_associated_token_account, delegated, freeze_delegated, give,
             hand_update_authority, mainnet_pig, mainnet_piggy, metadata, other_token_account,
             piggy, piggy_with, plugin, print_edition_under, programmable_nft, revoke, royalties,
             set_token_standard, thaw_delegated, token, update_token_standard, Piggy,
@@ -878,7 +878,8 @@ fn a_squads_vault_enters_with_the_nfts_it_holds() {
 /// brings an NFT with a receipt fails, whoever holds the NFT by then. A
 /// wallet doesn't enter its own NFT twice, in one claim or in two. Selling a
 /// Piggy after entering it gives its buyer no entry in that raffle, and of
-/// two claims that race for one NFT the second fails.
+/// two claims that race for one NFT the second fails, with an error of its
+/// own: the app's cue to recheck the batch (spec E-I1).
 #[test]
 fn an_nft_enters_a_raffle_once() {
     let mut claims = Claims::new();
@@ -1007,12 +1008,66 @@ fn the_same_nfts_enter_every_raffle_on_their_own() {
     }
 }
 
+/// Spec E-E10: a pig that is entered, burned and minted again as a Core
+/// asset, as the migration to Piggy Gang does, enters the same raffle a
+/// second time. The re-skin is another NFT, with a receipt of its own, and
+/// the burned pig's receipt and entry stand: nothing on the chain ties the
+/// two together. The spec accepts that, since the cap bounds it: in a GM
+/// raffle, whose cap is one, the re-skin enters nothing.
+#[test]
+fn a_migrated_pig_enters_again_within_the_cap() {
+    let mut claims = Claims::new();
+    let wallet = claims.wallet.insecure_clone();
+    let deployer = claims.deployer.insecure_clone();
+    let gm = raffle_on(
+        &mut claims.test,
+        &deployer,
+        NONCE + 1,
+        &RaffleTerms {
+            entry_cap: 1,
+            ..terms(NOW)
+        },
+    );
+    let piggy = claims.piggy(SOL_GANG);
+    claims.claim(std::slice::from_ref(&piggy));
+    assert_eq!(
+        try_claim(&mut claims.test, &wallet, gm, std::slice::from_ref(&piggy)),
+        Ok(())
+    );
+
+    // The migration: the wallet burns its SOL Gang pig, and holds its
+    // re-skin, a pig of Piggy Gang's collection.
+    burn_nft(&mut claims.test, piggy.mint, &wallet, None);
+    assert_eq!(claims.test.token_account(&piggy.accounts[0]), None);
+    let reskin = claims.pig();
+    // The burned pig's receipt stands.
+    assert!(claims.receipt(&piggy).is_some());
+
+    // The re-skin enters as an NFT of its own: a receipt, and a second entry
+    // under Piggy Gang's rule.
+    let sent = claims.claim(std::slice::from_ref(&reskin));
+    assert_eq!(
+        sent.event::<EntriesClaimed>(),
+        claims.entered(1, std::slice::from_ref(&reskin), 2, 0b101)
+    );
+    assert_eq!(claims.receipt(&reskin).unwrap().wallet, wallet.pubkey());
+    assert_eq!(claims.counts(), (2, 3));
+
+    // In the GM raffle the wallet is at its cap, and the re-skin completes no
+    // set: it is refused.
+    assert_eq!(
+        try_claim(&mut claims.test, &wallet, gm, std::slice::from_ref(&reskin)),
+        Err(u32::from(RaffleError::EntryCapExceeded))
+    );
+}
+
 // The cap.
 
 /// Spec E-E1: the cap is on what a wallet entered in the raffle, across all
 /// of its claims. A claim with more NFTs than the wallet has left fails
-/// whole: nothing of it is entered, not even the NFTs that would have fit,
-/// and the same NFTs enter in a claim that fits. At the cap a wallet enters
+/// whole: nothing of it is entered, not even the NFTs that would have fit.
+/// The wallet's earlier claims stand, and it goes on from there (spec E-I3):
+/// the same NFTs enter in a claim that fits. At the cap a wallet enters
 /// nothing more of the collection it has entered: what still completes its
 /// Full Gang set has its own tests below.
 #[test]
@@ -1069,12 +1124,12 @@ fn the_cap_holds_across_a_wallets_claims() {
     assert_eq!(claims.counts(), (11, 13));
 }
 
-/// Spec D6, D14 and E-A4: the cap is the raffle's own, the one its creator
-/// set when the raffle was created, and a claim reads no other. A raffle
-/// with a cap of two takes two NFTs of a wallet under a config that allows
-/// ten, and a GM raffle one. A config whose cap changes afterwards changes
-/// no raffle that exists: not one with a lower cap, and not the one that
-/// has the cap the config used to have.
+/// Spec D6, D14, E-A2 and E-A4: the cap is the raffle's own, the one its
+/// creator set when the raffle was created, and a claim reads no other. A
+/// raffle with a cap of two takes two NFTs of a wallet under a config that
+/// allows ten, and a GM raffle one. A config whose cap changes afterwards
+/// changes no raffle that exists: not one with a lower cap, and not the one
+/// that has the cap the config used to have.
 #[test]
 fn the_cap_is_the_raffles_own() {
     let mut claims = Claims::new();
@@ -1209,6 +1264,65 @@ fn nfts_that_an_earlier_holder_entered_take_nothing_off_the_allowance() {
         assert_eq!(claims.receipt(pig).unwrap().wallet, seller.pubkey());
     }
     assert_eq!(claims.counts(), (13, 15));
+}
+
+/// Spec E-E14: a whale holds far more pigs than a raffle takes of a wallet,
+/// and enters ten of them in two claims: the eight Token Metadata NFTs that
+/// a claim's transaction fits, then two more. It pays its own fees, as a
+/// wallet does, and signs alone. The cap counts what the wallet entered, not
+/// what it holds: from then on each further pig of the whale's is refused,
+/// and only the claim that completes its Full Gang set goes past the cap
+/// (spec E-E16). The pigs that didn't enter here enter another raffle.
+#[test]
+fn a_whale_enters_ten_of_its_pigs_in_two_claims_and_no_more() {
+    let mut claims = Claims::new();
+    let whale = claims.wallet.insecure_clone();
+    let other = claims.another_raffle(NONCE + 1);
+    let sol_gang: Vec<Nft> = (0..BATCH + 4).map(|_| claims.piggy(SOL_GANG)).collect();
+    let completing = [claims.piggy(GIRL_GANG), claims.pig()];
+    let exceeded = u32::from(RaffleError::EntryCapExceeded);
+    claims.test.payer = whale.insecure_clone();
+    // Nine don't fit the transaction that the whale signs.
+    let nine = Message::new(
+        &[claims.instruction(&sol_gang[..=BATCH])],
+        Some(&whale.pubkey()),
+    );
+    assert!(wire_size(&nine) > MAX_TRANSACTION_BYTES);
+
+    claims.claim(&sol_gang[..BATCH]);
+    claims.claim(&sol_gang[BATCH..10]);
+
+    let at_the_cap = claims.position().unwrap();
+    assert_eq!(at_the_cap.entries_claimed, MAX_ENTRY_CAP);
+    assert_eq!(
+        at_the_cap.ranges(),
+        [
+            EntryRange { start: 0, count: 8 },
+            EntryRange { start: 8, count: 2 }
+        ]
+    );
+    // Not one more, whatever the whale holds.
+    assert_eq!(claims.refused(&sol_gang[10..11]), exceeded);
+    assert_eq!(claims.refused(&sol_gang[10..]), exceeded);
+    // The claim that completes the set adds the bonus, and no entry of its
+    // own. After it, still not one more.
+    claims.claim(&completing);
+    let position = claims.position().unwrap();
+    assert_eq!(
+        (
+            position.entries_claimed,
+            position.collections_seen,
+            position.bonus_awarded
+        ),
+        (MAX_ENTRY_CAP, FULL_GANG, true)
+    );
+    assert_eq!(claims.counts(), (13, 13));
+    assert_eq!(claims.refused(&sol_gang[10..11]), exceeded);
+    // The two pigs that entered nothing here enter another raffle.
+    assert_eq!(
+        try_claim(&mut claims.test, &whale, other, &sol_gang[10..]),
+        Ok(())
+    );
 }
 
 // The creator.
@@ -2804,12 +2918,12 @@ fn the_metadata_is_the_nfts_own() {
     claims.claim(&[nft]);
 }
 
-/// A print of a Piggy is no Piggy. Whoever holds an NFT that can be printed
-/// prints editions of it, alone. Token Metadata copies the NFT's creators
-/// onto each, their verified flags included, and takes any address as the
-/// print's update authority, without that address signing. So a print has
-/// the creator verified, the rule's update authority and its symbol, and it
-/// is a mint of its own: without this it would be one more Piggy for each
+/// Spec E-E5: a print of a Piggy is no Piggy. Whoever holds an NFT that can
+/// be printed prints editions of it, alone. Token Metadata copies the NFT's
+/// creators onto each, their verified flags included, and takes any address
+/// as the print's update authority, without that address signing. So a print
+/// has the creator verified, the rule's update authority and its symbol, and
+/// it is a mint of its own: without this it would be one more Piggy for each
 /// edition its holder prints. What tells it from a Piggy is the token
 /// standard that Token Metadata gives every print, which its own update
 /// authority can't take off again.
@@ -2894,9 +3008,9 @@ fn a_print_of_a_piggy_is_no_piggy() {
 
 // Who holds an NFT.
 
-/// Spec §6: a wallet claims with the NFTs it holds, and with no other. A
-/// token account of somebody else's is theirs to claim with, and an NFT that
-/// was sold leaves its seller an empty account.
+/// Spec §6 and E-E4: a wallet claims with the NFTs it holds, and with no
+/// other. A token account of somebody else's is theirs to claim with, and an
+/// NFT that was sold leaves its seller an empty account.
 #[test]
 fn a_wallet_claims_with_the_nfts_it_holds_and_no_other() {
     let mut claims = Claims::new();
@@ -3347,9 +3461,9 @@ fn a_core_nft_is_an_asset_of_mpl_core() {
     claims.claim(&[pig]);
 }
 
-/// Spec §6: a wallet claims with the assets it owns, and with no other.
-/// mpl-core keeps an asset's owner in the asset's own account. A pig that was
-/// sold names its buyer there, and one in a marketplace's escrow the
+/// Spec §6 and E-E4: a wallet claims with the assets it owns, and with no
+/// other. mpl-core keeps an asset's owner in the asset's own account. A pig
+/// that was sold names its buyer there, and one in a marketplace's escrow the
 /// marketplace.
 #[test]
 fn a_wallet_claims_with_the_assets_it_owns_and_no_other() {
@@ -4419,13 +4533,20 @@ fn one_nft_that_fails_fails_the_whole_claim() {
 
 // When a raffle takes a claim.
 
-/// Spec E-E13: a pause blocks claiming, and lifting it opens it again. The
-/// raffle's end doesn't move for it.
+/// Spec E-E13: a pause blocks claiming, and lifting it opens it again. What
+/// a wallet entered before the pause stands through it, and the raffle's
+/// end doesn't move for it.
 #[test]
 fn claim_entries_is_blocked_while_the_program_is_paused() {
     let mut claims = Claims::new();
-    let nft = claims.piggy(SOL_GANG);
-    let end_ts = claims.test.raffle(&claims.raffle).unwrap().end_ts;
+    let entered = claims.piggy(SOL_GANG);
+    claims.claim(std::slice::from_ref(&entered));
+    let nft = claims.piggy(GIRL_GANG);
+    let before = (
+        claims.stored_raffle(),
+        claims.position(),
+        claims.receipt(&entered),
+    );
 
     claims.pause(true);
 
@@ -4433,15 +4554,25 @@ fn claim_entries_is_blocked_while_the_program_is_paused() {
         claims.refused(std::slice::from_ref(&nft)),
         u32::from(RaffleError::Paused)
     );
+    assert_eq!(
+        (
+            claims.stored_raffle(),
+            claims.position(),
+            claims.receipt(&entered)
+        ),
+        before
+    );
 
     claims.pause(false);
 
     claims.claim(&[nft]);
-    assert_eq!(claims.test.raffle(&claims.raffle).unwrap().end_ts, end_ts);
+    assert_eq!(claims.position().unwrap().entries_claimed, 2);
+    assert_eq!(claims.stored_raffle().end_ts, before.0.end_ts);
 }
 
-/// Spec E-E6: a claim lands before the raffle's end. At `end_ts` the entries
-/// are closed, and the draw is what comes next.
+/// Spec E-E6 and E-I4: a claim lands before the raffle's end, by the
+/// cluster's clock. At `end_ts` the entries are closed, and the draw is what
+/// comes next.
 #[test]
 fn a_claim_lands_before_the_raffles_end() {
     let mut claims = Claims::new();
@@ -5290,8 +5421,9 @@ fn fixture_rules(json: &serde_json::Value) -> [MembershipRule; 3] {
 /// The devnet fixture set (PIG-115), as `scripts/fixtures` builds it on a
 /// local validator with the Token Metadata and mpl-core programs among the
 /// fixtures here: each stand-in passes the rule of its collection, and every
-/// look-alike fails the rule it imitates (spec E-E5). Devnet's set has the
-/// same structure, from another seed.
+/// look-alike fails the rule it imitates (spec E-E5): the backstop to the
+/// service's filter (spec E-I2). Devnet's set has the same structure, from
+/// another seed.
 ///
 /// A dump is a stand-in's metadata account, or its asset. Nobody here signs
 /// for the fixture wallet that holds one, so the wallet here holds a clone:

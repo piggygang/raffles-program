@@ -12,12 +12,12 @@ use {
     crate::{
         harness::{
             accept_authority, allowlist_add, allowlist_remove, cancel_raffle,
-            cancel_raffle_accounts, close_core_raffle, close_core_raffle_accounts, close_raffle,
-            close_raffle_accounts, create_core_raffle, create_core_raffle_accounts, create_raffle,
-            create_raffle_accounts, creator_add, creator_remove, decode_event, grouped,
-            init_config, label, longest_terms, reclaim_core_prize, reclaim_core_prize_accounts,
-            reclaim_prize, reclaim_prize_accounts, set_authority, settings, terms, update_config,
-            Sent, Test,
+            cancel_raffle_accounts, claim_entries, close_core_raffle, close_core_raffle_accounts,
+            close_raffle, close_raffle_accounts, create_core_raffle, create_core_raffle_accounts,
+            create_raffle, create_raffle_accounts, creator_add, creator_remove, decode_event,
+            grouped, init_config, label, longest_terms, piggy_rules, reclaim_core_prize,
+            reclaim_core_prize_accounts, reclaim_prize, reclaim_prize_accounts, set_authority,
+            settings, terms, update_config, Nft, Sent, Test, LAMPORTS_PER_SOL, PIGGY_GANG,
         },
         metaplex::{
             collection_item, collection_nft, core_collection, core_collection_asset, core_owner,
@@ -188,8 +188,8 @@ fn a_vault_replaces_every_setting_at_once() {
     assert_eq!((config.min_duration, config.max_duration), (60, 120));
 }
 
-/// Moving to another multisig: the old vault proposes, the new one accepts
-/// (registries §7g).
+/// Spec E-A5: moving to another multisig takes a signature of each vault. The
+/// old vault proposes, the new one accepts (registries §7g).
 #[test]
 fn a_vault_hands_the_authority_to_another_vault() {
     let (mut test, vault) = handed_over();
@@ -955,6 +955,67 @@ fn a_dao_drops_prize_and_rent_come_back_to_the_vault_without_a_proposal() {
         assert!(test.raffle(&raffle).is_none());
     }
     assert_eq!(test.lamports(&vault.address), before + held);
+}
+
+/// Spec E-E12 and D10: a raffle that the vault created is the vault's, and
+/// the vault is the one wallet that can't enter it. The multisig's members
+/// are wallets of their own: a member's personal key is not the creator's,
+/// and each member enters the vault's raffle with a pig it holds. The vault's
+/// own claim is refused, as a vault transaction that its members approved.
+#[test]
+fn the_vaults_members_enter_its_raffle_and_the_vault_does_not() {
+    let (mut test, vault) = handed_over();
+    // Rules that the pigs here meet, which the vault sets.
+    let collection = core_collection(&mut test);
+    let rules = piggy_rules(Keypair::new().pubkey(), test.payer.pubkey(), collection);
+    vault.run(
+        &mut test,
+        update_config(
+            vault.address,
+            ConfigUpdate {
+                membership_rules: Some(rules),
+                ..ConfigUpdate::default()
+            },
+        ),
+    );
+    // A DAO Drop: the vault lists a token and raffles one of it.
+    let prize = token(&mut test, 6);
+    give(&mut test, prize, vault.address, 1);
+    let mut accounts = create_raffle_accounts(vault.address, 1, prize, PrizeKind::Mint, prize);
+    accounts.creator_entry = None;
+    accounts.prize_metadata = None;
+    let terms = terms(test.now());
+    vault.run_all(
+        &mut test,
+        &[
+            allowlist_add(vault.address, PrizeKind::Mint, prize),
+            create_raffle(&accounts, 1, 1, &terms),
+        ],
+    );
+    let raffle = accounts.raffle;
+    assert_eq!(test.raffle(&raffle).unwrap().creator, vault.address);
+
+    // Each member enters with a pig of its own, and pays its rent.
+    for member in vault.members() {
+        test.svm
+            .airdrop(&member.pubkey(), LAMPORTS_PER_SOL)
+            .unwrap();
+        let pig = core_collection_asset(&mut test, collection, member.pubkey());
+        let claim = claim_entries(member.pubkey(), raffle, &[Nft::asset(PIGGY_GANG, &pig)]);
+        test.send(&[claim], &[member]);
+        let position = test.entry_position(&raffle, &member.pubkey()).unwrap();
+        assert_eq!(position.entries_claimed, 1);
+    }
+    assert_eq!(test.raffle(&raffle).unwrap().total_entries, 3);
+
+    // The vault, with a pig of its own, can't.
+    let pig = core_collection_asset(&mut test, collection, vault.address);
+    let claim = claim_entries(vault.address, raffle, &[Nft::asset(PIGGY_GANG, &pig)]);
+    assert_eq!(
+        vault.run_err(&mut test, claim),
+        u32::from(RaffleError::CreatorCannotEnter)
+    );
+    assert_eq!(test.entry_position(&raffle, &vault.address), None);
 }
 
 /// What the program refuses a wallet, it refuses a vault: the members'
