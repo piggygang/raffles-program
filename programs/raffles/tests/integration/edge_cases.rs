@@ -45,6 +45,11 @@ fn rows() -> Vec<String> {
         .collect()
 }
 
+/// The cells of a line of a table, as written.
+fn cells(line: &str) -> Vec<&str> {
+    line.trim_matches('|').split('|').map(str::trim).collect()
+}
+
 /// The rows of the table under the heading `heading` of the document, each
 /// as its cells, as written. The section ends at the next heading of its
 /// level.
@@ -57,7 +62,7 @@ fn table(heading: &str) -> Vec<Vec<&'static str>> {
         .filter(|line| line.starts_with('|'))
         // The header and the line under it.
         .skip(2)
-        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+        .map(cells)
         .collect();
     assert!(
         !rows.is_empty(),
@@ -170,8 +175,9 @@ fn files(directory: &Path, extension: &str) -> Vec<(String, String)> {
     found
 }
 
-/// Sections 2 to 7 take the spec's rows, each once and in the spec's order,
-/// and the summary counts them.
+/// Sections 2 to 7 take the spec's rows, each in the section of its part,
+/// and the document has each of them once and in the spec's order: a section
+/// moved, or taken twice, fails here. The summary counts them.
 #[test]
 fn the_document_has_every_row_of_spec_11_in_its_order() {
     for (heading, prefix, count) in ROWS {
@@ -179,6 +185,16 @@ fn the_document_has_every_row_of_spec_11_in_its_order() {
         let expected: Vec<String> = (1..=count).map(|row| format!("{prefix}{row}")).collect();
         assert_eq!(rows, expected, "{heading}");
     }
+    // The document as a whole, which `table` doesn't see: it reads the first
+    // section with a heading. A line of a table takes a row when its first
+    // cell is the row.
+    let everywhere: Vec<&str> = DOCUMENT
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .map(|line| cells(line)[0])
+        .filter(|cell| cited_rows(cell) == [*cell])
+        .collect();
+    assert_eq!(everywhere, rows(), "the rows of docs/edge-cases.md");
 
     let total = rows().len();
     let tested = total - NOT_THE_PROGRAMS.len();
