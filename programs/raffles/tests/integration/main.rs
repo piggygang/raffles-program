@@ -4,8 +4,17 @@
 //!
 //! One test binary with modules, so the suite links LiteSVM once.
 
-// Test code may panic; the workspace lints are for program code.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Test code may panic, index and compute freely; the workspace lints are for
+// program code, the pedantic group's among them.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::pedantic,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm
+)]
 
 mod authority;
 mod cancel;
@@ -24,5 +33,6 @@ mod metaplex;
 mod orao;
 mod prize;
 mod registry;
+mod security;
 mod squads;
 mod vault;

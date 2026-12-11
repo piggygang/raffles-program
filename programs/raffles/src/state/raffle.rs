@@ -41,19 +41,26 @@ impl RaffleState {
     pub fn can_become(self, next: Self) -> bool {
         matches!(
             (self, next),
-            // request_draw: ended, with at least one entry.
-            (Self::Active, Self::Drawing)
+            (
+                Self::Active,
+                // request_draw: ended, with at least one entry.
+                Self::Drawing
                 // reclaim_prize: ended, with no entry.
-                | (Self::Active, Self::Settled)
+                | Self::Settled
                 // cancel_raffle: before the draw is requested.
-                | (Self::Active, Self::Cancelled)
+                | Self::Cancelled
+            ) | (
+                Self::Drawing,
                 // fulfill_draw: the randomness arrived, and the winner is
                 // recorded.
-                | (Self::Drawing, Self::Drawn)
+                Self::Drawn
                 // cancel_raffle, break-glass: stuck in Drawing.
-                | (Self::Drawing, Self::Cancelled)
+                | Self::Cancelled
+            ) | (
+                Self::Drawn,
                 // claim_prize, or reclaim_prize after the claim window.
-                | (Self::Drawn, Self::Settled)
+                Self::Settled
+            )
         )
     }
 

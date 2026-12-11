@@ -272,7 +272,13 @@ mod tests {
         super::*,
         crate::{
             constants::{FULL_GANG, MAX_ENTRY_CAP},
-            state::testing::{assert_error, assert_layout, assert_record, field, key},
+            state::testing::{
+                assert_error, assert_layout, assert_record, error_number, field, fuzz_config, key,
+            },
+        },
+        proptest::{
+            prelude::{any, prop, Just, Strategy},
+            prop_assert, prop_assert_eq, prop_oneof, proptest,
         },
     };
 
@@ -1606,5 +1612,113 @@ mod tests {
                 assert!(results.all(|result| result == first), "{nfts:?}");
             }
         }
+    }
+
+    // Fuzzing (docs/security.md, section 9): wallets' claims in one raffle,
+    // made up at random, run through `admits` and `enter` as `claim_entries`
+    // runs them. Whatever the claims, each enters whole or not at all, in
+    // any order of its NFTs, no wallet passes its cap or has the bonus twice,
+    // and the ranges of all the positions hold every entry index below the
+    // raffle's total once: what the draw relies on (spec E-D6).
+
+    /// One claim of a wallet's, as a byte per NFT: mostly the place of one
+    /// of the three rules, and now and then a byte that names none.
+    fn any_claim() -> impl Strategy<Value = (usize, Vec<u8>)> {
+        let rule_index = prop_oneof![12 => 0_u8..3, 1 => Just(3_u8), 1 => any::<u8>()];
+        (0..4_usize, prop::collection::vec(rule_index, 1..=14))
+    }
+
+    /// `rule_indexes` as `claim_entries` takes them on `position`, in a
+    /// raffle whose cap is `cap`, whose bonus is `bonus` and that has handed
+    /// out `total` entries: `admits` before any NFT is read, then an index
+    /// that names no rule refused as the handler's loop reaches it, then
+    /// `enter`. What the claim gained, or the number of its error.
+    fn run_claim(
+        position: &mut EntryPosition,
+        rule_indexes: &[u8],
+        (cap, bonus): (u8, u8),
+        total: u32,
+    ) -> std::result::Result<Entered, u32> {
+        if !position.admits(rule_indexes, cap) {
+            return Err(u32::from(RaffleError::EntryCapExceeded));
+        }
+        if rule_indexes
+            .iter()
+            .any(|&rule_index| usize::from(rule_index) >= MEMBERSHIP_RULE_COUNT)
+        {
+            return Err(u32::from(RaffleError::InvalidRuleIndex));
+        }
+        error_number(position.enter(rule_indexes, cap, bonus, total))
+    }
+
+    /// Spec E-E1, E-E7 and E-E16, and the draw's partition of the entries
+    /// (spec E-D6), whatever claims the wallets send in whatever order.
+    #[test]
+    fn any_claims_keep_the_cap_the_bonus_and_the_draws_partition() {
+        let raffle = (1..=MAX_ENTRY_CAP).prop_flat_map(|cap| (Just(cap), 0..=u8::MAX - cap));
+        proptest!(
+            fuzz_config(2_048),
+            |((cap, bonus) in raffle, claims in prop::collection::vec(any_claim(), 1..=16))| {
+                let mut positions: Vec<EntryPosition> = (0..4).map(|_| opened()).collect();
+                let mut nfts_entered = [0_usize; 4];
+                let mut bonuses = [0_u8; 4];
+                let mut total = 0_u32;
+
+                for (wallet, rule_indexes) in claims {
+                    let before = positions[wallet].clone();
+                    let mut after = before.clone();
+                    let result = run_claim(&mut after, &rule_indexes, (cap, bonus), total);
+
+                    // The same NFTs in another order: the same answer, and
+                    // the same position.
+                    for order in [
+                        rule_indexes.iter().rev().copied().collect::<Vec<_>>(),
+                        {
+                            let mut sorted = rule_indexes.clone();
+                            sorted.sort_unstable();
+                            sorted
+                        },
+                    ] {
+                        let mut other = before.clone();
+                        let answer = run_claim(&mut other, &order, (cap, bonus), total);
+                        prop_assert_eq!(&answer, &result);
+                        prop_assert_eq!(&other, &after);
+                    }
+
+                    let Ok(entered) = result else {
+                        // Whole or not at all.
+                        prop_assert_eq!(&after, &before);
+                        continue;
+                    };
+                    // The entries are the NFTs within the allowance, the
+                    // bonus is on top where the claim completes the set, and
+                    // a claim past the allowance is the one that does.
+                    let allowance = cap - before.entries_claimed;
+                    let entries = rule_indexes.len().min(usize::from(allowance));
+                    let collections = rule_indexes.iter().fold(0_u8, |bits, &rule| bits | (1 << rule));
+                    let completes =
+                        !before.bonus_awarded && before.collections_seen | collections == FULL_GANG;
+                    prop_assert!(rule_indexes.len() <= entries || completes);
+                    prop_assert_eq!(entered.bonus_entries, if completes { bonus } else { 0 });
+                    prop_assert_eq!(usize::from(entered.range.count), entries + usize::from(entered.bonus_entries));
+                    prop_assert_eq!(entered.range.start, total);
+
+                    total += u32::from(entered.range.count);
+                    nfts_entered[wallet] += rule_indexes.len();
+                    bonuses[wallet] += u8::from(entered.bonus_entries > 0);
+                    prop_assert!(after.entries_claimed <= cap);
+                    prop_assert!(nfts_entered[wallet] <= usize::from(cap) + 2);
+                    prop_assert!(bonuses[wallet] <= 1);
+                    positions[wallet] = after;
+                }
+
+                // Each entry index below the total is one position's, and
+                // none past it is anybody's.
+                for index in 0..total + 3 {
+                    let holders = positions.iter().filter(|position| position.holds_entry(index)).count();
+                    prop_assert_eq!(holders, usize::from(index < total), "index {}", index);
+                }
+            }
+        );
     }
 }

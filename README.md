@@ -11,7 +11,7 @@ This repository is the Anchor program behind PiggyGang Raffles. It is the only s
 | Randomness | ORAO VRF, never a slot hash or a blockhash |
 | NFTs | Metaplex Token Metadata and Metaplex Core, as entries and as prizes |
 | Interface | [`idls/raffles.json`](idls/raffles.json), with a [Rust client](clients/rust) and a [TypeScript client](clients/ts) generated from it |
-| Status | All 21 instructions have landed, and every edge case of the spec that the program has a part in has its tests ([docs/edge-cases.md](docs/edge-cases.md)). No release is tagged and `deployments.json` records no deployment yet: `v0.1.0` and the first devnet deploy come with PIG-155. |
+| Status | All 21 instructions have landed, every edge case of the spec that the program has a part in has its tests ([docs/edge-cases.md](docs/edge-cases.md)), and the security checklist holds ([docs/security.md](docs/security.md)). No release is tagged and `deployments.json` records no deployment yet: `v0.1.0` and the first devnet deploy come with PIG-155. |
 
 ## Contents
 
@@ -23,6 +23,7 @@ This repository is the Anchor program behind PiggyGang Raffles. It is the only s
 - [Events](#events)
 - [Errors](#errors)
 - [Fairness](#fairness)
+- [Security](#security)
 - [Toolchain](#toolchain), [Build](#build) and [Test](#test)
 - [Changing the program](#changing-the-program)
 - [CI](#ci)
@@ -720,6 +721,13 @@ A raffle's winner is drawn from randomness that [ORAO VRF](https://github.com/or
 
 [docs/instructions.md](docs/instructions.md), section 3, has all of it under `request_draw`, `fulfill_draw` and `cancel_raffle`.
 
+## Security
+
+What is at risk is the escrowed prizes: nobody deposits funds to enter, and no price or pool is involved. [docs/security.md](docs/security.md) is the checklist that the program is held to, signer and owner checks, PDA seeds, closes, arithmetic, CPIs and a claim's remaining accounts, each item with the tests that show it, and what the program trusts and accepts.
+
+- **In CI.** Clippy with the pedantic group and the restriction lints that keep arithmetic, indexing and other crates' enums honest, `unsafe_code` denied, `cargo audit` on all three lockfiles, and fuzz tests of a claim's batch, from the proofs' parsers to whole claims on the program's binary.
+- **Not on mainnet yet.** An external audit gates the mainnet deploy: section 13 of the checklist has the decision, and PIG-154 the audit.
+
 ## Toolchain
 
 | Tool | Version | Pinned in |
@@ -781,13 +789,14 @@ The unit tests sit next to the code in `programs/raffles/src`: `state/`, `events
 | --- | --- |
 | `config`, `authority`, `registry` | The authority's instructions: who may call them, what they write, each way they fail, and their events |
 | `create`, `create_core` | Both creates, byte for byte, and what the Core escrow assumes of mpl-core, against mainnet's own bytecode |
-| `claim` | Each holder proof against every look-alike, the receipts and positions, the cap, the Full Gang bonus, the spec's worked examples, and a claim's size and compute |
+| `claim` | Each holder proof against every look-alike, the receipts and positions, the cap, the Full Gang bonus, the spec's worked examples, and a claim's size and compute. `claim::fuzz` fuzzes whole batches against a model of the documents. |
 | `draw`, `cancel` | Draw requests and retries, ORAO's answer, the winner, and both kinds of cancel |
 | `prize`, `close`, `close_raffle` | Claims and reclaims of both prize kinds, and the refunds of both closes |
 | `lifecycle` | A raffle's whole life from its create to its close, every lamport accounted for, and the edge cases that span its instructions: an entrant that sells what it entered, and a pause in the middle of it all |
 | `vault` | The authority's instructions and the creates, sent as Squads v4 vault transactions |
 | `interface` | The committed IDL, the events document and the Rust client, against the program |
 | `edge_cases` | [docs/edge-cases.md](docs/edge-cases.md) against the tests: every row of the spec's §11 names the tests that show it, and each of them cites its row |
+| `security` | [docs/security.md](docs/security.md) against the code: every test it names exists, and it has every instruction, untyped account and ignored advisory, and the lints and jobs it rests on |
 
 ### Writing a test
 
@@ -853,16 +862,17 @@ cargo test -p raffles --test integration close_raffle::each_close_fits -- --noca
 
 - **Docs are tested.** The unit tests compare `docs/account-model.md`, `docs/events.md` and `docs/instructions.md` with the code and the IDL. Change an account, an event or an instruction together with its document. A new instruction needs a row in section 2 of the instructions document, and a section with its accounts table in section 3.
 - **Every edge case of the spec keeps its tests.** `docs/edge-cases.md` names the tests of each row of spec §11, and each of them cites its row in its doc comment ("Spec E-C1: …"). Rename or move such a test, and change its line there: the `edge_cases` tests compare the two.
+- **The security checklist keeps up.** A new instruction needs a row in section 3 of `docs/security.md`, and each of its `UncheckedAccount`s one in section 4. A test that the checklist names keeps its name, or changes its line there. The `security` tests compare them with the code and the IDL.
 - **Commit the IDL.** After a change to the interface, run `anchor build --ignore-keys` and copy `target/idl/raffles.json` over `idls/raffles.json`.
 - **Never renumber anything.** A new error goes at the end of `RaffleError`. A kind, state or reason is a `u8` field with an enum declared through `byte_enum!`, and its values never change. An event's name and fields never change either: a new need gets a new event.
 - **Emit once, at the end.** Call `emit_cpi!` after the instruction's last change, with `#[event_cpi]` on its accounts struct. Never `emit!`: readers take events from inner instructions, not from logs.
 - **Move a raffle's state through `Raffle::transition`,** which knows the state machine's six edges and refuses anything else.
 - **Write seeds that come from arguments as method calls,** such as `kind.to_le_bytes()`, never `&[kind]`. Anchor leaves an address it can't read out of the IDL without a warning, and the clients derive their addresses from the IDL.
 - **Keep a `/// CHECK:` comment to one line.** Anchor drops that line from the IDL's docs, and would keep a second one.
-- **No `unwrap`, `expect`, `panic`, lossy `as` or float arithmetic** in program code. `[workspace.lints]` warns on them, CI denies warnings, and the answer is a `RaffleError`. Tests may unwrap.
+- **No `unwrap`, `expect`, `panic`, unchecked arithmetic, indexing that can panic, lossy `as`, float arithmetic or unsafe code** in program code, and no match on an enum that leaves a variant to a wildcard. `[workspace.lints]` warns on them, with Clippy's pedantic group, CI denies warnings, and the answer is a `RaffleError`, `checked_*` or `saturating_*` on purpose, or `get`. Tests may unwrap, index and compute.
 - **Lay accounts out with `bump` first** and fixed-size fields before variable-length ones, and keep `_reserved` bytes at zero.
 
-Each of the five documents has a section on what later changes have to keep true.
+Each of the six documents has a section on what later changes have to keep true.
 
 ## CI
 
@@ -875,9 +885,12 @@ anchor build --ignore-keys
 cargo test --workspace
 scripts/version.sh check       # one version for the program, the IDL and both clients
 scripts/deployments.sh check   # a well-formed deployments.json
+for lock in Cargo.lock clients/rust/Cargo.lock scripts/fixtures/Cargo.lock; do
+  cargo audit --file "$lock"   # RustSec's advisories; .cargo/audit.toml has what is ignored
+done
 ```
 
-CI also checks that `Cargo.lock` has a single `solana-program`. Each workspace beside the program's has a CI job of its own. `scripts/fixtures` is a workspace apart because `cargo build-sbf` builds every member of the program's workspace for SBF, and an RPC client doesn't compile there:
+CI also checks that `Cargo.lock` has a single `solana-program`. The `audit` job reads the advisory database of the day, so a new advisory can fail a pull request that changed nothing: update the crate, or ignore the advisory with its reason in `.cargo/audit.toml` and in section 11 of `docs/security.md`. Each workspace beside the program's has a CI job of its own. `scripts/fixtures` is a workspace apart because `cargo build-sbf` builds every member of the program's workspace for SBF, and an RPC client doesn't compile there:
 
 ```sh
 cd scripts/fixtures
@@ -1001,7 +1014,8 @@ clients/rust/                         the Rust client, from the IDL (its own wor
 clients/ts/                           the TypeScript client, generated from the IDL by Codama
 deployments.json                      which release each cluster runs, and since which slot
 docs/                                 the account model, the instructions, the events, the
-                                      edge cases, the releases, and the spikes' write-ups
+                                      edge cases, the security checklist, the releases, and
+                                      the spikes' write-ups
 scripts/                              deploy-devnet.sh, the fixture dumps (dump-*.sh), and
                                       version.sh, deployments.sh and idl-drift.sh for releases
 scripts/fixtures/                     the devnet fixtures (PIG-115), its own workspace
@@ -1016,6 +1030,7 @@ scripts/fixtures/                     the devnet fixtures (PIG-115), its own wor
 | [docs/instructions.md](docs/instructions.md) | Every instruction's accounts, arguments, checks and errors, the pause, and the authority's hand-over |
 | [docs/events.md](docs/events.md) | Every event's layout, how the program emits events, and what a reader rebuilds from them |
 | [docs/edge-cases.md](docs/edge-cases.md) | Every edge case of the spec (§11): what the program does in it, and the tests that show it |
+| [docs/security.md](docs/security.md) | The security checklist, the tooling in CI, the risks accepted and the external audit |
 | [docs/releases.md](docs/releases.md) | Releases, pinning a client, `deployments.json` and the drift check |
 | [docs/spikes/pig-114-vrf-on-devnet.md](docs/spikes/pig-114-vrf-on-devnet.md) | Why the draw uses ORAO VRF: its latency and cost on devnet, and what it asks you to trust |
 | [docs/spikes/pig-133-claim-entries-budget.md](docs/spikes/pig-133-claim-entries-budget.md) | How many NFTs a claim fits in a transaction, by size and by compute |

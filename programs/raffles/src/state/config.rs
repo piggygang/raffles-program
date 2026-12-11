@@ -145,7 +145,11 @@ impl ConfigSettings {
             // set two bits of `collections_seen`, and earn the Full Gang
             // bonus without the full set (holder-proof §5).
             require!(
-                !self.membership_rules[..slot].contains(rule),
+                !self
+                    .membership_rules
+                    .iter()
+                    .take(slot)
+                    .any(|before| before == rule),
                 RaffleError::DuplicateMembershipRule
             );
         }
@@ -153,6 +157,7 @@ impl ConfigSettings {
     }
 
     /// The settings with what `update` names replaced.
+    #[must_use]
     pub fn with(self, update: &ConfigUpdate) -> Self {
         Self {
             paused: update.paused.unwrap_or(self.paused),
