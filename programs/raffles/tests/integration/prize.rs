@@ -604,10 +604,11 @@ fn a_wrapped_sol_escrow_goes_whole_with_what_was_sent_to_it() {
     }
 }
 
-/// Spec E-S4: only the winner claims the prize. Another entrant, a
-/// stranger, the raffle's creator and the config's authority are each
-/// refused, and leave everything as it was. Without the winner's signature
-/// the claim is malformed.
+/// Spec E-S4: only the winner claims the prize. Another entrant, a stranger,
+/// the raffle's creator and the config's authority are each refused, and
+/// leave everything as it was: nobody claims the prize for a winner that
+/// can't sign (spec E-S2). Without the winner's signature the claim is
+/// malformed.
 #[test]
 fn only_the_winner_claims_the_prize() {
     let mut draw = Draw::new();
@@ -1079,9 +1080,9 @@ fn a_drawing_raffle_keeps_its_prize() {
     }
 }
 
-/// Spec D21, prize escrow §2: the prize goes to the creator's associated
-/// token account, whoever asks. A creator that closed that account has it
-/// back: the caller pays its rent. A creator removed from the registry
+/// Spec D21, E-S11, prize escrow §2: the prize goes to the creator's
+/// associated token account, whoever asks. A creator that closed that account
+/// has it back: the caller pays its rent. A creator removed from the registry
 /// since the create gets its prize back like any other (spec E-C6).
 #[test]
 fn the_caller_pays_for_a_creators_token_account_that_is_gone() {
@@ -1128,10 +1129,10 @@ fn the_caller_pays_for_a_creators_token_account_that_is_gone() {
     );
 }
 
-/// Spec D21: the prize goes to the raffle's creator and to nobody else,
-/// whoever asks. A caller that names itself, or anyone, as the creator is
-/// refused, and so is one that names another wallet's token account, or one
-/// of the creator's that isn't its associated one.
+/// Spec D21 and E-S11: the prize goes to the raffle's creator and to nobody
+/// else, whoever asks. A caller that names itself, or anyone, as the creator
+/// is refused, and so is one that names another wallet's token account, or
+/// one of the creator's that isn't its associated one.
 #[test]
 fn the_prize_goes_to_its_creator_and_to_nobody_else() {
     let mut draw = Draw::new();
@@ -1196,9 +1197,10 @@ fn take_out(draw: &Draw, kind: EscrowKind, signer: &Keypair, claims: bool) -> In
 }
 
 /// The issue's acceptance: no way out of escrow strands a prize, a token or
-/// a Core asset. There are five: the winner's claim, the reclaim once the
-/// claim window has closed, the reclaim of a raffle without an entry, and of
-/// one cancelled before its draw or as stuck. A raffle that took each ends
+/// a Core asset. There are five: the winner's claim, and a stranger's
+/// reclaim (spec E-S11) once the claim window has closed (E-S1), of a raffle
+/// without an entry (E-D1), and of one cancelled before its draw (E-A1) or
+/// as stuck (E-D5). A raffle that took each ends
 /// with its prize where it belongs and `prize_out` set, which `close_raffle`
 /// waits for, and nothing moves the prize again.
 #[test]
@@ -1297,12 +1299,12 @@ fn every_way_out_of_escrow_moves_the_prize_once() {
 
 // A Core asset's claim and reclaim.
 
-/// Prize escrow §7: a pig from create to claim, on the clone of Piggy Gang's
-/// pig and its collection that the fixtures hold, at mainnet's rent. The
-/// winner comes to own the pig, which mpl-core moves and leaves otherwise as
-/// it was, byte for byte, and the collection with it. The raffle is Settled
-/// with its prize out, and the event's amount is 1. The winner signs
-/// mpl-core's transfer as its payer, and pays its fee and nothing else.
+/// Prize escrow §7, spec E-S5: a pig from create to claim, on the clone of
+/// Piggy Gang's pig and its collection that the fixtures hold, at mainnet's
+/// rent. The winner comes to own the pig, which mpl-core moves and leaves
+/// otherwise as it was, byte for byte, and the collection with it. The raffle
+/// is Settled with its prize out, and the event's amount is 1. The winner
+/// signs mpl-core's transfer as its payer, and pays its fee and nothing else.
 #[test]
 fn the_winner_claims_a_mainnet_pig() {
     let (mut draw, collection, pig) = mainnet_pig_raffle();
@@ -1354,10 +1356,10 @@ fn the_winner_claims_a_mainnet_pig() {
     assert_eq!(draw.vault(), vault);
 }
 
-/// Prize escrow §7: a pig from create to reclaim. A raffle of Piggy Gang's
-/// pig that nobody entered returns it to its creator at its end, and a
-/// stranger asks for that: it signs mpl-core's transfer as its payer, and
-/// pays nothing. The raffle is Settled, and the event names the asset and
+/// Prize escrow §7, spec E-S11: a pig from create to reclaim. A raffle of
+/// Piggy Gang's pig that nobody entered returns it to its creator at its end,
+/// and a stranger asks for that: it signs mpl-core's transfer as its payer,
+/// and pays nothing. The raffle is Settled, and the event names the asset and
 /// the stranger.
 #[test]
 fn a_mainnet_pig_returns_to_its_creator() {
@@ -1519,6 +1521,51 @@ fn an_oracle_holds_a_core_prize_back_while_it_refuses() {
     assert_eq!(core_owner(&draw.test, &pig), winner.pubkey());
 }
 
+/// Spec E-S10: an oracle holds the reclaim back the same way, and the claim
+/// window runs on while it refuses. Here the window closes with the asset
+/// still stuck: from then on the winner's claim is too late, and a
+/// stranger's reclaim fails in mpl-core for as long as the oracle refuses.
+/// Once the oracle lets the asset go, the same reclaim returns it to its
+/// creator.
+#[test]
+fn an_oracle_holds_a_core_reclaim_back_while_the_window_runs_on() {
+    let mut draw = Draw::new();
+    let pig = pig_raffle(&mut draw, 1);
+    let wallets = drawn(&mut draw);
+    let winner = &wallets[1];
+    let stranger = draw.test.stranger();
+    let oracle = Keypair::new().pubkey();
+    set_oracle(&mut draw.test, oracle, ExternalValidationResult::Rejected);
+    // The payer is the collection's update authority.
+    let add =
+        core_add_external_plugin(&draw.test, pig, draw.collection, oracle_at(oracle, REFUSES));
+    draw.test.send(&[add], &[]);
+    let with_the_oracle = |mut instruction: Instruction| {
+        instruction
+            .accounts
+            .push(AccountMeta::new_readonly(oracle, false));
+        instruction
+    };
+
+    draw.test.set_time(EXPIRY);
+    let late = with_the_oracle(claim_asset(&draw, winner));
+    assert_eq!(
+        refused(&mut draw.test, late, &[winner]),
+        u32::from(RaffleError::ClaimWindowClosed)
+    );
+    let reclaim = with_the_oracle(reclaim_asset(&draw, &stranger));
+    assert_eq!(
+        refused_by(&mut draw.test, reclaim.clone(), &[&stranger], mpl_core::ID),
+        INVALID_AUTHORITY
+    );
+    assert_eq!(core_owner(&draw.test, &pig), draw.raffle);
+
+    set_oracle(&mut draw.test, oracle, ExternalValidationResult::Pass);
+    draw.test.send(&[reclaim], &[&stranger]);
+    assert_eq!(core_owner(&draw.test, &pig), draw.deployer.pubkey());
+    assert_eq!(draw.stored().state().unwrap(), RaffleState::Settled);
+}
+
 /// A Raffle can own assets besides its prize: anyone can make its address an
 /// asset's owner. Only the asset that the raffle names is its prize, and the
 /// claim and the reclaim move no other: another asset in the prize's place
@@ -1644,13 +1691,14 @@ fn without_the_program(instruction: &Instruction, places: &[usize]) -> Instructi
 
 /// Another account in the place of one of `claim_prize`'s own fails in
 /// Anchor, before the program looks at the raffle, with the error for that
-/// account by its name. The winner's token account is created before the
-/// other accounts' constraints are checked, so in its place an address with
-/// nothing at it that isn't the winner's associated one, or the account of
-/// another mint, fails in the runtime: the Associated Token program is asked
-/// for an account that the claim didn't bring. The accounts that the claim
-/// writes have to be passed as writable, and the program has to be among
-/// them.
+/// account by its name. The prize goes to the winner's associated token
+/// account and nowhere else (spec E-S5). The winner's token account is
+/// created before the other accounts' constraints are checked, so in its
+/// place an address with nothing at it that isn't the winner's associated
+/// one, or the account of another mint, fails in the runtime: the Associated
+/// Token program is asked for an account that the claim didn't bring. The
+/// accounts that the claim writes have to be passed as writable, and the
+/// program has to be among them.
 #[test]
 fn another_account_in_the_place_of_one_of_the_claims_own_is_refused() {
     let mut draw = Draw::new();

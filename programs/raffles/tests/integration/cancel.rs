@@ -217,7 +217,8 @@ fn the_authority_cancels_a_raffle_with_entries_before_its_draw() {
 /// Spec E-A1: the cancel window is the whole time before the draw is
 /// requested: a raffle is cancelled live or once it has ended, at its end to
 /// the second and long after, with or without entries. Each reason that a
-/// cancel before the request can have is recorded as it was given.
+/// cancel before the request can have is recorded as it was given, rules that
+/// misstate the raffle among them (spec E-I7).
 #[test]
 fn a_raffle_is_cancelled_any_time_before_its_draw_for_any_of_four_reasons() {
     for (now, reason) in [
@@ -396,10 +397,10 @@ fn a_drawing_raffle_is_cancelled_only_once_its_draw_has_been_stuck_for_seven_day
     assert_eq!(draw.stored(), cancelled);
 }
 
-/// The break-glass delay counts from the first request (spec D15): asking
-/// again, which anyone can, doesn't move it. A raffle asked for again the
-/// day before the delay is up is cancelled when it would have been without
-/// that, and the cancel reads the latest request.
+/// The break-glass delay counts from the first request (spec D15, E-D5):
+/// asking again, which anyone can, doesn't move it. A raffle asked for again
+/// the day before the delay is up is cancelled when it would have been
+/// without that, and the cancel reads the latest request.
 #[test]
 fn asking_again_does_not_move_the_break_glass_delay() {
     let mut draw = Draw::new();
@@ -432,11 +433,11 @@ fn asking_again_does_not_move_the_break_glass_delay() {
     assert_eq!(draw.stored().state().unwrap(), RaffleState::Cancelled);
 }
 
-/// An answer that is out stands. A raffle whose latest request ORAO has
-/// answered has a winner that anyone can record, so the authority doesn't
-/// cancel it, however long it waits: the cancel fails, the raffle stays as
-/// it was, and `fulfill_draw` records the winner. Answers short of a quorum
-/// are no answer, and stop no cancel.
+/// Spec E-D5: an answer that is out stands. A raffle whose latest request
+/// ORAO has answered has a winner that anyone can record, so the authority
+/// doesn't cancel it, however long it waits: the cancel fails, the raffle
+/// stays as it was, and `fulfill_draw` records the winner. Answers short of a
+/// quorum are no answer, and stop no cancel.
 #[test]
 fn a_raffle_whose_answer_is_out_is_not_cancelled() {
     let mut draw = Draw::new();
@@ -600,9 +601,9 @@ fn a_cancel_takes_only_the_reasons_of_its_edge() {
     draw.test.send(&[instruction], &[]);
 }
 
-/// Only a raffle that is Active or Drawing is cancelled. One that is Drawn
-/// has its winner, and one that is Settled or Cancelled is past that,
-/// whatever the reason and the clock. A state byte that no instruction
+/// Spec E-D7: only a raffle that is Active or Drawing is cancelled. One that
+/// is Drawn has its winner, and one that is Settled or Cancelled is past
+/// that, whatever the reason and the clock. A state byte that no instruction
 /// writes is no state at all.
 #[test]
 fn a_raffle_past_its_draw_is_not_cancelled() {

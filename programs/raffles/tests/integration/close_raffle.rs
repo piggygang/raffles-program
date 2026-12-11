@@ -257,11 +257,11 @@ fn at_todays_rent_a_creator_has_back_all_but_what_its_draw_cost() {
 
 /// Spec §9, E-S9: every way a raffle ends lets it close, once its prize is
 /// out and every entry account is closed. The winner's claim, the reclaim at
-/// claim expiry, the cancel before the draw and the break-glass cancel, and a
-/// raffle that ended without an entry, which is still Active until its prize
-/// goes back. Each check stands in the way in turn: the state, the prize,
-/// then the entry accounts. Once nothing does, the close takes everything the
-/// three accounts hold to the creator.
+/// claim expiry, the cancel before the draw (E-A1) and the break-glass cancel
+/// (E-D5), and a raffle that ended without an entry (E-D1), which is still
+/// Active until its prize goes back. Each check stands in the way in turn:
+/// the state, the prize, then the entry accounts. Once nothing does, the
+/// close takes everything the three accounts hold to the creator.
 #[test]
 fn every_way_a_raffle_ends_lets_it_close_once_its_prize_and_entry_accounts_are_out() {
     let mut draw = Draw::new();

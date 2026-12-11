@@ -362,9 +362,9 @@ fn at_todays_rent_an_entrant_has_back_every_lamport_it_fronted() {
 
 /// Spec §9, R2: every way a raffle with entries ends lets its entry accounts
 /// close at once, in the second it ends: the winner's claim, the reclaim at
-/// claim expiry, the cancel before the draw, and the break-glass cancel. A
-/// close of all of them takes the raffle's count to zero, and leaves its
-/// state as it was.
+/// claim expiry, the cancel before the draw (E-A1), and the break-glass
+/// cancel (E-D5). A close of all of them takes the raffle's count to zero,
+/// and leaves its state as it was.
 #[test]
 fn every_way_a_raffle_with_entries_ends_lets_its_entry_accounts_close_at_once() {
     let mut draw = Draw::new();
@@ -629,11 +629,11 @@ fn a_pause_holds_no_rent_back() {
     }
 }
 
-/// A raffle's entry accounts close in as many closes as it takes, in any
-/// order, and whoever sends each: a wallet its own, the crank the rest. Each
-/// close counts down from what the one before it left, and its event says
-/// what is still open: the last one zero. A cancelled raffle's closes and
-/// its prize's return wait for each other in no order.
+/// Spec E-S7: a raffle's entry accounts close in as many closes as it takes,
+/// in any order, and whoever sends each: a wallet its own, the crank the
+/// rest. Each close counts down from what the one before it left, and its
+/// event says what is still open: the last one zero. A cancelled raffle's
+/// closes and its prize's return wait for each other in no order.
 #[test]
 fn entry_accounts_close_in_as_many_closes_as_it_takes() {
     let mut draw = Draw::new();
