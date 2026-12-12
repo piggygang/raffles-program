@@ -59,6 +59,10 @@ bincode = "1.3"
 # `precompiles`: ORAO's authorities fulfill a request through the Ed25519
 # precompile, and the `draw` tests run that fulfillment.
 litesvm = { version = "0.16.0", features = ["precompiles"] }
+# The fuzz tests of a claim's batch (docs/security.md, section 9): random
+# NFTs, accounts and rule indexes, each failure shrunk to its smallest case.
+# Without `fork` and `timeout`, which run each case in a process of its own.
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 # The released client, which the tests hold to the program
 # (tests/integration/interface.rs).
 raffles-client = { path = "../../clients/rust" }
