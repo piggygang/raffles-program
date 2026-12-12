@@ -84,6 +84,9 @@ use {
     solana_transaction::TransactionError,
 };
 
+// The fuzz test of a claim's batch, which builds on the helpers here.
+mod fuzz;
+
 const INSTRUCTIONS: &str = include_str!("../../../../docs/instructions.md");
 const ACCOUNT_MODEL: &str = include_str!("../../../../docs/account-model.md");
 

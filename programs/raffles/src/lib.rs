@@ -1,6 +1,19 @@
 //! PiggyGang Raffles: free holder-rewards raffles with escrowed prizes and
 //! an ORAO VRF draw. All authoritative raffle state lives here.
 
+// The unit tests may index, compute and match freely: the workspace lints
+// that forbid it are for program code, and so is the pedantic group. The
+// build without `cfg(test)` holds the program's code to all of them.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::pedantic,
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        clippy::wildcard_enum_match_arm
+    )
+)]
+
 pub mod constants;
 pub mod error;
 pub mod events;
@@ -17,6 +30,8 @@ declare_id!("RAFA9shRkA8Q9h2bSzCHGtaXNTE39yHV8DtxdguSsYM");
 
 #[program]
 pub mod raffles {
+    // Anchor's own way in: the handlers name every accounts struct.
+    #[allow(clippy::wildcard_imports)]
     use super::*;
 
     /// Creates `Config` with `settings`. Only the program's upgrade authority

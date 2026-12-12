@@ -19,6 +19,8 @@ env:
   ANCHOR_VERSION: 1.2.2
   SOLANA_VERSION: 4.1.2
   SOLANA_VERIFY_VERSION: 0.5.2
+  # The `audit` job's. Its advisory database is the day's.
+  CARGO_AUDIT_VERSION: 0.23.0
   # Builds the TypeScript client. The app pins the same release.
   NODE_VERSION: 24.19.0
   # Anchor never waits for interactive input.
@@ -130,6 +132,35 @@ jobs:
       # hold the IDL of record, the event document and the Rust client to the
       # program.
       - run: cargo test --workspace
+
+  # RustSec's advisories against the three lockfiles: the program's, the Rust
+  # client's and the fixtures tool's (docs/security.md, section 11). A
+  # vulnerability or unsound code fails the job, and .cargo/audit.toml has
+  # what is ignored, and why. The database is the day's, so a new advisory
+  # can fail a pull request that changed nothing: update the crate, or ignore
+  # the advisory with its reason in both places.
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+      # Keeps the installed cargo-audit between runs.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+      # From the root, where .cargo/audit.toml is, for each lockfile.
+      - name: Audit the three lockfiles
+        run: |
+          for lock in Cargo.lock clients/rust/Cargo.lock scripts/fixtures/Cargo.lock; do
+            cargo audit --file "$lock"
+          done
 
   # The PIG-115 fixtures tool, its own workspace too.
   fixtures:

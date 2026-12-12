@@ -404,6 +404,29 @@ pub fn wire_size(message: &Message) -> usize {
         + (length(message.instructions.len()) + instructions)
 }
 
+/// The seed that the fuzz tests make their cases from, unless
+/// `PROPTEST_RNG_SEED` gives another: the program's unit tests have the same.
+const FUZZ_SEED: u64 = 148;
+
+/// How a fuzz test runs (docs/security.md, section 9): `cases` cases made up
+/// from a fixed seed, so that every run tries the same ones, in CI as on a
+/// laptop, and a failure shows again. `PROPTEST_CASES` and
+/// `PROPTEST_RNG_SEED` replace either, for a longer run or other cases. A
+/// failure is shrunk to its smallest case, which the test prints, and isn't
+/// written to a file.
+pub fn fuzz_config(cases: u32) -> proptest::test_runner::Config {
+    use proptest::test_runner::{Config, RngSeed};
+    let mut config = Config::default();
+    if std::env::var_os("PROPTEST_CASES").is_none() {
+        config.cases = cases;
+    }
+    if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
+        config.rng_seed = RngSeed::Fixed(FUZZ_SEED);
+    }
+    config.failure_persistence = None;
+    config
+}
+
 /// `1232` as the documents write it: `1,232`.
 pub fn grouped(number: usize) -> String {
     let digits = number.to_string();

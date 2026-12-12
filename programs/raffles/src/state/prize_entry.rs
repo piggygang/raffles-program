@@ -273,16 +273,47 @@ impl CorePlugins {
             .filter(|registry| registry.key == Key::PluginRegistryV1)
             .ok_or(RaffleError::PrizeUnknownPlugin)?;
         Ok(Self {
-            permanent_delegate: registry.registry.iter().any(|record| {
-                matches!(
-                    record.plugin_type,
-                    PluginType::PermanentTransferDelegate
-                        | PluginType::PermanentBurnDelegate
-                        | PluginType::PermanentFreezeDelegate
-                )
-            }),
+            permanent_delegate: registry
+                .registry
+                .iter()
+                .any(|record| reaches_an_escrowed_asset(&record.plugin_type)),
             external: !registry.external_registry.is_empty(),
         })
+    }
+}
+
+/// Whether a plugin of `plugin_type` can reach an asset while the Raffle owns
+/// it: a permanent transfer, burn or freeze delegate, whose authority takes,
+/// destroys or locks the asset, whoever owns it (spec E-C10).
+///
+/// Every type is named, so that a newer `mpl-core` crate's new one fails the
+/// build until it is put on one side or the other.
+fn reaches_an_escrowed_asset(plugin_type: &PluginType) -> bool {
+    match plugin_type {
+        PluginType::PermanentTransferDelegate
+        | PluginType::PermanentBurnDelegate
+        | PluginType::PermanentFreezeDelegate => true,
+        // An owner's delegate has no power once the asset moves: mpl-core
+        // hands it to the new owner, and the Raffle grants nothing (prize
+        // escrow §3). The update authority's plugins change what the asset
+        // says, or hold its transfer back, as a token's issuer can freeze an
+        // escrow (spec E-S10).
+        PluginType::Royalties
+        | PluginType::FreezeDelegate
+        | PluginType::BurnDelegate
+        | PluginType::TransferDelegate
+        | PluginType::UpdateDelegate
+        | PluginType::Attributes
+        | PluginType::Edition
+        | PluginType::MasterEdition
+        | PluginType::AddBlocker
+        | PluginType::ImmutableMetadata
+        | PluginType::VerifiedCreators
+        | PluginType::Autograph
+        | PluginType::BubblegumV2
+        | PluginType::FreezeExecute
+        | PluginType::PermanentFreezeExecute
+        | PluginType::Groups => false,
     }
 }
 

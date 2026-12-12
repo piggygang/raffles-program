@@ -251,6 +251,39 @@ where
     assert_table(&format!("### {name}"), "", &rows);
 }
 
+/// The seed that the fuzz tests make their cases from, unless
+/// `PROPTEST_RNG_SEED` gives another.
+const FUZZ_SEED: u64 = 148;
+
+/// How a fuzz test runs (docs/security.md, section 9): `cases` cases made up
+/// from a fixed seed, so that every run tries the same ones, in CI as on a
+/// laptop, and a failure shows again. `PROPTEST_CASES` and
+/// `PROPTEST_RNG_SEED` replace either, for a longer run or other cases. A
+/// failure is shrunk to its smallest case, which the test prints, and isn't
+/// written to a file.
+pub fn fuzz_config(cases: u32) -> proptest::test_runner::Config {
+    use proptest::test_runner::{Config, RngSeed};
+    let mut config = Config::default();
+    if std::env::var_os("PROPTEST_CASES").is_none() {
+        config.cases = cases;
+    }
+    if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
+        config.rng_seed = RngSeed::Fixed(FUZZ_SEED);
+    }
+    config.failure_persistence = None;
+    config
+}
+
+/// What `result` comes to, with the number of its error: the program's
+/// errors are numbered, and a fuzz test compares numbers. An error that has
+/// none, which none of the program's is, is `u32::MAX`.
+pub fn error_number<T>(result: Result<T>) -> std::result::Result<T, u32> {
+    result.map_err(|error| match error {
+        Error::AnchorError(error) => error.error_code_number,
+        Error::ProgramError(_) => u32::MAX,
+    })
+}
+
 /// `result` is the program's error `expected`.
 pub fn assert_error<T: Debug>(result: Result<T>, expected: RaffleError) {
     match result {

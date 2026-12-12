@@ -416,6 +416,8 @@ impl<'a> CoreAsset<'a> {
         }
         for _ in 0..take_len(&mut registry)? {
             let record = RegistryRecord::deserialize(&mut registry).ok()?;
+            // Every type is named, so that a newer `mpl-core` crate's new one
+            // fails the build until it is put on one side or the other.
             match record.plugin_type {
                 PluginType::FreezeDelegate | PluginType::PermanentFreezeDelegate => {
                     control.frozen |= self.has_frozen(&record, plugins_at..registry_at)?;
@@ -424,10 +426,10 @@ impl<'a> CoreAsset<'a> {
                 // own hands, or in nobody's, it moves the asset for nobody
                 // else.
                 PluginType::TransferDelegate => {
-                    control.delegated |= matches!(
-                        record.authority,
-                        PluginAuthority::UpdateAuthority | PluginAuthority::Address { .. }
-                    );
+                    control.delegated |= match record.authority {
+                        PluginAuthority::UpdateAuthority | PluginAuthority::Address { .. } => true,
+                        PluginAuthority::None | PluginAuthority::Owner => false,
+                    };
                 }
                 // The update authority's to hand out, and to take back: from
                 // the owner's hands too, which it then moves the asset
@@ -435,7 +437,22 @@ impl<'a> CoreAsset<'a> {
                 PluginType::PermanentTransferDelegate => {
                     control.delegated |= record.authority != PluginAuthority::None;
                 }
-                _ => {}
+                // Neither freezes the asset nor moves it (`AssetControl`).
+                PluginType::Royalties
+                | PluginType::BurnDelegate
+                | PluginType::UpdateDelegate
+                | PluginType::Attributes
+                | PluginType::PermanentBurnDelegate
+                | PluginType::Edition
+                | PluginType::MasterEdition
+                | PluginType::AddBlocker
+                | PluginType::ImmutableMetadata
+                | PluginType::VerifiedCreators
+                | PluginType::Autograph
+                | PluginType::BubblegumV2
+                | PluginType::FreezeExecute
+                | PluginType::PermanentFreezeExecute
+                | PluginType::Groups => {}
             }
         }
         Some(control)
@@ -507,6 +524,8 @@ fn take_prefixed<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
 
 /// An optional byte as Borsh writes it: 0 for none, or 1 and then the byte.
 /// `None` when `rest` starts with neither.
+// The outer option is the read, and the inner one Borsh's.
+#[allow(clippy::option_option)]
 fn take_option(rest: &mut &[u8]) -> Option<Option<u8>> {
     match take(rest, 1)? {
         [0] => Some(None),
@@ -518,23 +537,25 @@ fn take_option(rest: &mut &[u8]) -> Option<Option<u8>> {
 /// `bytes` without the zero bytes at their end: a symbol as a rule holds it
 /// and as Token Metadata pads it compare as the text they are.
 fn without_padding(bytes: &[u8]) -> &[u8] {
-    let len = bytes
+    bytes
         .iter()
         .rposition(|&byte| byte != 0)
-        .map_or(0, |last| last + 1);
-    bytes.get(..len).unwrap_or(bytes)
+        .and_then(|last| bytes.get(..=last))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use {
         super::*,
-        crate::state::testing::{assert_enum, assert_error, assert_record, field, key},
+        crate::state::testing::{
+            assert_enum, assert_error, assert_record, error_number, field, fuzz_config, key,
+        },
         anchor_lang::solana_program::{program_option::COption, system_program},
         anchor_spl::{
             metadata::mpl_token_metadata::{
                 accounts::Metadata,
-                types::{Creator, TokenStandard},
+                types::{Collection, Creator, TokenStandard},
             },
             token::spl_token::state::{Account as TokenAccount, AccountState, Mint},
         },
@@ -547,6 +568,10 @@ mod tests {
                 TransferDelegate,
             },
             Asset, AuthorityType,
+        },
+        proptest::{
+            prelude::{any, prop, Just, Strategy},
+            prop_assert, prop_assert_eq, prop_oneof, proptest,
         },
     };
 
@@ -1510,6 +1535,7 @@ mod tests {
 
     /// One plugin of an asset's own: what the registry lists of it, and its
     /// data.
+    #[derive(Clone, Debug)]
     struct Listed {
         plugin_type: PluginType,
         authority: PluginAuthority,
@@ -2564,5 +2590,705 @@ mod tests {
             assert_eq!(plugin.data, data);
             assert_eq!(plugin.data[0], plugin.plugin_type as u8);
         }
+    }
+
+    // Fuzzing (docs/security.md, section 9). A generator makes up the
+    // accounts of a claim's NFT, from fields that are the rule's or not,
+    // under the program that owns such an account or another, whole or cut
+    // short. The proof's answer has to be what the fields say, worked out
+    // here check by check, in the order that `admits_token` and
+    // `admits_asset` document. Then the bytes are spoiled at random, and read
+    // without a panic, and as Borsh's own derive reads them. A failure is
+    // shrunk to its smallest case.
+
+    /// The rule's creator, its update authority and a stranger: the
+    /// addresses that the generator puts where an account names one.
+    fn any_party() -> impl Strategy<Value = Pubkey> {
+        prop_oneof![Just(key(1)), Just(key(2)), Just(key(43))]
+    }
+
+    /// Text of at most `max` bytes, with zero bytes after it up to `max` or
+    /// none: how Token Metadata wrote a name, a symbol or a URI, then and now.
+    fn any_padded_text(max: usize) -> impl Strategy<Value = String> {
+        (prop::collection::vec(0x20_u8..0x7f, 0..=max), any::<bool>()).prop_map(
+            move |(bytes, padding)| {
+                let text = String::from_utf8(bytes).unwrap();
+                if padding {
+                    padded(&text, max)
+                } else {
+                    text
+                }
+            },
+        )
+    }
+
+    /// A symbol: mostly the rule's, with zero bytes after it or none, and
+    /// otherwise the other collection's, a look-alike's, or any text.
+    fn any_symbol() -> impl Strategy<Value = String> {
+        prop_oneof![
+            4 => (3..=MembershipRule::SYMBOL_LEN).prop_map(|len| padded("PSG", len)),
+            1 => Just("PGG".to_owned()),
+            1 => prop::sample::select(vec!["PSGX", "psg", " PSG", "PSG\0X", "\0PSG"])
+                .prop_map(str::to_owned),
+            1 => any_padded_text(MembershipRule::SYMBOL_LEN)
+        ]
+    }
+
+    /// Every token standard that Token Metadata has.
+    fn any_token_standard() -> impl Strategy<Value = TokenStandard> {
+        prop::sample::select(vec![
+            TokenStandard::NonFungible,
+            TokenStandard::FungibleAsset,
+            TokenStandard::Fungible,
+            TokenStandard::NonFungibleEdition,
+            TokenStandard::ProgrammableNonFungible,
+            TokenStandard::ProgrammableNonFungibleEdition,
+        ])
+    }
+
+    /// Metadata of `MINT` or of another mint, under the rule's update
+    /// authority or another, with up to five creators who are the rule's or
+    /// not, verified or not, any token standard or none, and a collection or
+    /// none.
+    fn any_metadata() -> impl Strategy<Value = Metadata> {
+        let creators = prop::option::of(prop::collection::vec(
+            (any_party(), any::<bool>(), any::<u8>())
+                .prop_map(|(address, verified, share)| creator(address, verified, share)),
+            0..=5,
+        ));
+        (
+            (
+                prop_oneof![3 => Just(key(2)), 1 => Just(key(43))],
+                prop_oneof![3 => Just(MINT), 1 => Just(key(40))],
+            ),
+            (
+                any_padded_text(32),
+                any_symbol(),
+                any_padded_text(200),
+                any::<u16>(),
+            ),
+            creators,
+            (
+                any::<bool>(),
+                any::<bool>(),
+                prop::option::of(any::<u8>()),
+                prop::option::of(any_token_standard()),
+            ),
+            prop::option::of((any::<bool>(), any_party())),
+        )
+            .prop_map(
+                |(
+                    (update_authority, mint),
+                    (name, symbol, uri, seller_fee_basis_points),
+                    creators,
+                    (primary_sale_happened, is_mutable, edition_nonce, token_standard),
+                    collection,
+                )| Metadata {
+                    key: Key::MetadataV1,
+                    update_authority,
+                    mint,
+                    name,
+                    symbol,
+                    uri,
+                    seller_fee_basis_points,
+                    creators,
+                    primary_sale_happened,
+                    is_mutable,
+                    edition_nonce,
+                    token_standard,
+                    collection: collection.map(|(verified, key)| Collection { verified, key }),
+                    uses: None,
+                    collection_details: None,
+                    programmable_config: None,
+                },
+            )
+    }
+
+    /// A token account of `MINT` or of another mint, the holder's or a
+    /// stranger's, with no token, one or two, frozen, uninitialized or
+    /// neither, and with a delegate or none.
+    fn any_token_account() -> impl Strategy<Value = TokenAccount> {
+        (
+            prop_oneof![3 => Just(MINT), 1 => Just(key(40))],
+            prop_oneof![3 => Just(HOLDER), 1 => Just(key(41))],
+            prop_oneof![1 => Just(0_u64), 4 => Just(1), 1 => Just(2)],
+            prop_oneof![
+                4 => Just(AccountState::Initialized),
+                1 => Just(AccountState::Frozen),
+                1 => Just(AccountState::Uninitialized)
+            ],
+            prop::option::weighted(0.2, Just(key(42))),
+            0_u64..=1,
+        )
+            .prop_map(|(mint, owner, amount, state, delegate, delegated_amount)| {
+                TokenAccount {
+                    mint,
+                    owner,
+                    amount,
+                    state,
+                    delegate: delegate.map_or(COption::None, COption::Some),
+                    delegated_amount,
+                    ..TokenAccount::default()
+                }
+            })
+    }
+
+    /// The two accounts that a claim brings for a Token Metadata NFT, as the
+    /// generator makes them up.
+    #[derive(Clone, Debug)]
+    struct TokenNft {
+        token: TokenAccount,
+        /// The program that owns the token account.
+        token_program: Pubkey,
+        metadata: Metadata,
+        /// The program that owns the metadata account.
+        metadata_program: Pubkey,
+        /// The metadata account's first byte, Token Metadata's key: a
+        /// metadata account's mostly, and another account's otherwise.
+        key: u8,
+        /// The metadata account's size: one of the two that Piggies have.
+        len: usize,
+        /// Where the metadata account stops, when it stops short of the
+        /// token standard.
+        cut: Option<usize>,
+    }
+
+    impl TokenNft {
+        /// The token account's data and the metadata account's.
+        fn accounts(&self) -> (Vec<u8>, Vec<u8>) {
+            let mut metadata = stored(&self.metadata, self.len);
+            metadata[0] = self.key;
+            if let Some(cut) = self.cut {
+                metadata.truncate(cut);
+            }
+            (packed(&self.token), metadata)
+        }
+    }
+
+    fn any_token_nft() -> impl Strategy<Value = TokenNft> {
+        (
+            any_token_account(),
+            prop_oneof![5 => Just(spl_token::ID), 1 => Just(key(44))],
+            any_metadata(),
+            prop_oneof![5 => Just(mpl_token_metadata::ID), 1 => Just(key(45))],
+            prop_oneof![
+                8 => Just(Key::MetadataV1 as u8),
+                1 => Just(Key::MasterEditionV2 as u8),
+                1 => Just(Key::EditionV1 as u8),
+                1 => Just(Key::Uninitialized as u8)
+            ],
+            prop_oneof![Just(METADATA_LEN), Just(LONGER_METADATA_LEN)],
+            prop::option::weighted(0.1, any::<prop::sample::Index>()),
+        )
+            .prop_map(
+                |(token, token_program, metadata, metadata_program, key, len, cut)| {
+                    let cut = cut.map(|at| at.index(prefix_len(&metadata)));
+                    TokenNft {
+                        token,
+                        token_program,
+                        metadata,
+                        metadata_program,
+                        key,
+                        len,
+                        cut,
+                    }
+                },
+            )
+    }
+
+    /// What `tm_rule(b"PSG")` says of `nft`, worked out from its fields in
+    /// the order that `admits_token` checks them: the mint, or the number of
+    /// the error.
+    fn expected_of_token(nft: &TokenNft) -> std::result::Result<Pubkey, u32> {
+        let refused = |error: RaffleError| Err(u32::from(error));
+        let (rule, token, metadata) = (tm_rule(b"PSG"), &nft.token, &nft.metadata);
+        if nft.token_program != spl_token::ID || token.state == AccountState::Uninitialized {
+            return refused(RaffleError::InvalidTokenAccount);
+        }
+        if token.owner != HOLDER || token.amount != 1 {
+            return refused(RaffleError::NftNotHeld);
+        }
+        if token.state == AccountState::Frozen
+            || (token.delegate.is_some() && token.delegated_amount > 0)
+        {
+            return refused(RaffleError::NftDelegatedOrFrozen);
+        }
+        if nft.metadata_program != mpl_token_metadata::ID
+            || nft.key != Key::MetadataV1 as u8
+            || nft.cut.is_some()
+            || metadata.mint != token.mint
+        {
+            return refused(RaffleError::InvalidNftMetadata);
+        }
+        let verified = metadata
+            .creators
+            .iter()
+            .flatten()
+            .any(|creator| creator.address == rule.address && creator.verified);
+        let print = matches!(
+            metadata.token_standard,
+            Some(TokenStandard::NonFungibleEdition | TokenStandard::ProgrammableNonFungibleEdition)
+        );
+        if metadata.update_authority != rule.update_authority
+            || metadata.symbol.trim_end_matches('\0') != "PSG"
+            || !verified
+            || print
+        {
+            return refused(RaffleError::MembershipRuleNotMet);
+        }
+        Ok(token.mint)
+    }
+
+    /// The generators make NFTs that pass and NFTs that fail at each check of
+    /// the two proofs, so that the fuzz tests below try every way out of
+    /// them, and none of their properties holds for want of a case.
+    #[test]
+    fn the_generators_reach_every_outcome_of_the_proofs() {
+        use {
+            proptest::{strategy::ValueTree, test_runner::TestRunner},
+            std::collections::BTreeSet,
+        };
+        let mut runner = TestRunner::new(fuzz_config(1));
+        let refused = |errors: &[RaffleError]| -> BTreeSet<std::result::Result<(), u32>> {
+            errors
+                .iter()
+                .map(|&error| Err(u32::from(error)))
+                .chain([Ok(())])
+                .collect()
+        };
+
+        let tokens: BTreeSet<_> = (0..2_000)
+            .map(|_| {
+                let nft = any_token_nft().new_tree(&mut runner).unwrap().current();
+                expected_of_token(&nft).map(|_| ())
+            })
+            .collect();
+        let assets: BTreeSet<_> = (0..2_000)
+            .map(|_| expected_of_asset(&any_core_nft().new_tree(&mut runner).unwrap().current()))
+            .collect();
+
+        assert_eq!(
+            tokens,
+            refused(&[
+                RaffleError::InvalidTokenAccount,
+                RaffleError::NftNotHeld,
+                RaffleError::NftDelegatedOrFrozen,
+                RaffleError::InvalidNftMetadata,
+                RaffleError::MembershipRuleNotMet,
+            ])
+        );
+        assert_eq!(
+            assets,
+            refused(&[
+                RaffleError::InvalidCoreAsset,
+                RaffleError::NftNotHeld,
+                RaffleError::NftDelegatedOrFrozen,
+                RaffleError::MembershipRuleNotMet,
+            ])
+        );
+    }
+
+    /// Spec §6, E-E4 and E-E5: a Token Metadata NFT is admitted exactly
+    /// when its two accounts meet the rule, and otherwise refused with the
+    /// error of the first check that they fail.
+    #[test]
+    fn a_token_is_admitted_exactly_when_its_accounts_meet_the_rule() {
+        let rule = tm_rule(b"PSG");
+        proptest!(fuzz_config(4_096), |(nft in any_token_nft())| {
+            let (token, metadata) = nft.accounts();
+            let admitted = rule.admits_token(
+                &HOLDER,
+                (&nft.token_program, &token),
+                (&nft.metadata_program, &metadata),
+            );
+            prop_assert_eq!(error_number(admitted), expected_of_token(&nft));
+        });
+    }
+
+    /// Token Metadata's account through the token standard, as Borsh lays
+    /// it out, each field as raw as Borsh's derive can take it: what
+    /// `MetadataPrefix` reads in place, read by Borsh instead.
+    #[derive(AnchorDeserialize)]
+    struct RawMetadataPrefix {
+        key: u8,
+        update_authority: Pubkey,
+        mint: Pubkey,
+        _name: Vec<u8>,
+        symbol: Vec<u8>,
+        _uri: Vec<u8>,
+        _seller_fee_basis_points: u16,
+        creators: Option<Vec<RawCreator>>,
+        _primary_sale_happened: u8,
+        _is_mutable: u8,
+        _edition_nonce: Option<u8>,
+        token_standard: Option<u8>,
+    }
+
+    #[derive(AnchorDeserialize)]
+    struct RawCreator {
+        address: Pubkey,
+        verified: u8,
+        _share: u8,
+    }
+
+    /// A few bytes of `data` replaced at random places, then the data cut at
+    /// any place, or not.
+    fn spoiled(
+        mut data: Vec<u8>,
+        spoils: Vec<(prop::sample::Index, u8)>,
+        cut: Option<prop::sample::Index>,
+    ) -> Vec<u8> {
+        for (at, byte) in spoils {
+            if !data.is_empty() {
+                let at = at.index(data.len());
+                data[at] = byte;
+            }
+        }
+        if let Some(cut) = cut {
+            let at = cut.index(data.len() + 1);
+            data.truncate(at);
+        }
+        data
+    }
+
+    fn any_spoils() -> impl Strategy<Value = Vec<(prop::sample::Index, u8)>> {
+        prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..=4)
+    }
+
+    /// Whatever bytes are in a metadata account's place, the proof reads
+    /// them without a panic, and as Borsh does: the same update authority,
+    /// mint, symbol, creators and token standard, or no metadata for either.
+    #[test]
+    fn spoiled_metadata_reads_as_borsh_reads_it() {
+        proptest!(
+            fuzz_config(4_096),
+            |(nft in any_token_nft(), spoils in any_spoils(), cut in prop::option::of(any::<prop::sample::Index>()))| {
+                let data = spoiled(nft.accounts().1, spoils, cut);
+                let ours = MetadataPrefix::read(&data);
+                let theirs = RawMetadataPrefix::deserialize(&mut &data[..])
+                    .ok()
+                    .filter(|raw| raw.key == Key::MetadataV1 as u8);
+                prop_assert_eq!(ours.is_some(), theirs.is_some());
+                if let (Some(ours), Some(theirs)) = (ours, theirs) {
+                    prop_assert_eq!(ours.update_authority, theirs.update_authority.as_ref());
+                    prop_assert_eq!(ours.mint, theirs.mint.as_ref());
+                    prop_assert_eq!(ours.symbol, &theirs.symbol[..]);
+                    prop_assert_eq!(ours.token_standard, theirs.token_standard);
+                    let creators = theirs.creators.unwrap_or_default();
+                    prop_assert_eq!(
+                        ours.creators.len(),
+                        creators.len() * MetadataPrefix::CREATOR_LEN
+                    );
+                    for party in [key(1), key(2), key(43)] {
+                        let verified = creators
+                            .iter()
+                            .any(|creator| creator.address == party && creator.verified == 1);
+                        prop_assert_eq!(ours.has_verified_creator(&party), verified);
+                    }
+                }
+            }
+        );
+    }
+
+    /// A plugin of an asset's own as the generator makes it up: of any type
+    /// that mpl-core has, in any hands, and frozen or not where it is a
+    /// freeze delegate.
+    #[derive(Clone, Debug)]
+    struct AnyPlugin {
+        plugin_type: PluginType,
+        authority: PluginAuthority,
+        frozen: bool,
+    }
+
+    impl AnyPlugin {
+        fn listed(&self) -> Listed {
+            let authority = self.authority.clone();
+            match self.plugin_type {
+                PluginType::FreezeDelegate => freeze(self.frozen, authority),
+                PluginType::PermanentFreezeDelegate => permanent_freeze(self.frozen, authority),
+                PluginType::TransferDelegate => transfer(authority),
+                PluginType::PermanentTransferDelegate => permanent_transfer(authority),
+                ref other => Listed {
+                    authority,
+                    ..of_type(other.clone())
+                },
+            }
+        }
+    }
+
+    fn any_plugin() -> impl Strategy<Value = AnyPlugin> {
+        let types: Vec<PluginType> = CONTROL_PLUGINS
+            .iter()
+            .chain(&OTHER_PLUGINS)
+            .cloned()
+            .collect();
+        (
+            prop::sample::select(types),
+            prop_oneof![
+                Just(PluginAuthority::None),
+                Just(PluginAuthority::Owner),
+                Just(PluginAuthority::UpdateAuthority),
+                Just(address(key(7)))
+            ],
+            any::<bool>(),
+        )
+            .prop_map(|(plugin_type, authority, frozen)| AnyPlugin {
+                plugin_type,
+                authority,
+                frozen,
+            })
+    }
+
+    /// The account that a claim brings for a Core asset, as the generator
+    /// makes it up.
+    #[derive(Clone, Debug)]
+    struct CoreNft {
+        owner: Pubkey,
+        update_authority: UpdateAuthority,
+        name: String,
+        uri: String,
+        seq: Option<u64>,
+        plugins: Vec<AnyPlugin>,
+        /// Oracles that the registry lists after the asset's own plugins.
+        external: usize,
+        /// Whether the account has a plugin header and a registry where it
+        /// has no plugin: mpl-core leaves them once the last one goes.
+        header: bool,
+        /// The program that owns the account.
+        program: Pubkey,
+        /// The account's first byte: an asset's key mostly, and another
+        /// account's otherwise.
+        key: u8,
+        /// Where the account stops, when it stops short of its base record.
+        cut: Option<prop::sample::Index>,
+    }
+
+    impl CoreNft {
+        fn base_record(&self) -> Vec<u8> {
+            let mut data = Vec::new();
+            BaseAssetV1 {
+                key: CoreKey::AssetV1,
+                owner: self.owner,
+                update_authority: self.update_authority.clone(),
+                name: self.name.clone(),
+                uri: self.uri.clone(),
+                seq: self.seq,
+            }
+            .serialize(&mut data)
+            .unwrap();
+            data
+        }
+
+        fn data(&self) -> Vec<u8> {
+            let base = self.base_record();
+            let base_len = base.len();
+            let listed: Vec<Listed> = self.plugins.iter().map(AnyPlugin::listed).collect();
+            let mut data = if listed.is_empty() && self.external == 0 && !self.header {
+                base
+            } else {
+                let external = (0..self.external)
+                    .map(|_| external(ExternalPluginAdapterType::Oracle))
+                    .collect();
+                with_all_plugins(base, &listed, external)
+            };
+            data[0] = self.key;
+            if let Some(cut) = &self.cut {
+                data.truncate(cut.index(base_len));
+            }
+            data
+        }
+    }
+
+    fn any_core_nft() -> impl Strategy<Value = CoreNft> {
+        let update_authority = prop_oneof![
+            4 => Just(UpdateAuthority::Collection(collection())),
+            1 => Just(UpdateAuthority::Collection(key(46))),
+            1 => Just(UpdateAuthority::Address(collection())),
+            1 => Just(UpdateAuthority::None)
+        ];
+        (
+            (
+                prop_oneof![3 => Just(HOLDER), 1 => Just(key(41))],
+                update_authority,
+            ),
+            (
+                any_padded_text(32),
+                any_padded_text(200),
+                prop::option::of(any::<u64>()),
+            ),
+            (
+                prop::collection::vec(any_plugin(), 0..=6),
+                0..=2_usize,
+                any::<bool>(),
+            ),
+            (
+                prop_oneof![5 => Just(mpl_core::ID), 1 => Just(key(47))],
+                prop_oneof![
+                    8 => Just(CoreKey::AssetV1 as u8),
+                    1 => Just(CoreKey::CollectionV1 as u8),
+                    1 => Just(CoreKey::HashedAssetV1 as u8),
+                    1 => Just(CoreKey::Uninitialized as u8)
+                ],
+                prop::option::weighted(0.1, any::<prop::sample::Index>()),
+            ),
+        )
+            .prop_map(
+                |(
+                    (owner, update_authority),
+                    (name, uri, seq),
+                    (plugins, external, header),
+                    (program, key, cut),
+                )| {
+                    CoreNft {
+                        owner,
+                        update_authority,
+                        name,
+                        uri,
+                        seq,
+                        plugins,
+                        external,
+                        header,
+                        program,
+                        key,
+                        cut,
+                    }
+                },
+            )
+    }
+
+    /// What `core_rule()` says of `nft`, worked out from its fields in the
+    /// order that `admits_asset` checks them.
+    fn expected_of_asset(nft: &CoreNft) -> std::result::Result<(), u32> {
+        let refused = |error: RaffleError| Err(u32::from(error));
+        if nft.program != mpl_core::ID || nft.key != CoreKey::AssetV1 as u8 || nft.cut.is_some() {
+            return refused(RaffleError::InvalidCoreAsset);
+        }
+        if nft.owner != HOLDER {
+            return refused(RaffleError::NftNotHeld);
+        }
+        let frozen = nft.plugins.iter().any(|plugin| {
+            plugin.frozen
+                && matches!(
+                    plugin.plugin_type,
+                    PluginType::FreezeDelegate | PluginType::PermanentFreezeDelegate
+                )
+        });
+        let delegated = nft.plugins.iter().any(|plugin| match plugin.plugin_type {
+            PluginType::TransferDelegate => matches!(
+                plugin.authority,
+                PluginAuthority::UpdateAuthority | PluginAuthority::Address { .. }
+            ),
+            PluginType::PermanentTransferDelegate => plugin.authority != PluginAuthority::None,
+            _ => false,
+        });
+        if frozen || delegated {
+            return refused(RaffleError::NftDelegatedOrFrozen);
+        }
+        if nft.update_authority != UpdateAuthority::Collection(collection()) {
+            return refused(RaffleError::MembershipRuleNotMet);
+        }
+        Ok(())
+    }
+
+    /// Spec §6, E-E4 and E-E5: a Core asset is admitted exactly when its
+    /// account meets the rule, whatever plugins it has, and otherwise refused
+    /// with the error of the first check that it fails.
+    #[test]
+    fn an_asset_is_admitted_exactly_when_its_account_meets_the_rule() {
+        let rule = core_rule();
+        proptest!(fuzz_config(4_096), |(nft in any_core_nft())| {
+            let admitted = rule.admits_asset(&HOLDER, (&nft.program, &nft.data()));
+            prop_assert_eq!(error_number(admitted), expected_of_asset(&nft));
+        });
+    }
+
+    /// A Core asset's base record as Borsh lays it out, with its strings as
+    /// raw bytes: what `CoreAsset::read` reads in place, read by Borsh's
+    /// derive instead.
+    #[derive(AnchorDeserialize)]
+    struct RawBaseRecord {
+        key: u8,
+        owner: Pubkey,
+        update_authority: UpdateAuthority,
+        _name: Vec<u8>,
+        _uri: Vec<u8>,
+        _seq: Option<u64>,
+    }
+
+    /// Who controls the asset in `data`, whose base record ends where
+    /// `after_base` starts, by mpl-core's own types: whether a freeze
+    /// delegate has frozen it, and whether a transfer delegate can move it.
+    /// Each record is read with Borsh where the header and the registry put
+    /// it, with offsets checked here: mpl-core's own `Asset::deserialize`
+    /// slices without a check, and panics on bytes that aren't an asset.
+    /// `None` where they don't read whole.
+    fn their_control(data: &[u8], mut after_base: &[u8]) -> Option<(bool, bool)> {
+        if after_base.is_empty() {
+            return Some((false, false));
+        }
+        let at = |offset: u64| usize::try_from(offset).ok().and_then(|at| data.get(at..));
+        let header = PluginHeaderV1::deserialize(&mut after_base).ok()?;
+        let registry =
+            PluginRegistryV1::deserialize(&mut at(header.plugin_registry_offset)?).ok()?;
+        let (mut frozen, mut delegated) = (false, false);
+        for record in &registry.registry {
+            match record.plugin_type {
+                PluginType::FreezeDelegate | PluginType::PermanentFreezeDelegate => {
+                    frozen |= match Plugin::deserialize(&mut at(record.offset)?).ok()? {
+                        Plugin::FreezeDelegate(plugin) => plugin.frozen,
+                        Plugin::PermanentFreezeDelegate(plugin) => plugin.frozen,
+                        _ => return None,
+                    };
+                }
+                PluginType::TransferDelegate => {
+                    delegated |= matches!(
+                        record.authority,
+                        PluginAuthority::UpdateAuthority | PluginAuthority::Address { .. }
+                    );
+                }
+                PluginType::PermanentTransferDelegate => {
+                    delegated |= record.authority != PluginAuthority::None;
+                }
+                _ => {}
+            }
+        }
+        Some((frozen, delegated))
+    }
+
+    /// Whatever bytes are in an asset's place, the proof reads them without
+    /// a panic, and reads the base record as Borsh does: the same owner and
+    /// update authority, and the plugins after them, or no asset for either.
+    /// Where it admits the asset, Borsh finds it the holder's and of the
+    /// rule's collection, and mpl-core's own types, wherever they read its
+    /// plugins whole, neither frozen nor delegated.
+    #[test]
+    fn a_spoiled_asset_reads_as_borsh_and_mpl_core_read_it() {
+        let rule = core_rule();
+        proptest!(
+            fuzz_config(4_096),
+            |(nft in any_core_nft(), spoils in any_spoils(), cut in prop::option::of(any::<prop::sample::Index>()))| {
+                let data = spoiled(nft.data(), spoils, cut);
+                let ours = CoreAsset::read(&data);
+                let mut after_base = &data[..];
+                let theirs = RawBaseRecord::deserialize(&mut after_base)
+                    .ok()
+                    .filter(|raw| raw.key == CoreKey::AssetV1 as u8);
+                prop_assert_eq!(ours.is_some(), theirs.is_some());
+                if let (Some(ours), Some(theirs)) = (&ours, &theirs) {
+                    prop_assert_eq!(ours.owner, theirs.owner.as_ref());
+                    prop_assert_eq!(&ours.update_authority, &theirs.update_authority);
+                    prop_assert_eq!(ours.plugins, after_base);
+                }
+
+                if rule.admits_asset(&HOLDER, (&mpl_core::ID, &data)).is_ok() {
+                    let theirs = theirs.unwrap();
+                    prop_assert_eq!(theirs.owner, HOLDER);
+                    prop_assert_eq!(theirs.update_authority, UpdateAuthority::Collection(collection()));
+                    if let Some((frozen, delegated)) = their_control(&data, after_base) {
+                        prop_assert!(!frozen && !delegated);
+                    }
+                }
+            }
+        );
     }
 }
