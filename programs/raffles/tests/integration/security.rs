@@ -95,34 +95,75 @@ fn named(cell: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Whether the test that `cargo test` calls `name` exists: `<module>::<test>`
-/// for a module of the integration tests, which may be nested, and
-/// `<path>::tests::<test>` for a unit test of `src/<path>.rs`. Its signature
-/// has `#[test]` among the attributes right above it.
+/// Whether the test that `cargo test` calls `name` exists. Its leading
+/// modules name a file, the longest run of them that names one of the
+/// integration tests or of the program's sources, and the rest are the
+/// modules that the file declares the test in: `claim::fuzz::<test>` is a
+/// test of `tests/integration/claim/fuzz.rs`, and `vrf::tests::<test>` one
+/// of the `mod tests` of `src/vrf.rs`.
 fn test_exists(name: &str) -> Result<(), String> {
     let segments: Vec<&str> = name.split("::").collect();
     let (test, modules) = segments
         .split_last()
         .filter(|(_, modules)| !modules.is_empty())
         .ok_or_else(|| format!("{name} names no test"))?;
-    let file = match modules {
-        [path @ .., "tests"] if !path.is_empty() => format!("{SOURCE}/{}.rs", path.join("/")),
-        modules => format!("{INTEGRATION}/{}.rs", modules.join("/")),
-    };
+    let (file, inline) = (1..=modules.len())
+        .rev()
+        .flat_map(|end| [INTEGRATION, SOURCE].map(|root| (root, end)))
+        .find_map(|(root, end)| {
+            let (path, inline) = modules.split_at(end);
+            let file = format!("{root}/{}.rs", path.join("/"));
+            std::path::Path::new(&file)
+                .is_file()
+                .then_some((file, inline))
+        })
+        .ok_or_else(|| format!("{name}: no file of tests/integration or src"))?;
     let source = std::fs::read_to_string(&file).map_err(|err| format!("{name}: {file}: {err}"))?;
-    let lines: Vec<&str> = source.lines().map(str::trim_start).collect();
-    let signature = format!("fn {test}() {{");
-    let found = lines.iter().enumerate().any(|(at, line)| {
-        *line == signature
-            && lines[..at]
-                .iter()
-                .rev()
-                .take_while(|line| line.starts_with("#["))
-                .any(|line| *line == "#[test]")
-    });
-    found
+    declared_tests(&source)
+        .iter()
+        .any(|(modules, found)| found == test && modules.as_slice() == inline)
         .then_some(())
-        .ok_or_else(|| format!("{file} has no test {test}"))
+        .ok_or_else(|| format!("{file} has no test {test} in the modules {inline:?}"))
+}
+
+/// The tests that `source` declares, each with the modules it is declared
+/// in, as rustfmt lays a file out: a test is a `fn <test>() {` with `#[test]`
+/// among the attributes right above it, and a module opens with
+/// `mod <module> {` and closes with the `}` at its own indentation.
+fn declared_tests(source: &str) -> Vec<(Vec<&str>, &str)> {
+    let mut tests = Vec::new();
+    let mut modules: Vec<(usize, &str)> = Vec::new();
+    let mut attributes: Vec<&str> = Vec::new();
+    for line in source.lines() {
+        let code = line.trim_start();
+        let indentation = line.len() - code.len();
+        if code.starts_with('}') && modules.last().is_some_and(|(at, _)| *at == indentation) {
+            modules.pop();
+        }
+        let declaration = code
+            .strip_prefix("pub(crate) ")
+            .or_else(|| code.strip_prefix("pub "))
+            .unwrap_or(code);
+        if let Some(module) = declaration
+            .strip_prefix("mod ")
+            .and_then(|rest| rest.strip_suffix(" {"))
+        {
+            modules.push((indentation, module));
+        }
+        if let Some(test) = code
+            .strip_prefix("fn ")
+            .and_then(|rest| rest.strip_suffix("() {"))
+            .filter(|_| attributes.contains(&"#[test]"))
+        {
+            tests.push((modules.iter().map(|(_, module)| *module).collect(), test));
+        }
+        if code.starts_with("#[") {
+            attributes.push(code);
+        } else {
+            attributes.clear();
+        }
+    }
+    tests
 }
 
 /// Every test that the checklist names exists: in the `Tests` column of an
@@ -150,6 +191,60 @@ fn every_test_the_checklist_names_exists() {
         .filter_map(|name| test_exists(name).err())
         .collect();
     assert!(missing.is_empty(), "{missing:#?}");
+}
+
+/// What the check above rests on: a test is found in the modules that
+/// declare it and in no others, so the name that a renamed module leaves
+/// behind is no test's.
+#[test]
+fn a_test_is_found_in_its_own_modules_only() {
+    let source = [
+        "fn helper() {",
+        "}",
+        "",
+        "#[cfg(test)]",
+        "mod regression_tests {",
+        "    #[test]",
+        "    fn data_that_stops_short_has_no_hash() {",
+        "    }",
+        "",
+        "    mod nested {",
+        "        /// A doc comment.",
+        "        #[test]",
+        "        #[ignore]",
+        "        fn deeper() {",
+        "        }",
+        "    }",
+        "",
+        "    fn no_test() {",
+        "    }",
+        "}",
+        "",
+        "#[test]",
+        "fn at_the_top() {",
+        "}",
+    ]
+    .join("\n");
+    assert_eq!(
+        declared_tests(&source),
+        [
+            (
+                vec!["regression_tests"],
+                "data_that_stops_short_has_no_hash"
+            ),
+            (vec!["regression_tests", "nested"], "deeper"),
+            (vec![], "at_the_top"),
+        ]
+    );
+
+    assert_eq!(test_exists("vrf::tests::a_request_is_only_oraos"), Ok(()));
+    assert!(test_exists("vrf::a_request_is_only_oraos").is_err());
+    assert!(test_exists("vrf::regression_tests::a_request_is_only_oraos").is_err());
+    assert_eq!(
+        test_exists("claim::fuzz::any_batch_enters_exactly_as_the_documents_read_it"),
+        Ok(())
+    );
+    assert!(test_exists("claim::any_batch_enters_exactly_as_the_documents_read_it").is_err());
 }
 
 /// Section 3's table of signers has a row for each instruction of the IDL of

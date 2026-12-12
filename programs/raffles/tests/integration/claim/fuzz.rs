@@ -32,7 +32,7 @@ use {
         sample::Index,
         test_runner::TestCaseError,
     },
-    raffles::state::{EntryRange, PrizeKind, RaffleTerms},
+    raffles::state::{EntryRange, EntryReceipt, PrizeKind, RaffleTerms},
     raffles_client::pda,
     solana_signer::Signer,
     std::{
@@ -466,11 +466,12 @@ impl World {
     /// program stores them are as `model` has them.
     fn agree(&self, raffle: Pubkey, model: &Model) -> Result<(), TestCaseError> {
         let test = &self.claims.test;
+        let wallet = self.claims.wallet.pubkey();
         let stored = test.raffle(&raffle).unwrap();
         prop_assert_eq!(stored.total_entries, model.total_entries);
         prop_assert_eq!(stored.open_entry_accounts, model.open_entry_accounts);
         let position = test
-            .entry_position(&raffle, &self.claims.wallet.pubkey())
+            .entry_position(&raffle, &wallet)
             .map(|position| ModelPosition {
                 entries_claimed: position.entries_claimed,
                 collections_seen: position.collections_seen,
@@ -480,9 +481,17 @@ impl World {
         prop_assert_eq!(&position, &model.position);
         for pooled in &self.pool {
             let mint = pooled.nft.mint;
+            // docs/account-model.md: the bump of the receipt's address, the
+            // raffle, the wallet that entered the NFT, and the NFT.
+            let receipt = model.receipts.contains(&mint).then(|| EntryReceipt {
+                bump: pda::entry_receipt(&raffle, &mint).1,
+                raffle,
+                wallet,
+                nft: mint,
+            });
             prop_assert_eq!(
-                test.entry_receipt(&raffle, &mint).is_some(),
-                model.receipts.contains(&mint),
+                test.entry_receipt(&raffle, &mint),
+                receipt,
                 "the receipt of {}",
                 mint
             );

@@ -885,9 +885,9 @@ anchor build --ignore-keys
 cargo test --workspace
 scripts/version.sh check       # one version for the program, the IDL and both clients
 scripts/deployments.sh check   # a well-formed deployments.json
-for lock in Cargo.lock clients/rust/Cargo.lock scripts/fixtures/Cargo.lock; do
-  cargo audit --file "$lock"   # RustSec's advisories; .cargo/audit.toml has what is ignored
-done
+cargo audit --file Cargo.lock &&
+  cargo audit --file clients/rust/Cargo.lock &&
+  cargo audit --file scripts/fixtures/Cargo.lock   # RustSec's advisories; .cargo/audit.toml has what is ignored
 ```
 
 CI also checks that `Cargo.lock` has a single `solana-program`. The `audit` job reads the advisory database of the day, so a new advisory can fail a pull request that changed nothing: update the crate, or ignore the advisory with its reason in `.cargo/audit.toml` and in section 11 of `docs/security.md`. Each workspace beside the program's has a CI job of its own. `scripts/fixtures` is a workspace apart because `cargo build-sbf` builds every member of the program's workspace for SBF, and an RPC client doesn't compile there:

@@ -300,8 +300,10 @@ PROPTEST_CASES=2000 PROPTEST_RNG_SEED=7 cargo test -p raffles --test integration
 PROPTEST_CASES=100000 cargo test -p raffles --lib membership_rule
 ```
 
-- **`cargo audit`**, as CI runs it, from the repository's root:
+- **`cargo audit`** from the repository's root. Like CI's job, it stops at the first lockfile that fails, and fails with it:
 
 ```sh
-for lock in Cargo.lock clients/rust/Cargo.lock scripts/fixtures/Cargo.lock; do cargo audit --file "$lock"; done
+cargo audit --file Cargo.lock &&
+  cargo audit --file clients/rust/Cargo.lock &&
+  cargo audit --file scripts/fixtures/Cargo.lock
 ```
