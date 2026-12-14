@@ -1,6 +1,7 @@
 //! Integration tests on LiteSVM: the program `anchor build` produced, next to
-//! Token Metadata, mpl-core and Squads v4 dumped from mainnet into
-//! `tests/fixtures`, and ORAO VRF dumped from devnet.
+//! Token Metadata, mpl-core and Squads v4 as mainnet runs them, and ORAO VRF
+//! as devnet runs it, which `scripts/fetch-programs.sh` dumps into
+//! `tests/fixtures`.
 //!
 //! One test binary with modules, so the suite links LiteSVM once.
 

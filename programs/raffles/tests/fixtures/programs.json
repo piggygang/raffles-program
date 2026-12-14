@@ -1,0 +1,22 @@
+{
+  "mpl_token_metadata.so": {
+    "cluster": "mainnet-beta",
+    "program": "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
+    "sha256": "31f0a627dba051a938de650464e55cc5397a4be0fd496929c1f9cf02fe5e9011"
+  },
+  "mpl_core.so": {
+    "cluster": "mainnet-beta",
+    "program": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d",
+    "sha256": "51d41542456639a01820c747e72b9d3b4ca258930a5bbb7e78db0cda133dc209"
+  },
+  "squads_multisig.so": {
+    "cluster": "mainnet-beta",
+    "program": "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf",
+    "sha256": "dec8d3e0fae58c7c8f2416e5f67c25e673f047afd6dd2bba4a47e0b29a01d34c"
+  },
+  "orao/orao_vrf.so": {
+    "cluster": "devnet",
+    "program": "VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y",
+    "sha256": "fe879afa2f899ad0fa2efbc876bccfea0529d89df4c1d46963292f9e05675330"
+  }
+}

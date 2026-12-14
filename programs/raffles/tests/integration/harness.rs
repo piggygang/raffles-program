@@ -36,12 +36,71 @@ use {
     solana_message::{Message, VersionedMessage},
     solana_signer::Signer,
     solana_transaction::{versioned::VersionedTransaction, TransactionError},
+    std::{
+        collections::BTreeMap,
+        sync::{Arc, Mutex},
+    },
 };
 
 /// Written by `anchor build`; the tests never build the program themselves.
 const RAFFLES_SO: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/../deploy/raffles.so");
-/// Written by `scripts/dump-fixtures.sh`.
+/// The accounts that `scripts/dump-fixtures.sh` and
+/// `scripts/dump-orao-fixtures.sh` wrote, and the programs of other projects
+/// that `scripts/fetch-programs.sh` fetched.
 pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+
+/// Loads `file`, a program of another project among the fixtures, at `id`.
+/// The repository doesn't commit those: `scripts/fetch-programs.sh` dumps
+/// each from the cluster that runs it, and `programs.json` pins its address
+/// and the SHA-256 of the build that the tests were written against. A
+/// program that isn't there, or is another build, fails the test with what
+/// to run. A run checks each program once: hashing it again for every test,
+/// unoptimized, would cost the suite seconds.
+pub fn load_program(svm: &mut LiteSVM, id: Pubkey, file: &'static str) {
+    type Checked = BTreeMap<(Pubkey, &'static str), Arc<[u8]>>;
+    static CHECKED: Mutex<Checked> = Mutex::new(BTreeMap::new());
+    // No test panics holding the lock: one that did would fail all the others.
+    let checked = CHECKED.lock().unwrap().get(&(id, file)).cloned();
+    let program = checked.unwrap_or_else(|| {
+        let program: Arc<[u8]> = pinned_program(id, file).into();
+        CHECKED
+            .lock()
+            .unwrap()
+            .insert((id, file), Arc::clone(&program));
+        program
+    });
+    svm.add_program(id, &program)
+        .unwrap_or_else(|err| panic!("loading {file}: {err}"));
+}
+
+/// The bytes of `file`, once they are the build that `programs.json` pins at
+/// `id`.
+fn pinned_program(id: Pubkey, file: &str) -> Vec<u8> {
+    let pins = std::fs::read_to_string(format!("{FIXTURES}/programs.json")).unwrap();
+    let pins: serde_json::Value = serde_json::from_str(&pins).unwrap();
+    let pin = &pins[file];
+    assert!(pin.is_object(), "programs.json pins no {file}");
+    assert_eq!(
+        pin["program"].as_str(),
+        Some(id.to_string().as_str()),
+        "programs.json pins {file} at another address"
+    );
+
+    let path = format!("{FIXTURES}/{file}");
+    let program = std::fs::read(&path)
+        .unwrap_or_else(|err| panic!("reading {path} ({err}); run scripts/fetch-programs.sh"));
+    let sha256: String = solana_sha256_hasher::hash(&program)
+        .to_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        Some(sha256.as_str()),
+        pin["sha256"].as_str(),
+        "{path} isn't the build that programs.json pins; run scripts/fetch-programs.sh"
+    );
+    program
+}
 
 /// A mainnet account among the fixtures, `{name}.json`, as
 /// `scripts/dump-fixtures.sh` wrote it with `solana account --output json`:
@@ -106,13 +165,8 @@ impl Test {
         let mut svm = LiteSVM::new();
         svm.add_program_from_file(raffles::ID, RAFFLES_SO)
             .unwrap_or_else(|err| panic!("loading {RAFFLES_SO} ({err}); run `anchor build` first"));
-        for (id, file) in [
-            (mpl_token_metadata::ID, "mpl_token_metadata.so"),
-            (mpl_core::ID, "mpl_core.so"),
-        ] {
-            svm.add_program_from_file(id, format!("{FIXTURES}/{file}"))
-                .unwrap_or_else(|err| panic!("loading fixture {file}: {err}"));
-        }
+        load_program(&mut svm, mpl_token_metadata::ID, "mpl_token_metadata.so");
+        load_program(&mut svm, mpl_core::ID, "mpl_core.so");
 
         let (payer, deployer) = (Keypair::new(), Keypair::new());
         for key in [&payer, &deployer] {

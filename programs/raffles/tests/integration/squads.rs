@@ -8,7 +8,7 @@
 
 use {
     crate::harness::{
-        custom_error, failed_program, fixture_account, wire_size, Sent, Test, FIXTURES,
+        custom_error, failed_program, fixture_account, load_program, wire_size, Sent, Test,
         LAMPORTS_PER_SOL,
     },
     anchor_lang::{
@@ -80,9 +80,7 @@ fn treasury(data: &[u8]) -> Pubkey {
 /// `multisig_create_v2` reads the creation fee and the treasury from. Returns
 /// the treasury.
 fn install(test: &mut Test) -> Pubkey {
-    test.svm
-        .add_program_from_file(ID, format!("{FIXTURES}/squads_multisig.so"))
-        .unwrap_or_else(|err| panic!("loading fixture squads_multisig.so: {err}"));
+    load_program(&mut test.svm, ID, "squads_multisig.so");
 
     let (config, account) = fixture_account("squads_program_config");
     assert_eq!(config, address(&[SEED_PREFIX, SEED_PROGRAM_CONFIG]));

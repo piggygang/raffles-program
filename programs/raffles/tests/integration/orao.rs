@@ -9,7 +9,7 @@
 //! the Ed25519 precompile included.
 
 use {
-    crate::harness::{dumped_account, Test, FIXTURES, LAMPORTS_PER_SOL},
+    crate::harness::{dumped_account, load_program, Test, FIXTURES, LAMPORTS_PER_SOL},
     anchor_lang::{
         prelude::{Instructions, Pubkey},
         solana_program::{instruction::Instruction, system_program, sysvar::SysvarId},
@@ -37,9 +37,7 @@ impl Orao {
     /// Loads the program and the two accounts, and makes keys of the test's
     /// the fulfillment authorities.
     pub fn load(test: &mut Test) -> Self {
-        test.svm
-            .add_program_from_file(orao_solana_vrf::ID, format!("{FIXTURES}/orao/orao_vrf.so"))
-            .unwrap_or_else(|err| panic!("loading fixture orao/orao_vrf.so: {err}"));
+        load_program(&mut test.svm, orao_solana_vrf::ID, "orao/orao_vrf.so");
         let mut addresses = ["treasury", "network_state"].map(|name| {
             let (address, account) = dumped_account(&format!("{FIXTURES}/orao/{name}.json"));
             test.svm.set_account(address, account).unwrap();

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The fixture set on a fresh local validator. Token Metadata and mpl-core load
-# from the committed program fixtures, the bytes the LiteSVM tests run, so this
-# needs no network. Writes scripts/fixtures/localnet/ and the stand-in dumps
-# that the raffles program's claim tests read, then stops the validator.
+# from the program fixtures, the bytes the LiteSVM tests run, which
+# scripts/fetch-programs.sh fetches first: the network is needed only while
+# they aren't there yet. Writes scripts/fixtures/localnet/ and the stand-in
+# dumps that the raffles program's claim tests read, then stops the validator.
 #
 #   scripts/fixtures/localnet.sh          # build, dump, stop
 #   scripts/fixtures/localnet.sh --keep   # leave the validator on :8899
@@ -19,6 +20,8 @@ if solana cluster-version --url "$url" >/dev/null 2>&1; then
   exit 1
 fi
 programs=programs/raffles/tests/fixtures
+# They aren't committed: fetched once, and checked against their pins.
+scripts/fetch-programs.sh
 work=$(mktemp -d)
 solana-test-validator --reset --quiet --ledger "$work/ledger" \
   --bpf-program metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s "$programs/mpl_token_metadata.so" \

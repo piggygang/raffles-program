@@ -13,6 +13,11 @@
 # Keypairs belong in ~/.config/solana/piggygang (README, "Keys").
 *-keypair.json
 
+# The programs of other projects that the tests load. They aren't ours to
+# hand on: scripts/fetch-programs.sh fetches them, and programs.json pins
+# each build (README, "Fixtures").
+/programs/raffles/tests/fixtures/**/*.so
+
 .env*
 .DS_Store
 .idea
