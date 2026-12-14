@@ -1,0 +1,74 @@
+# cargo deny check licenses, as CI's `licenses` job runs it from here on the
+# three workspaces: the program's, clients/rust's and scripts/fixtures'.
+# scripts/licenses.sh runs it on each, and holds the TypeScript client's
+# lockfile to the same `allow` list. Only the licenses check is set up here:
+# RustSec's advisories are cargo audit's (.cargo/audit.toml).
+
+[graph]
+# Every feature, so that the graph is the whole lockfile: `idl-build` brings
+# crates that the default features don't.
+all-features = true
+
+[licenses]
+# The tests' crates too: whoever runs the tests builds them.
+include-dev = true
+# Permissive licenses, which ask that their notices are kept and nothing of
+# the code that uses them. An expression with OR passes on any one of its
+# licenses: r-efi's "MIT OR Apache-2.0 OR LGPL-2.1-or-later" is taken as MIT.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+# A license allowed for one crate alone.
+exceptions = [
+    # Mozilla's root certificates, which scripts/fixtures' RPC client trusts:
+    # data, under a permissive license for data.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    # The Metaplex NFT Open Source License, below.
+    { crate = "mpl-core", allow = ["LicenseRef-Metaplex-NFT-1.0"] },
+    { crate = "mpl-token-metadata", allow = ["LicenseRef-Metaplex-NFT-1.0"] },
+]
+# One list for three workspaces, none of which has every entry.
+unused-allowed-license = "allow"
+unused-license-exception = "allow"
+# A crate that names no license is read from its license file, and the text
+# counts only when it is nearly the canonical one. The Metaplex license reads
+# as Apache-2.0 at 0.80, and it isn't: a text like that is left to a person.
+confidence-threshold = 0.95
+
+# mpl-core and mpl-token-metadata name no license. Their LICENSE is the
+# Metaplex(TM) NFT Open Source License, Version 1.0: Apache-2.0's terms, and
+# a clause of its own. The program is built with both, and the license counts
+# a work that links to theirs, or names its interfaces, as derived from it.
+# It isn't copyleft: a derived work as a whole may be under terms of its own,
+# MIT here, as long as the Work's own terms are kept (4b). Here those are a
+# copy of the license given with whatever is distributed, the source and the
+# program's binary (4a), and no Competitive Product made by modifying their
+# code (4c): the program uses both unchanged, and is no substitute for
+# either. The hash pins the text read on 2026-12-14, so another text fails
+# the check until someone reads it.
+[[licenses.clarify]]
+crate = "mpl-core"
+expression = "LicenseRef-Metaplex-NFT-1.0"
+license-files = [{ path = "LICENSE", hash = 0xd3dacb8e }]
+
+[[licenses.clarify]]
+crate = "mpl-token-metadata"
+expression = "LicenseRef-Metaplex-NFT-1.0"
+license-files = [{ path = "LICENSE", hash = 0xd3dacb8e }]
+
+# Names no license either. Its LICENSE is the Apache-2.0 text, word for word.
+[[licenses.clarify]]
+crate = "solana-config-interface"
+expression = "Apache-2.0"
+license-files = [{ path = "LICENSE", hash = 0xd0891cfa }]
+
+[licenses.private]
+# The repository's own crates, which are unpublished.
+ignore = true
