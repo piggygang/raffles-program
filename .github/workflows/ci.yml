@@ -110,6 +110,22 @@ jobs:
           path: ~/.cache/solana
           key: platform-tools-${{ runner.os }}-${{ hashFiles('Cargo.toml') }}
 
+      # The programs of other projects that the tests load, which the
+      # repository doesn't commit: they aren't ours to hand on. The script
+      # dumps each from the cluster that runs it, and keeps it only if it is
+      # the build that programs.json pins. The cache keeps them from run to
+      # run, so a run reads the clusters only when the pins change or the
+      # cache is gone. One that a cluster has upgraded since fails the run:
+      # the README's "Fixtures" has what to do then.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            programs/raffles/tests/fixtures/*.so
+            programs/raffles/tests/fixtures/orao/*.so
+          key: programs-${{ hashFiles('programs/raffles/tests/fixtures/programs.json') }}
+      - name: Fetch the programs the tests load
+        run: scripts/fetch-programs.sh
+
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -127,10 +143,10 @@ jobs:
           path: target/idl/raffles.json
           if-no-files-found: error
 
-      # LiteSVM, in-process: the programs from the build above plus the
-      # fixtures in programs/raffles/tests/fixtures. The `interface` tests
-      # hold the IDL of record, the event document and the Rust client to the
-      # program.
+      # LiteSVM, in-process: the program from the build above plus the
+      # fixtures in programs/raffles/tests/fixtures, the programs fetched
+      # above among them. The `interface` tests hold the IDL of record, the
+      # event document and the Rust client to the program.
       - run: cargo test --workspace
 
   # RustSec's advisories against the three lockfiles: the program's, the Rust

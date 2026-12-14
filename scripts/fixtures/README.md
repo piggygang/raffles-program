@@ -136,7 +136,7 @@ scripts/fixtures/localnet.sh          # build on a fresh validator, dump, stop
 scripts/fixtures/localnet.sh --keep   # leave the validator on :8899
 ```
 
-- **The validator:** Token Metadata and mpl-core load from `programs/raffles/tests/fixtures`, the bytes the LiteSVM tests run, so no network is needed. The localnet seed is public, and a throwaway payer is airdropped 50 SOL, since `solana-test-validator`'s rent is higher than devnet's. The script refuses to start while another validator answers on :8899, such as one left by `--keep`.
+- **The validator:** Token Metadata and mpl-core load from `programs/raffles/tests/fixtures`, the bytes the LiteSVM tests run. The repository doesn't commit them: the script runs `scripts/fetch-programs.sh` first, which needs the network only while they aren't there yet. The localnet seed is public, and a throwaway payer is airdropped 50 SOL, since `solana-test-validator`'s rent is higher than devnet's. The script refuses to start while another validator answers on :8899, such as one left by `--keep`.
 - **What the script writes:**
   - `scripts/fixtures/localnet/`
   - `programs/raffles/tests/fixtures/stand-ins/`, which `cargo test` runs through the raffles program's `claim_entries` (`the_fixture_sets_stand_ins_pass_and_its_look_alikes_fail`). Each stand-in must pass, and each look-alike must fail with `MembershipRuleNotMet`. A Core stand-in as dumped is its fixture wallet's: another wallet's claim with it fails with `NftNotHeld`.

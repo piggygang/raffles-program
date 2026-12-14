@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Dumps the mainnet programs the LiteSVM tests load, and the accounts of
 # theirs that the tests need, into programs/raffles/tests/fixtures, and
-# records which deploy each program came from. Token Metadata and Squads are
+# records which deploy each program came from. The programs aren't
+# committed: programs.json pins each build by its SHA-256, and
+# scripts/fetch-programs.sh fetches by it. Token Metadata and Squads are
 # immutable; rerun this when mpl-core ships an upgrade.
 #
 #   scripts/dump-fixtures.sh
@@ -11,13 +13,19 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+for tool in jq solana sha256sum; do
+  command -v "$tool" >/dev/null || { echo "$tool is not on PATH" >&2; exit 1; }
+done
+
 rpc_url=${MAINNET_RPC_URL:-https://api.mainnet-beta.solana.com}
 dir=programs/raffles/tests/fixtures
 squads=SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf
+# Each program: its file, its address, its source on GitHub, and the license
+# of that source. None of them is the repository's to hand on.
 programs=(
-  "mpl_token_metadata metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s"
-  "mpl_core CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
-  "squads_multisig $squads"
+  "mpl_token_metadata metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s metaplex-foundation/mpl-token-metadata Metaplex NFT Open Source License 1.0"
+  "mpl_core CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d metaplex-foundation/mpl-core Metaplex NFT Open Source License 1.0"
+  "squads_multisig $squads Squads-Protocol/v4 AGPL-3.0"
 )
 # Squads' one global account. `multisig_create_v2` reads the creation fee and
 # the treasury it goes to from it, so a test can't create a multisig without.
@@ -61,15 +69,20 @@ mkdir -p "$dir"
 # to another's pig.
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
+# The pins of every program among the fixtures, ORAO's included, which
+# scripts/dump-orao-fixtures.sh writes: this script replaces its own three.
+pins=$(cat "$dir/programs.json")
 {
   echo "# Program fixtures"
   echo
-  echo "Mainnet programs the LiteSVM tests load, written by \`scripts/dump-fixtures.sh\`. Don't edit by hand."
+  echo "Mainnet programs the LiteSVM tests load, and accounts of theirs, written by \`scripts/dump-fixtures.sh\`. Don't edit by hand."
   echo
-  echo "| File | Program | Last deployed slot | Upgradeable |"
-  echo "| --- | --- | --- | --- |"
+  echo "The programs are other projects', and the repository doesn't commit them: \`scripts/fetch-programs.sh\` dumps each from mainnet into this directory, and keeps it only if it is the build that \`programs.json\` pins by its SHA-256."
+  echo
+  echo "| File | Program | Last deployed slot | Upgradeable | Source | License |"
+  echo "| --- | --- | --- | --- | --- | --- |"
   for entry in "${programs[@]}"; do
-    read -r name id <<<"$entry"
+    read -r name id source license <<<"$entry"
     solana program dump --url "$rpc_url" "$id" "$staging/$name.so" >/dev/null
     show=$(solana program show --url "$rpc_url" "$id")
     slot=$(awk '/^Last Deployed In Slot:/ { print $5 }' <<<"$show")
@@ -77,7 +90,10 @@ trap 'rm -rf "$staging"' EXIT
     [[ -n $slot && -n $authority ]] || { echo "could not parse program show output for $id" >&2; exit 1; }
     upgradeable=yes
     [[ $authority == none ]] && upgradeable=no
-    echo "| \`$name.so\` | \`$id\` | $slot | $upgradeable |"
+    sha256=$(sha256sum <"$staging/$name.so" | cut -d' ' -f1)
+    pins=$(jq --arg file "$name.so" --arg program "$id" --arg sha256 "$sha256" \
+      '.[$file] = { cluster: "mainnet-beta", program: $program, sha256: $sha256 }' <<<"$pins")
+    echo "| \`$name.so\` | \`$id\` | $slot | $upgradeable | [$source](https://github.com/$source) | $license |"
   done
 
   slot=$(solana slot --url "$rpc_url")
@@ -97,6 +113,8 @@ trap 'rm -rf "$staging"' EXIT
   echo
   echo "Nor is \`orao/\`: \`scripts/dump-orao-fixtures.sh\` dumps devnet's ORAO VRF program and its accounts into it, with a README of its own."
 } >"$staging/README.md"
+jq . <<<"$pins" >"$staging/programs.json"
 mv "$staging"/* "$dir"/
 echo "Wrote $dir:"
 ls -l "$dir"
+echo "Commit the accounts, README.md and programs.json. The programs stay out of the repository (.gitignore)."

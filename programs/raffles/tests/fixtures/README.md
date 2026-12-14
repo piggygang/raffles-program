@@ -1,12 +1,14 @@
 # Program fixtures
 
-Mainnet programs the LiteSVM tests load, written by `scripts/dump-fixtures.sh`. Don't edit by hand.
+Mainnet programs the LiteSVM tests load, and accounts of theirs, written by `scripts/dump-fixtures.sh`. Don't edit by hand.
 
-| File | Program | Last deployed slot | Upgradeable |
-| --- | --- | --- | --- |
-| `mpl_token_metadata.so` | `metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s` | 380725176 | no |
-| `mpl_core.so` | `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d` | 455005931 | yes |
-| `squads_multisig.so` | `SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf` | 302582236 | no |
+The programs are other projects', and the repository doesn't commit them: `scripts/fetch-programs.sh` dumps each from mainnet into this directory, and keeps it only if it is the build that `programs.json` pins by its SHA-256.
+
+| File | Program | Last deployed slot | Upgradeable | Source | License |
+| --- | --- | --- | --- | --- | --- |
+| `mpl_token_metadata.so` | `metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s` | 380725176 | no | [metaplex-foundation/mpl-token-metadata](https://github.com/metaplex-foundation/mpl-token-metadata) | Metaplex NFT Open Source License 1.0 |
+| `mpl_core.so` | `CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d` | 455005931 | yes | [metaplex-foundation/mpl-core](https://github.com/metaplex-foundation/mpl-core) | Metaplex NFT Open Source License 1.0 |
+| `squads_multisig.so` | `SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf` | 302582236 | no | [Squads-Protocol/v4](https://github.com/Squads-Protocol/v4) | AGPL-3.0 |
 
 Accounts of those programs, in the `solana account --output json` format, read at slot 476633226:
 

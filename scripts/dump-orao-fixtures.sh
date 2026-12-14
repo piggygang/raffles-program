@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Dumps the devnet ORAO VRF program, and the accounts the LiteSVM tests run it
 # against, into programs/raffles/tests/fixtures/orao: the `draw` tests of the
-# raffles program, and the PIG-114 spike's while it exists. ORAO is
+# raffles program, and the PIG-114 spike's while it exists. The program isn't
+# committed: programs/raffles/tests/fixtures/programs.json pins its build by
+# its SHA-256, and scripts/fetch-programs.sh fetches by it. ORAO is
 # upgradeable, so rerun this when it ships an upgrade.
 #
 #   scripts/dump-orao-fixtures.sh
@@ -35,6 +37,7 @@ address_in() {
 }
 
 dir=programs/raffles/tests/fixtures/orao
+pins=programs/raffles/tests/fixtures/programs.json
 vrf=VRFzZoJdhFWL8rkvu87LpKM3RbcVezpMEc6X5GVDr7y
 network_state=$(solana find-program-derived-address "$vrf" string:orao-vrf-network-configuration |
   awk '{ print $1 }')
@@ -54,17 +57,24 @@ solana account --url "$rpc_url" "$network_state" --output json \
 treasury=$(address_in "$dir/network_state.json" 40) ||
   { echo "could not read the treasury from $dir/network_state.json" >&2; exit 1; }
 solana account --url "$rpc_url" "$treasury" --output json --output-file "$dir/treasury.json" >/dev/null
+# The build the tests run, by its hash, beside the mainnet programs' pins.
+sha256=$(sha256sum <"$dir/orao_vrf.so" | cut -d' ' -f1)
+jq --arg program "$vrf" --arg sha256 "$sha256" \
+  '.["orao/orao_vrf.so"] = { cluster: "devnet", program: $program, sha256: $sha256 }' \
+  "$pins" >"$pins.new"
+mv "$pins.new" "$pins"
 
 cat >"$dir/README.md" <<EOF
 # ORAO fixtures
 
 Devnet state the LiteSVM tests load, written by \`scripts/dump-orao-fixtures.sh\` at slot $slot. Don't edit by hand.
 
-- \`orao_vrf.so\`: the ORAO VRF program \`$vrf\`, last deployed in slot $deployed.
+- \`orao_vrf.so\`: the ORAO VRF program \`$vrf\`, last deployed in slot $deployed. ORAO publishes no source or license for the program, only for its SDK ([orao-network/solana-vrf](https://github.com/orao-network/solana-vrf), Apache-2.0), so the repository doesn't commit it: \`scripts/fetch-programs.sh\` dumps it from devnet, and keeps it only if it is the build that \`../programs.json\` pins by its SHA-256.
 - \`network_state.json\`: its configuration PDA \`$network_state\`, in the \`solana account --output json\` format. The tests replace its fulfillment authorities with their own keys.
 - \`treasury.json\`: the treasury \`$treasury\` the request fee goes to.
 
 The \`draw\` tests of the raffles program run \`request_draw\` and \`fulfill_draw\` against them.
 EOF
-echo "Wrote $dir:"
+echo "Wrote $dir and the program's pin in $pins:"
 ls -l "$dir"
+echo "Commit the accounts, README.md and programs.json. The program stays out of the repository (.gitignore)."

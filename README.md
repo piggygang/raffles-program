@@ -42,10 +42,11 @@ You need the [toolchain](#toolchain): Anchor 1.2.2, Agave 4.1.2 and Rust 1.95.0.
 git clone https://github.com/piggygang/raffles-program
 cd raffles-program
 anchor build --ignore-keys   # target/deploy/raffles.so and target/idl/raffles.json
+scripts/fetch-programs.sh    # once: the other projects' programs that the tests run
 cargo test                   # the LiteSVM suite: no validator, no network
 ```
 
-Always pass `--ignore-keys`, and never run `anchor keys sync` or `anchor deploy`. [Build](#build) explains why.
+Always pass `--ignore-keys`, and never run `anchor keys sync` or `anchor deploy`. [Build](#build) explains why. The tests run Token Metadata, mpl-core, Squads v4 and ORAO VRF, which aren't the repository's to commit: [Fixtures](#fixtures) says how they are fetched and pinned.
 
 ## How a raffle works
 
@@ -739,7 +740,7 @@ What is at risk is the escrowed prizes: nobody deposits funds to enter, and no p
 | solana-verify (deploys only; needs Docker) | 0.5.2 | `.github/workflows/ci.yml` |
 | Node (the TypeScript client only) | 24.19.0 | `.github/workflows/ci.yml` |
 
-The scripts for versions, deployments and the drift check also need `jq`, and `scripts/dump-orao-fixtures.sh` needs `jq` and `bc`.
+`scripts/fetch-programs.sh` and the scripts for versions, deployments and the drift check also need `jq`, and `scripts/dump-orao-fixtures.sh` needs `jq` and `bc`.
 
 ```sh
 # AVM must be v1-capable to install Anchor 1.x (avm self-update, once it is).
@@ -781,7 +782,7 @@ cargo test     # the tests alone, against the last build
 
 The tests run in-process on [LiteSVM](https://github.com/LiteSVM/litesvm): no validator and no network, a few seconds for the whole suite. Each test gets a fresh VM with `target/deploy/raffles.so` at the program's ID, so build before you run `cargo test` on its own.
 
-The VM also runs the programs that the raffles program works with, as the clusters run them: Token Metadata and mpl-core dumped from mainnet in every test, Squads v4 from mainnet for the vault tests, and ORAO VRF from devnet, with its network state and its treasury, for the draw's. Test keys stand in for ORAO's fulfillment authorities, so ORAO's own request and fulfillment run, with no mock.
+The VM also runs the programs that the raffles program works with, as the clusters run them: Token Metadata and mpl-core dumped from mainnet in every test, Squads v4 from mainnet for the vault tests, and ORAO VRF from devnet, with its network state and its treasury, for the draw's. Test keys stand in for ORAO's fulfillment authorities, so ORAO's own request and fulfillment run, with no mock. Those programs are other projects', and the repository doesn't commit them: `scripts/fetch-programs.sh` dumps them once, before the first test. A test that finds one missing, or a build other than the pinned one, fails and says to run it.
 
 The unit tests sit next to the code in `programs/raffles/src`: `state/`, `events.rs`, `instructions.rs` and `error.rs`. They hold the docs to the code, so every layout, size, rent figure, enum value, state transition, event, instruction and error in the docs is checked. The integration tests are modules of `programs/raffles/tests/integration`:
 
@@ -852,8 +853,9 @@ cargo test -p raffles --test integration close_raffle::each_close_fits -- --noca
 
 ### Fixtures
 
-- **Mainnet programs and accounts.** `programs/raffles/tests/fixtures` holds Token Metadata, mpl-core and Squads v4 as mainnet runs them, Squads' program config account, Piggy Gang's Core collection with one of its pigs, and the Token Metadata accounts of a SOL Gang and a Girl Gang pig. Token Metadata and Squads are immutable on mainnet. When mpl-core ships an upgrade, refresh the dump with `scripts/dump-fixtures.sh` and commit it: the script only reads, but the `solana` CLI still wants a default signer for it.
-- **ORAO VRF** is in `programs/raffles/tests/fixtures/orao`, as devnet runs it, and `scripts/dump-orao-fixtures.sh` refreshes it. The `draw` tests hold ORAO to what a request relies on.
+- **Other projects' programs aren't committed.** Token Metadata and mpl-core are under the Metaplex NFT Open Source License 1.0 and Squads v4 under AGPL-3.0, and ORAO publishes no source or license for its program: none of them is the repository's to hand on. `programs/raffles/tests/fixtures/programs.json` pins each one's address and the SHA-256 of the build the tests were written against. `scripts/fetch-programs.sh` dumps each from its cluster and keeps it only if it is that build, `.gitignore` keeps them out of commits, and CI caches them from run to run. The fixtures' [README](programs/raffles/tests/fixtures/README.md) has each one's source.
+- **Mainnet programs and accounts.** `programs/raffles/tests/fixtures` holds Squads' program config account, Piggy Gang's Core collection with one of its pigs, and the Token Metadata accounts of a SOL Gang and a Girl Gang pig, and pins Token Metadata, mpl-core and Squads v4 as mainnet runs them. Token Metadata and Squads are immutable on mainnet. Once mpl-core ships an upgrade, mainnet no longer serves the pinned build, and the fetch fails: refresh the dump with `scripts/dump-fixtures.sh`, which pins the new build, run the tests, and commit it. The script only reads, but the `solana` CLI still wants a default signer for it.
+- **ORAO VRF** is pinned there too, as devnet runs it, with its network state and its treasury in `programs/raffles/tests/fixtures/orao`. `scripts/dump-orao-fixtures.sh` refreshes them and the pin once ORAO ships an upgrade. The `draw` tests hold ORAO to what a request relies on.
 - **The fixture set's stand-ins** are in `programs/raffles/tests/fixtures/stand-ins`. `scripts/fixtures/localnet.sh` builds them on a local validator, and the `claim` tests run each through `claim_entries`: every stand-in passes, and every look-alike fails. [scripts/fixtures/README.md](scripts/fixtures/README.md) has the set.
 
 ## Changing the program
@@ -882,6 +884,7 @@ The gate, from the repository root:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 anchor build --ignore-keys
+scripts/fetch-programs.sh      # the other projects' programs that the tests run, as pinned
 cargo test --workspace
 scripts/version.sh check       # one version for the program, the IDL and both clients
 scripts/deployments.sh check   # a well-formed deployments.json
@@ -890,7 +893,7 @@ cargo audit --file Cargo.lock &&
   cargo audit --file scripts/fixtures/Cargo.lock   # RustSec's advisories; .cargo/audit.toml has what is ignored
 ```
 
-CI also checks that `Cargo.lock` has a single `solana-program`. The `audit` job reads the advisory database of the day, so a new advisory can fail a pull request that changed nothing: update the crate, or ignore the advisory with its reason in `.cargo/audit.toml` and in section 11 of `docs/security.md`. Each workspace beside the program's has a CI job of its own. `scripts/fixtures` is a workspace apart because `cargo build-sbf` builds every member of the program's workspace for SBF, and an RPC client doesn't compile there:
+CI also checks that `Cargo.lock` has a single `solana-program`. It caches the fetched programs by their pins, so a program that a cluster has upgraded since fails the fetch only once that cache is gone: [Fixtures](#fixtures) has what to do. The `audit` job reads the advisory database of the day, so a new advisory can fail a pull request that changed nothing: update the crate, or ignore the advisory with its reason in `.cargo/audit.toml` and in section 11 of `docs/security.md`. Each workspace beside the program's has a CI job of its own. `scripts/fixtures` is a workspace apart because `cargo build-sbf` builds every member of the program's workspace for SBF, and an RPC client doesn't compile there:
 
 ```sh
 cd scripts/fixtures
@@ -1006,9 +1009,9 @@ Anchor 1.2.2 is built on the Solana 3 crates, and every dependency is aligned to
 programs/raffles/src/                 the program: lib.rs dispatches to instructions/, the accounts
                                       are in state/, then events.rs, error.rs, constants.rs and vrf.rs
 programs/raffles/tests/integration/   LiteSVM tests: the harness and one module per area
-programs/raffles/tests/fixtures/      Token Metadata, mpl-core and Squads v4 dumped from mainnet,
-                                      mainnet pigs, the fixture set's stand-ins, and ORAO VRF
-                                      dumped from devnet
+programs/raffles/tests/fixtures/      mainnet pigs, the fixture set's stand-ins, ORAO's devnet
+                                      accounts, and the pins of the other projects' programs,
+                                      which scripts/fetch-programs.sh fetches
 idls/raffles.json                     the IDL of record: what a release publishes
 clients/rust/                         the Rust client, from the IDL (its own workspace)
 clients/ts/                           the TypeScript client, generated from the IDL by Codama
@@ -1016,8 +1019,9 @@ deployments.json                      which release each cluster runs, and since
 docs/                                 the account model, the instructions, the events, the
                                       edge cases, the security checklist, the releases, and
                                       the spikes' write-ups
-scripts/                              deploy-devnet.sh, the fixture dumps (dump-*.sh), and
-                                      version.sh, deployments.sh and idl-drift.sh for releases
+scripts/                              deploy-devnet.sh, fetch-programs.sh, the fixture dumps
+                                      (dump-*.sh), and version.sh, deployments.sh and
+                                      idl-drift.sh for releases
 scripts/fixtures/                     the devnet fixtures (PIG-115), its own workspace
 .github/actions/idl-drift/            the drift check, as an action for the consumers
 ```
