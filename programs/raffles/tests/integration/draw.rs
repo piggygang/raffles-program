@@ -1833,9 +1833,9 @@ fn a_request_whose_data_is_not_its_slot_is_refused() {
 /// records the new request: its number, the slot it ran in and its seed,
 /// which the draw takes from then on. `draw_requested_at` stays the first
 /// request's. ORAO has the new request, pending, with the vault as its
-/// client, and still has the first, unanswered: answers short of the quorum
-/// are no answer. The vault pays for the new one as for the first, and the
-/// sender pays the transaction's fee and nothing else.
+/// client, and still has the first, unanswered. The vault pays for the new
+/// one as for the first, and the sender pays the transaction's fee and
+/// nothing else.
 ///
 /// Every attempt is on the chain: an event, and an account of ORAO's, for
 /// each of three requests.
@@ -1844,12 +1844,9 @@ fn an_unanswered_request_is_asked_for_again_after_the_retry_timeout() {
     let mut draw = Draw::ended_with(3);
     let slot = draw.newest_slot();
     let first: DrawRequested = draw.request(slot).event();
-    // One of ORAO's authorities answers, and no more: no quorum.
-    draw.orao.fulfill(&mut draw.test, &first.vrf_seed, 0);
-    assert!(Orao::request(&draw.test, &first.vrf_seed)
-        .unwrap()
-        .pending()
-        .is_some());
+    // None of ORAO's authorities answers.
+    let request = Orao::request(&draw.test, &first.vrf_seed).unwrap();
+    assert!(request.pending().unwrap().responses.is_empty());
     draw.test.set_time(END + 5 * 60);
     draw.wait_for_the_retry();
     let landed_in = draw.test.slot();
@@ -1898,12 +1895,12 @@ fn an_unanswered_request_is_asked_for_again_after_the_retry_timeout() {
         (stored(&asked_again), rent(&draw.test, Raffle::SPACE))
     );
     assert_eq!(asked_again.state().unwrap(), RaffleState::Drawing);
-    // ORAO has both requests, each pending, each the vault's.
-    for (seed, answers) in [(first.vrf_seed, 1), (seed, 0)] {
+    // ORAO has both requests, each pending and unanswered, each the vault's.
+    for seed in [first.vrf_seed, seed] {
         let request = Orao::request(&draw.test, &seed).unwrap();
         let pending = request.pending().expect("the request is pending");
         assert_eq!(pending.client, pda::vault(&draw.raffle).0);
-        assert_eq!(pending.responses.len(), answers);
+        assert!(pending.responses.is_empty());
     }
     // The vault paid ORAO's fee and the new account's rent, and the sender
     // its one signature's fee.
@@ -2006,6 +2003,62 @@ fn a_request_that_orao_answered_is_not_asked_for_again() {
     let instruction = draw.fulfill(&wallet);
     let event: WinnerDrawn = draw.test.send(&[instruction], &[]).event();
     assert_eq!((event.winner, event.winner_index), (wallet.pubkey(), 1));
+}
+
+/// Spec E-D4, and security finding F-3: nor is a request asked for again
+/// once any of ORAO's authorities has answered it. ORAO's randomness is what
+/// a quorum's answers come to, and each authority answers in a transaction
+/// of its own. So whoever sees the answer that completes the quorum before
+/// it lands, a slot's leader for one, knows the winner it draws: a later
+/// request let through then could land ahead of it, for a second draw. With
+/// each count of answers short of the quorum, however long after the
+/// timeout, the request is refused, and the raffle and its vault stay as
+/// they were. The answers so far reveal nothing: the quorum's last answer
+/// completes the request, and anyone records its winner.
+#[test]
+fn a_request_that_an_authority_answered_is_not_asked_for_again() {
+    let mut draw = Draw::new();
+    let wallet = draw.enter(2);
+    draw.test.set_time(END);
+    let seed = draw.requested();
+    draw.wait_for_the_retry();
+    draw.test.make_blocks(1_000);
+    draw.test.set_time(END + 30 * DAY);
+    let drawing = draw.raffle_account();
+    let vault = draw.vault();
+    let quorum = draw.orao.quorum();
+    assert!(quorum >= 2, "a quorum of one leaves no answer short of it");
+
+    for authority in 0..quorum - 1 {
+        draw.orao.fulfill(&mut draw.test, &seed, authority);
+        let request = Orao::request(&draw.test, &seed).unwrap();
+        assert_eq!(request.pending().unwrap().responses.len(), authority + 1);
+
+        let slot = draw.newest_slot();
+        let again = draw.again(slot);
+        assert_eq!(
+            draw.refused(again),
+            u32::from(RaffleError::VrfRequestPartlyAnswered),
+            "{authority}"
+        );
+        assert_eq!(
+            (draw.raffle_account(), draw.vault()),
+            (drawing.clone(), vault),
+            "{authority}"
+        );
+    }
+
+    draw.orao.fulfill(&mut draw.test, &seed, quorum - 1);
+    let instruction = draw.fulfill(&wallet);
+    let event: WinnerDrawn = draw.test.send(&[instruction], &[]).event();
+    assert_eq!(event.winner, wallet.pubkey());
+    assert_eq!(
+        (event.vrf_request, event.vrf_randomness),
+        (
+            vrf::find_request_address(&seed).0,
+            draw.orao.randomness(&seed)
+        )
+    );
 }
 
 /// A later request reads ORAO's account for the raffle's latest seed, and
@@ -2161,9 +2214,9 @@ fn the_draw_fee_pays_for_three_pending_requests_and_the_creator_for_more() {
 
 /// A later request with several things wrong fails at the first of them, in
 /// the order of section 3 of the document: the pause, the raffle's state,
-/// the retry timeout, the latest request's account and its answer, the
-/// slot, the new request account's address and that it is new, and then
-/// whatever ORAO refuses.
+/// the retry timeout, the latest request's account and its answer, by a
+/// quorum or short of one, the slot, the new request account's address and
+/// that it is new, and then whatever ORAO refuses.
 #[test]
 fn a_later_requests_checks_come_in_the_documented_order() {
     let mut draw = Draw::ended_with(2);
@@ -2211,13 +2264,20 @@ fn a_later_requests_checks_come_in_the_documented_order() {
         u32::from(ErrorCode::ConstraintSeeds)
     );
     // ORAO answers the latest request, and the answer is taken away again:
-    // the account as it was before.
+    // the account as it was before. Then one authority answers, and that is
+    // taken away too.
     let pending = draw.test.svm.get_account(&latest).unwrap();
     draw.orao.fulfill_by_quorum(&mut draw.test, &replaced);
     let answered = request(&draw, stale, latest, elsewhere, stranger.pubkey());
     assert_eq!(
         draw.refused(answered.clone()),
         u32::from(RaffleError::VrfRequestFulfilled)
+    );
+    draw.test.svm.set_account(latest, pending.clone()).unwrap();
+    draw.orao.fulfill(&mut draw.test, &replaced, 0);
+    assert_eq!(
+        draw.refused(answered.clone()),
+        u32::from(RaffleError::VrfRequestPartlyAnswered)
     );
     draw.test.svm.set_account(latest, pending).unwrap();
     assert_eq!(

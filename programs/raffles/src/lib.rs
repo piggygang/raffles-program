@@ -201,11 +201,11 @@ pub mod raffles {
     ///
     /// A raffle that is Drawing is asked for again once
     /// `VRF_RETRY_TIMEOUT_SLOTS` have passed since its latest request, and
-    /// only while ORAO hasn't answered that one: the caller passes its
-    /// request account, the one of the raffle's `vrf_seed`, as
-    /// `vrf_previous_request`. The new request's number is the raffle's
-    /// `vrf_requests` plus 1, and the draw takes its answer and no earlier
-    /// one. A first request passes no previous one.
+    /// only while none of ORAO's authorities has answered that one: the
+    /// caller passes its request account, the one of the raffle's
+    /// `vrf_seed`, as `vrf_previous_request`. The new request's number is
+    /// the raffle's `vrf_requests` plus 1, and the draw takes its answer and
+    /// no earlier one. A first request passes no previous one.
     pub fn request_draw(ctx: Context<RequestDraw>, slot: u64) -> Result<()> {
         instructions::request_draw::handle_request_draw(ctx, slot)
     }

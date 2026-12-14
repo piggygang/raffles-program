@@ -13,16 +13,20 @@
 //! that anyone could compute long before, anyone could ask ORAO for it first.
 //!
 //! Once enough of ORAO's authorities have answered, the request account holds
-//! the randomness, which `fulfilled_randomness` reads.
+//! the randomness, which `fulfilled_randomness` reads. Until then it holds the
+//! answers so far, and `answered` reads how far they go.
 //!
 //! docs/instructions.md has what `request_draw` and `fulfill_draw` make of
 //! them, and why.
 
 use {
-    crate::constants::VRF_SEED_SLOT_WINDOW,
+    crate::{constants::VRF_SEED_SLOT_WINDOW, state::Answered},
     anchor_lang::prelude::*,
     core::cmp::Ordering,
-    orao_solana_vrf::{state::RandomnessV2, CONFIG_ACCOUNT_SEED, RANDOMNESS_ACCOUNT_SEED},
+    orao_solana_vrf::{
+        state::{RandomnessV2, RequestAccount},
+        CONFIG_ACCOUNT_SEED, RANDOMNESS_ACCOUNT_SEED,
+    },
 };
 
 /// The provider's program, as an accounts struct takes it.
@@ -90,6 +94,36 @@ pub fn fulfilled_randomness(owner: &Pubkey, data: &[u8]) -> Option<[u8; 64]> {
     }
     let request = RandomnessV2::try_deserialize(&mut &*data).ok()?;
     request.fulfilled().map(|fulfilled| fulfilled.randomness)
+}
+
+/// How far the provider's authorities have answered a request account: not
+/// at all, in part, or by a quorum, whose randomness `fulfilled_randomness`
+/// then reads. `owner` and `data` are the account's.
+///
+/// A request is pending until a quorum has answered, and holds the answers
+/// so far: each one an authority's signature of the seed. One of them makes
+/// it `Answered::Partly`, and the quorum's last makes it `Answered::Fully`.
+///
+/// `Answered::No` for an account that is no request of ORAO's, as
+/// `fulfilled_randomness` finds no randomness in one. The caller has checked
+/// the address, which is the seed's (`find_request_address`), so the account
+/// is that seed's request: ORAO creates it there and nowhere else, and closes
+/// none.
+///
+/// The data is read with ORAO's own type, behind its discriminator, as
+/// `fulfilled_randomness` reads it.
+pub fn answered(owner: &Pubkey, data: &[u8]) -> Answered {
+    if *owner != orao_solana_vrf::ID {
+        return Answered::No;
+    }
+    let Ok(account) = RandomnessV2::try_deserialize(&mut &*data) else {
+        return Answered::No;
+    };
+    match account.request {
+        RequestAccount::Fulfilled(_) => Answered::Fully,
+        RequestAccount::Pending(pending) if pending.responses.is_empty() => Answered::No,
+        RequestAccount::Pending(_) => Answered::Partly,
+    }
 }
 
 /// One entry of the SlotHashes sysvar: a slot, then the hash of its block.
@@ -230,6 +264,35 @@ mod tests {
         )
     }
 
+    /// A request that `answers` of ORAO's authorities have answered, short
+    /// of the quorum, as ORAO leaves its account: pending, at the size it
+    /// allocated, with each authority's signature of the seed.
+    fn pending(answers: u8) -> Vec<u8> {
+        let responses = (0..answers)
+            .map(|answer| RandomnessResponse {
+                pubkey: Pubkey::new_from_array([answer; 32]),
+                randomness: [answer + 1; 64],
+            })
+            .collect();
+        request_account(
+            RequestAccount::Pending(PendingRequest {
+                client: Pubkey::new_from_array([1; 32]),
+                seed: [2; 32],
+                responses,
+            }),
+            usize::from(VRF_REQUEST_SPACE),
+        )
+    }
+
+    /// The most answers that a pending request has room for: a quorum of
+    /// the most authorities that ORAO's network state takes.
+    fn most_answers() -> u8 {
+        u8::try_from(orao_solana_vrf::majority(
+            orao_solana_vrf::MAX_FULFILLMENT_AUTHORITIES_COUNT,
+        ))
+        .unwrap()
+    }
+
     /// 64 bytes that differ from one place to the next: 1 to 64.
     fn sample_randomness() -> [u8; 64] {
         core::array::from_fn(|place| u8::try_from(place + 1).unwrap())
@@ -259,34 +322,53 @@ mod tests {
     #[test]
     fn a_pending_request_has_no_randomness() {
         for answers in 0..3_u8 {
-            let responses = (0..answers)
-                .map(|answer| RandomnessResponse {
-                    pubkey: Pubkey::new_from_array([answer; 32]),
-                    randomness: [answer + 1; 64],
-                })
-                .collect();
-            let data = request_account(
-                RequestAccount::Pending(PendingRequest {
-                    client: Pubkey::new_from_array([1; 32]),
-                    seed: [2; 32],
-                    responses,
-                }),
-                usize::from(VRF_REQUEST_SPACE),
-            );
-
             assert_eq!(
-                fulfilled_randomness(&orao_solana_vrf::ID, &data),
+                fulfilled_randomness(&orao_solana_vrf::ID, &pending(answers)),
                 None,
                 "{answers}"
             );
         }
     }
 
-    /// The bytes of a fulfilled request are no answer in an account of
-    /// another program's: anyone can write them into an account of its own.
+    /// A request is partly answered from its first answer on: whether one
+    /// authority has answered or all but the quorum's last, up to as many
+    /// answers as ORAO makes room for. A quorum's answer fulfils it, and then
+    /// it is fully answered and holds its randomness. Without an answer it is
+    /// unanswered. So `answered` and `fulfilled_randomness` agree on every
+    /// request: fully answered exactly when there is randomness.
+    #[test]
+    fn a_request_is_partly_answered_from_its_first_answer_on() {
+        assert_eq!(
+            pending(most_answers()).len(),
+            usize::from(VRF_REQUEST_SPACE)
+        );
+        for answers in 0..=most_answers() {
+            let data = pending(answers);
+            let expected = if answers == 0 {
+                Answered::No
+            } else {
+                Answered::Partly
+            };
+
+            assert_eq!(answered(&orao_solana_vrf::ID, &data), expected, "{answers}");
+            assert_eq!(
+                fulfilled_randomness(&orao_solana_vrf::ID, &data),
+                None,
+                "{answers}"
+            );
+        }
+        let data = fulfilled(sample_randomness());
+        assert_eq!(answered(&orao_solana_vrf::ID, &data), Answered::Fully);
+        assert!(fulfilled_randomness(&orao_solana_vrf::ID, &data).is_some());
+    }
+
+    /// The bytes of a request are no answer in an account of another
+    /// program's: anyone can write them into an account of its own. Nor are
+    /// they answers short of a quorum there.
     #[test]
     fn a_request_is_only_oraos() {
         let data = fulfilled(sample_randomness());
+        let partly = pending(1);
 
         for owner in [
             anchor_lang::system_program::ID,
@@ -294,32 +376,50 @@ mod tests {
             Pubkey::new_from_array([9; 32]),
         ] {
             assert_eq!(fulfilled_randomness(&owner, &data), None, "{owner}");
+            assert_eq!(answered(&owner, &data), Answered::No, "{owner}");
+            assert_eq!(answered(&owner, &partly), Answered::No, "{owner}");
         }
     }
 
     /// An account of ORAO's that is no request of the kind a request makes
-    /// has no answer: a request of ORAO's earlier kind, answered, its
-    /// network state's first bytes, and data of no kind.
+    /// has no answer, and no answers short of one: a request of ORAO's
+    /// earlier kind, answered, and with an authority's answer, its network
+    /// state's first bytes, and data of no kind.
     #[test]
     fn an_account_of_oraos_that_is_no_request_has_no_randomness() {
-        let mut legacy = Vec::new();
-        Randomness {
-            seed: [2; 32],
-            randomness: sample_randomness(),
-            responses: Vec::new(),
-        }
-        .try_serialize(&mut legacy)
-        .unwrap();
+        let legacy = |responses: Vec<RandomnessResponse>| {
+            let mut data = Vec::new();
+            Randomness {
+                seed: [2; 32],
+                randomness: sample_randomness(),
+                responses,
+            }
+            .try_serialize(&mut data)
+            .unwrap();
+            data
+        };
+        let answer = RandomnessResponse {
+            pubkey: Pubkey::new_from_array([3; 32]),
+            randomness: [4; 64],
+        };
         let mut network_state = orao_solana_vrf::state::NetworkState::DISCRIMINATOR.to_vec();
         network_state.resize(137, 0);
 
-        for data in [legacy, network_state, vec![0; 137], Vec::new()] {
+        for data in [
+            legacy(Vec::new()),
+            legacy(vec![answer]),
+            network_state,
+            vec![0; 137],
+            Vec::new(),
+        ] {
             assert_eq!(fulfilled_randomness(&orao_solana_vrf::ID, &data), None);
+            assert_eq!(answered(&orao_solana_vrf::ID, &data), Answered::No);
         }
     }
 
     /// Data that stops short has no randomness, and is never read past its
-    /// end.
+    /// end. Nor has it answers: a request cut before the end of its last
+    /// answer reads as unanswered, and from there on as ORAO wrote it.
     #[test]
     fn a_request_cut_short_has_no_randomness() {
         let data = fulfilled(sample_randomness());
@@ -328,6 +428,28 @@ mod tests {
             assert_eq!(
                 fulfilled_randomness(&orao_solana_vrf::ID, &data[..length]),
                 None,
+                "{length}"
+            );
+            assert_eq!(
+                answered(&orao_solana_vrf::ID, &data[..length]),
+                Answered::No,
+                "{length}"
+            );
+        }
+
+        // The discriminator, the kind, the client, the seed, the count, and
+        // two answers.
+        let partly = pending(2);
+        let end = 8 + 1 + 32 + 32 + 4 + 2 * (32 + 64);
+        for length in 0..=partly.len() {
+            let expected = if length < end {
+                Answered::No
+            } else {
+                Answered::Partly
+            };
+            assert_eq!(
+                answered(&orao_solana_vrf::ID, &partly[..length]),
+                expected,
                 "{length}"
             );
         }
