@@ -998,7 +998,7 @@ Cancels a raffle for a reason, which the raffle keeps: before its draw is reques
 | 0 | `authority` | no | yes | `Config.authority` |
 | 1 | `config` | no | no | `Config` |
 | 2 | `raffle` | yes | no | The `Raffle` to cancel, at `[b"raffle", creator, nonce]` of its own creator and nonce |
-| 3 | `vrf_request` | no | no | Optional. For a raffle that is Drawing, ORAO's request account for the raffle's `vrf_seed`, at `[b"orao-vrf-randomness-request", vrf_seed]` under ORAO: the latest request, which the break-glass cancel finds unanswered. A raffle whose draw isn't requested needs none. |
+| 3 | `vrf_request` | no | no | Optional. For a raffle that is Drawing, ORAO's request account for the raffle's `vrf_seed`, at `[b"orao-vrf-randomness-request", vrf_seed]` under ORAO: the latest request, which the break-glass cancel finds unanswered by a quorum. A raffle whose draw isn't requested needs none. |
 | 4 | `event_authority` | no | no | The event authority |
 | 5 | `program` | no | no | The raffles program |
 
@@ -2100,8 +2100,8 @@ If the upgrade authority moves first, the vault runs `init_config` itself, as a 
   - Spec §8's "Request" names ORAO, and says what binds a request to the raffle: a seed of the raffle's own, with the hash of a recent slot in it, and a request account that has to be new. Its "Verifiability" links ORAO's request account, which `DrawRequested` names.
   - The fairness statement that PIG-114 §3 asks the ADR-1 revision for is one assumption and one rule now, and no longer three assumptions (section 8).
   - Architecture §3c step 4 becomes: read the newest slot's hash, send `request_draw`, wait for ORAO. Its §8 runs program tests against ORAO's own program, and mocks nothing.
-  - Spec E-D3's "re-request only after the retry timeout" holds (PIG-152). Spec E-D4's retry timeout is 750 slots from the latest request, and a re-request needs that request unanswered: that is worth saying there, with PIG-114 §3's reason.
-  - Spec E-D5 and the transition table of spec §7 gain what the break-glass cancel also asks: the latest request unanswered, and `DrawStuck` as the reason. Spec E-A1's "reason recorded" is a `CancelReason` code.
+  - Spec E-D3's "re-request only after the retry timeout" holds (PIG-152). Spec E-D4's retry timeout is 750 slots from the latest request, and a re-request needs that request without an answer from any of ORAO's authorities: that is worth saying there, with PIG-114 §3's reason and security finding F-3's.
+  - Spec E-D5 and the transition table of spec §7 gain what the break-glass cancel also asks: the latest request unanswered by a quorum, and `DrawStuck` as the reason. Spec E-A1's "reason recorded" is a `CancelReason` code.
   - Spec §3's VRF row has a `fulfill_draw` callback, and spec §7 and §8 have a fulfil and a finalize. With ORAO they are one instruction, `fulfill_draw`, which anyone sends once ORAO has answered (section 8).
   - Spec §10's pause matrix gains a row: `fulfill_draw`, open, for the reason of section 5. `cancel_raffle` is among its admin instructions, open.
   - Architecture §3c step 4 ends with `fulfill_draw` and the winner's position, once ORAO has answered.

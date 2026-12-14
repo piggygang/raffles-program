@@ -382,13 +382,13 @@ stateDiagram-v2
 | Active → Settled | `reclaim_prize`, or `reclaim_core_prize` for a Core prize | Anyone | `now ≥ end_ts` · `total_entries = 0` · the prize in escrow | `prize_out` |
 | Active → Cancelled | `cancel_raffle` | The authority | Before the draw is requested | `cancel_reason` |
 | Drawing → Drawn | `fulfill_draw` | Anyone, also while paused | The latest request is fulfilled · the position passed is the raffle's and holds `winner_index` | `vrf_randomness` · `winner_index` · `winner` · `drawn_at` |
-| Drawing → Cancelled | `cancel_raffle` | The authority | `now ≥ draw_requested_at + 7 d` · the latest request is unanswered | `cancel_reason` |
+| Drawing → Cancelled | `cancel_raffle` | The authority | `now ≥ draw_requested_at + 7 d` · no quorum has answered the latest request | `cancel_reason` |
 | Drawn → Settled | `claim_prize` by the winner, or `reclaim_prize` by anyone, and their Core instructions for a Core prize | See left | Claim: the signer is `winner`, and `now` is before claim expiry. Reclaim: from claim expiry on. | `prize_out` |
 
 - **The first edge has landed (PIG-83).** `Raffle::request_draw` checks its guard and writes its four fields.
 - **So has `request_draw` again (PIG-152),** which leaves the state alone (below). `Raffle::request_draw` writes it too: it is the one place a request is written.
 - **Drawing → Drawn has landed too (PIG-146).** `Raffle::draw_winner` checks its guard and writes its four fields. One instruction, `fulfill_draw`, reads ORAO's answer and takes the winner's position, so `winner`, `drawn_at` and Drawn land together (spec §8).
-- **Both cancel edges have landed (PIG-152).** `Raffle::cancel` checks the guard of each and writes `cancel_reason`: any reason but `NotCancelled` and `DrawStuck` from Active, and `DrawStuck` from Drawing, while the latest request is unanswered.
+- **Both cancel edges have landed (PIG-152).** `Raffle::cancel` checks the guard of each and writes `cancel_reason`: any reason but `NotCancelled` and `DrawStuck` from Active, and `DrawStuck` from Drawing, while no quorum has answered the latest request.
 - **The two edges to Settled have landed (PIG-82).** `Raffle::claim_prize` checks the claim's guard, and `Raffle::reclaim_prize` the reclaim's, for both edges. Each writes `prize_out`, and a raffle that is Settled always has it set. Each instruction moves the prize of its own `escrow_kind`, and checks it first.
 - **A raffle that settles without a draw keeps `winner` at zero,** and one whose prize went back after the claim window keeps its winner: only the events tell that reclaim from a claim.
 
@@ -397,7 +397,7 @@ stateDiagram-v2
 | Instruction | Allowed when | Writes |
 | --- | --- | --- |
 | `claim_entries` | Active · `now < end_ts` · not paused · the signer isn't `creator` | `total_entries` · `open_entry_accounts`, and it creates the wallet's position and a receipt for each NFT |
-| `request_draw`, again | Drawing · the retry timeout has passed since `vrf_requested_slot` · the latest request is unfulfilled · not paused | `vrf_requests` · `vrf_requested_slot` · `vrf_seed` |
+| `request_draw`, again | Drawing · the retry timeout has passed since `vrf_requested_slot` · none of the provider's authorities has answered the latest request · not paused | `vrf_requests` · `vrf_requested_slot` · `vrf_seed` |
 | `reclaim_prize`, `reclaim_core_prize` | Cancelled · `prize_out` unset | `prize_out` |
 | `close_entry_accounts` | Settled or Cancelled, or Drawn from the backstop on | `open_entry_accounts`, and it closes the positions and the receipts it names |
 | `close_raffle`, `close_core_raffle` | Settled or Cancelled · `prize_out` set · `open_entry_accounts = 0` | Closes the Raffle and empties its vault, and `close_raffle` burns what the token escrow holds and closes it |
@@ -437,7 +437,7 @@ Choices the designs left to this issue, and places where a later finding replace
 | VRF state | Switchboard On-Demand (spec D3) | A seed, a request count, the latest request's slot and 64 bytes of randomness | Switchboard shut down; ORAO is the provider (PIG-114). The fields are what its request and result are. |
 | The VRF seed | `sha256` of a tag, the draw and the attempt, with the newest slot's hash mixed in (PIG-114 §3) | `sha256(b"raffle-draw", raffle, vrf_requests, slot hash)`, with a recent slot that the caller names | No client knows the newest slot's hash when it builds its transaction ([instructions](instructions.md), section 8) |
 | Break-glass clock | "7 d stuck in Drawing" (spec E-D5) | `draw_requested_at`, written by the first request only | Section 7 |
-| Break-glass and an answer that is out | Unspecified: "≥ 7 d stuck in Drawing" (spec E-D5) | Also the latest request unanswered | Anyone can record the winner of an answer that is out, so a raffle with one isn't stuck, and the authority doesn't drop a winner it has seen ([instructions](instructions.md), section 8) |
+| Break-glass and an answer that is out | Unspecified: "≥ 7 d stuck in Drawing" (spec E-D5) | Also the latest request unanswered by a quorum | Anyone can record the winner of an answer that is out, so a raffle with one isn't stuck, and the authority doesn't drop a winner it has seen ([instructions](instructions.md), section 8) |
 | Retry timeout | "The retry timeout" (spec E-D3, E-D4), "a few minutes" (PIG-114 §3) | `VRF_RETRY_TIMEOUT_SLOTS`: 750 slots from `vrf_requested_slot` | Section 6. The slowest answer that PIG-114 saw took 131 slots. |
 | Winning index | Recomputable (spec §8) | `winner_index` on the Raffle too | The draw's result can be read without redoing the modulo |
 | Cancel reason | "Reason recorded" (spec E-A1) | A `CancelReason` byte. `DrawStuck` is the break-glass cancel's and no other's. | Section 5. The reason says which cancel it was, and nothing free-form goes on the chain. |
@@ -495,7 +495,7 @@ Choices the designs left to this issue, and places where a later finding replace
 - **`cancel_raffle` (PIG-152).** Landed ([instructions](instructions.md), section 3).
   - `Raffle::cancel` is the one place a raffle is cancelled. It moves the raffle to Cancelled through `Raffle::transition`, writes a `cancel_reason` other than `NotCancelled`, and nothing else: `CancelReason::cancels` says which reason fits which edge.
   - The break-glass edge counts from `draw_requested_at` (`Raffle::break_glass_at`), which only the first request writes.
-  - The break-glass cancel also requires the latest request to be unanswered: PIG-152 decided it, for the reason PIG-114 §3 gives a re-request. A result that is already public should stand, and `fulfill_draw` is open to anyone, the pause or not, so a raffle with an answer is Drawing only until somebody sends it. `Raffle::stuck_seed` is the seed whose answer the instruction reads first.
+  - The break-glass cancel also requires the latest request to be unanswered by a quorum: PIG-152 decided it, for the reason PIG-114 §3 gives a re-request. A result that is already public should stand, and `fulfill_draw` is open to anyone, the pause or not, so a raffle with an answer is Drawing only until somebody sends it. Answers short of a quorum don't stop the cancel, though they stop a re-request (PIG-449): a raffle whose quorum never completes has no other way out. `Raffle::stuck_seed` is the seed whose answer the instruction reads first.
   - A cancel leaves the prize in escrow, the vault as it is and the entry accounts open: `reclaim_prize` takes a Cancelled raffle's prize back to its creator once, and `close_entry_accounts` closes its entry accounts at once (PIG-147).
 - **The claims and the reclaims of a prize (PIG-82).** Landed ([instructions](instructions.md), section 3).
   - Each sets `prize_out`, and nothing else does. A reclaim checks it before the state, so a prize leaves once: a cancelled raffle stays Cancelled, and only the flag stops its second reclaim (prize escrow §6).
