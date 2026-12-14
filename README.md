@@ -739,8 +739,9 @@ What is at risk is the escrowed prizes: nobody deposits funds to enter, and no p
 | Rust (host) | 1.95.0 | `rust-toolchain.toml` |
 | solana-verify (deploys only; needs Docker) | 0.5.2 | `.github/workflows/ci.yml` |
 | Node (the TypeScript client only) | 24.19.0 | `.github/workflows/ci.yml` |
+| cargo-deny (the license check only) | 0.22.3 | `.github/workflows/ci.yml` |
 
-`scripts/fetch-programs.sh` and the scripts for versions, deployments and the drift check also need `jq`, and `scripts/dump-orao-fixtures.sh` needs `jq` and `bc`.
+`scripts/fetch-programs.sh`, `scripts/licenses.sh` and the scripts for versions, deployments and the drift check also need `jq`, and `scripts/dump-orao-fixtures.sh` needs `jq` and `bc`.
 
 ```sh
 # AVM must be v1-capable to install Anchor 1.x (avm self-update, once it is).
@@ -751,6 +752,9 @@ sh -c "$(curl -sSfL https://release.anza.xyz/v4.1.2/install)"
 
 # Only needed to deploy.
 cargo install solana-verify --version 0.5.2 --locked
+
+# Only needed for the license check, scripts/licenses.sh.
+cargo install cargo-deny --version 0.22.3 --locked
 ```
 
 If the active Solana CLI isn't 4.1.2, Anchor switches to it for each command and back afterwards, so make 4.1.2 the active release. Rustup installs Rust 1.95.0 on the first `cargo` command, and `cargo build-sbf` downloads platform-tools v1.57 on the first build. CI checks that the Anchor and Solana pins agree.
@@ -891,9 +895,10 @@ scripts/deployments.sh check   # a well-formed deployments.json
 cargo audit --file Cargo.lock &&
   cargo audit --file clients/rust/Cargo.lock &&
   cargo audit --file scripts/fixtures/Cargo.lock   # RustSec's advisories; .cargo/audit.toml has what is ignored
+scripts/licenses.sh            # every dependency's license, against deny.toml's list
 ```
 
-CI also checks that `Cargo.lock` has a single `solana-program`. It caches the fetched programs by their pins, so a program that a cluster has upgraded since fails the fetch only once that cache is gone: [Fixtures](#fixtures) has what to do. The `audit` job reads the advisory database of the day, so a new advisory can fail a pull request that changed nothing: update the crate, or ignore the advisory with its reason in `.cargo/audit.toml` and in section 11 of `docs/security.md`. Each workspace beside the program's has a CI job of its own. `scripts/fixtures` is a workspace apart because `cargo build-sbf` builds every member of the program's workspace for SBF, and an RPC client doesn't compile there:
+CI also checks that `Cargo.lock` has a single `solana-program`. It caches the fetched programs by their pins, so a program that a cluster has upgraded since fails the fetch only once that cache is gone: [Fixtures](#fixtures) has what to do. The `audit` job reads the advisory database of the day, so a new advisory can fail a pull request that changed nothing: update the crate, or ignore the advisory with its reason in `.cargo/audit.toml` and in section 11 of `docs/security.md`. The `licenses` job holds every dependency's license, the tests' included, to `deny.toml`'s list of permissive licenses and its exceptions for single crates: cargo-deny on the three workspaces, and the TypeScript client's lockfile on the same list. A dependency under another license, or under none, fails it: replace it, or allow its license in `deny.toml` with the reason. [Dependencies](#dependencies) has the exceptions. Each workspace beside the program's has a CI job of its own. `scripts/fixtures` is a workspace apart because `cargo build-sbf` builds every member of the program's workspace for SBF, and an RPC client doesn't compile there:
 
 ```sh
 cd scripts/fixtures
@@ -1002,6 +1007,7 @@ Anchor 1.2.2 is built on the Solana 3 crates, and every dependency is aligned to
 - **sha256** comes from `solana-sha256-hasher`, for a draw's seed: Anchor's own `solana_program` has no hash. Off-chain it needs the crate's `sha2` feature, which the manifest turns on for every target but Solana's.
 - **One Solana SDK.** The Metaplex crates ask for `solana-program` 3, and `Cargo.lock` has it once. CI fails if a second `solana-program` appears: a dependency that brought another major version would bring a second SDK.
 - **LiteSVM** is 0.16, which runs the Agave 4.2 runtime. That is the newest that builds on Rust 1.95: 0.15 breaks against the 4.2 crates, and 0.17 and later need the 4.3 runtime, which needs Rust 1.97. The workspace uses resolver 3, so `cargo update` stays on versions that build with `rust-version`.
+- **Licenses.** Every dependency, the tests' and the build's included, is under a permissive license on `deny.toml`'s list, but four, each allowed alone with its reason: a crate in `deny.toml`, and an npm package in `scripts/licenses.sh`. `mpl-core` and `mpl-token-metadata` are under the Metaplex NFT Open Source License 1.0: Apache-2.0's terms, and a clause against a Competitive Product made by modifying their code. The program uses both unchanged, and the license asks that a copy of it goes with what is distributed of the program, its source and its binary. `webpki-roots`, in `scripts/fixtures` alone, is data under CDLA-Permissive-2.0, and `jsonify`, which Codama brings when it generates the TypeScript client, is in the public domain. No dependency is under a copyleft license: r-efi's "MIT OR Apache-2.0 OR LGPL-2.1-or-later" is taken as MIT.
 
 ## Layout
 
@@ -1020,8 +1026,8 @@ docs/                                 the account model, the instructions, the e
                                       edge cases, the security checklist, the releases, and
                                       the spikes' write-ups
 scripts/                              deploy-devnet.sh, fetch-programs.sh, the fixture dumps
-                                      (dump-*.sh), and version.sh, deployments.sh and
-                                      idl-drift.sh for releases
+                                      (dump-*.sh), licenses.sh, and version.sh, deployments.sh
+                                      and idl-drift.sh for releases
 scripts/fixtures/                     the devnet fixtures (PIG-115), its own workspace
 .github/actions/idl-drift/            the drift check, as an action for the consumers
 ```

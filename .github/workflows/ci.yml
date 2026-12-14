@@ -21,6 +21,8 @@ env:
   SOLANA_VERIFY_VERSION: 0.5.2
   # The `audit` job's. Its advisory database is the day's.
   CARGO_AUDIT_VERSION: 0.23.0
+  # The `licenses` job's.
+  CARGO_DENY_VERSION: 0.22.3
   # Builds the TypeScript client. The app pins the same release.
   NODE_VERSION: 24.19.0
   # Anchor never waits for interactive input.
@@ -177,6 +179,29 @@ jobs:
           for lock in Cargo.lock clients/rust/Cargo.lock scripts/fixtures/Cargo.lock; do
             cargo audit --file "$lock"
           done
+
+  # Every dependency's license, the tests' included, against deny.toml's list
+  # of permissive licenses and its exceptions: cargo-deny on the three
+  # workspaces, and the TypeScript client's lockfile on the same list. A
+  # dependency under another license, or under none, fails the job: replace
+  # it, or allow its license in deny.toml with the reason.
+  licenses:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+      # Keeps the installed cargo-deny between runs.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
+      - run: scripts/licenses.sh
 
   # The PIG-115 fixtures tool, its own workspace too.
   fixtures:
