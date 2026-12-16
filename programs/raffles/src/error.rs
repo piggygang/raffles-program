@@ -149,6 +149,8 @@ pub enum RaffleError {
     PrizeInEscrow,
     #[msg("the raffle has entry accounts that aren't closed yet")]
     EntryAccountsOpen,
+    #[msg("the VRF request for the draw's latest seed is partly answered already")]
+    VrfRequestPartlyAnswered,
 }
 
 #[cfg(test)]
@@ -231,6 +233,7 @@ mod tests {
         RaffleError::RaffleNotOver,
         RaffleError::PrizeInEscrow,
         RaffleError::EntryAccountsOpen,
+        RaffleError::VrfRequestPartlyAnswered,
     ];
 
     #[test]
@@ -286,5 +289,6 @@ mod tests {
         assert_eq!(u32::from(RaffleError::EmptyClose), 6067);
         assert_eq!(u32::from(RaffleError::RaffleNotOver), 6068);
         assert_eq!(u32::from(RaffleError::EntryAccountsOpen), 6070);
+        assert_eq!(u32::from(RaffleError::VrfRequestPartlyAnswered), 6071);
     }
 }

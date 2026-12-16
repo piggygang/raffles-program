@@ -2707,11 +2707,11 @@
         "",
         "A raffle that is Drawing is asked for again once",
         "`VRF_RETRY_TIMEOUT_SLOTS` have passed since its latest request, and",
-        "only while ORAO hasn't answered that one: the caller passes its",
-        "request account, the one of the raffle's `vrf_seed`, as",
-        "`vrf_previous_request`. The new request's number is the raffle's",
-        "`vrf_requests` plus 1, and the draw takes its answer and no earlier",
-        "one. A first request passes no previous one."
+        "only while none of ORAO's authorities has answered that one: the",
+        "caller passes its request account, the one of the raffle's",
+        "`vrf_seed`, as `vrf_previous_request`. The new request's number is",
+        "the raffle's `vrf_requests` plus 1, and the draw takes its answer and",
+        "no earlier one. A first request passes no previous one."
       ],
       "discriminator": [
         22,
@@ -2833,7 +2833,8 @@
           "docs": [
             "The VRF provider's request account for the raffle's latest seed, for",
             "a raffle that is Drawing: the request that this one replaces, which",
-            "has to be unanswered. A first request needs none."
+            "none of the provider's authorities may have answered. A first request",
+            "needs none."
           ],
           "optional": true
         },
@@ -3634,6 +3635,11 @@
       "code": 6070,
       "name": "EntryAccountsOpen",
       "msg": "the raffle has entry accounts that aren't closed yet"
+    },
+    {
+      "code": 6071,
+      "name": "VrfRequestPartlyAnswered",
+      "msg": "the VRF request for the draw's latest seed is partly answered already"
     }
   ],
   "types": [

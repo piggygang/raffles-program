@@ -323,6 +323,25 @@ pub struct Creation {
     pub draw_fee_lamports: u64,
 }
 
+/// How far the VRF provider has answered a raffle's latest request, as a
+/// later request finds it before it replaces that one, for
+/// [`Raffle::request_draw`].
+///
+/// The provider's authorities answer one at a time, each in a transaction of
+/// its own, and the randomness is what a quorum's answers come to together.
+/// So the answers short of a quorum say nothing of it, but the one that
+/// completes the quorum says all of it, to whoever sees that answer before it
+/// lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answered {
+    /// None of the provider's authorities has answered the request.
+    No,
+    /// Some have, short of the quorum: the randomness isn't out yet.
+    Partly,
+    /// A quorum has: the randomness is out.
+    Fully,
+}
+
 impl Raffle {
     pub const SPACE: usize = 8 + Self::INIT_SPACE;
 
@@ -507,7 +526,8 @@ impl Raffle {
     /// (spec E-D3), and one past its draw, or cancelled, takes none at all.
     ///
     /// `request_draw` reads the provider's account for that seed, to see that
-    /// the request is unanswered, before it asks again.
+    /// none of its authorities has answered the request, before it asks
+    /// again.
     pub fn replaced_seed(&self, slot: u64) -> Result<Option<[u8; 32]>> {
         let state = self.state()?;
         if state == RaffleState::Drawing {
@@ -527,7 +547,7 @@ impl Raffle {
     /// Writes the raffle's next randomness request, which `request_draw`
     /// then makes: its first, which moves the raffle to Drawing, or a later
     /// one, while it is Drawing. `address` is the raffle's own, `clock` the
-    /// cluster's, `answered` whether the VRF provider has answered the
+    /// cluster's, `answered` how far the VRF provider has answered the
     /// request that this one replaces, and `slot_hash` the hash of the slot
     /// that the request names, or `None` when that slot is none of the
     /// recent ones that have a hash.
@@ -545,9 +565,13 @@ impl Raffle {
     /// - A raffle without an entry has nobody to draw: its prize goes back
     ///   to its creator instead (spec E-D1, R17).
     /// - A raffle that is Drawing asks again once the retry timeout has
-    ///   passed since its latest request (`retry_slot`), and only while the
-    ///   provider hasn't answered that request. An answer that is out
-    ///   stands: nobody drops a winner by asking again (PIG-114 §3).
+    ///   passed since its latest request (`retry_slot`), and only while none
+    ///   of the provider's authorities has answered that request. An answer
+    ///   that is out stands: nobody drops a winner by asking again (PIG-114
+    ///   §3). Nor does an answer on its way. Once an authority has answered,
+    ///   whoever sees the answer that completes the quorum before it lands
+    ///   knows the winner, and could otherwise ask again ahead of it, for a
+    ///   second draw (security finding F-3).
     ///
     /// This is the one place a request is written. Each has the next number,
     /// counted from 1, its slot is the one it lands in, which the retry
@@ -559,12 +583,19 @@ impl Raffle {
         &mut self,
         address: &Pubkey,
         clock: &Clock,
-        answered: bool,
+        answered: Answered,
         slot_hash: Option<[u8; 32]>,
     ) -> Result<()> {
         let again = self.replaced_seed(clock.slot)?.is_some();
         if again {
-            require!(!answered, RaffleError::VrfRequestFulfilled);
+            require!(
+                answered != Answered::Fully,
+                RaffleError::VrfRequestFulfilled
+            );
+            require!(
+                answered == Answered::No,
+                RaffleError::VrfRequestPartlyAnswered
+            );
         } else {
             require!(
                 self.has_ended(clock.unix_timestamp),
@@ -692,8 +723,9 @@ impl Raffle {
 
     /// Cancels the raffle for `reason`, a `CancelReason`'s byte: it moves to
     /// Cancelled, and its entries are void (spec E-A1). `now` is the cluster
-    /// time, and `answered` whether the VRF provider has answered the
-    /// raffle's latest request, for a raffle that is Drawing.
+    /// time, and `answered` whether a quorum of the VRF provider's
+    /// authorities has answered the raffle's latest request, for a raffle
+    /// that is Drawing.
     ///
     /// It is checked in that order: the state, then for a raffle that is
     /// Drawing the break-glass delay and the answer, and then the reason. A
@@ -705,7 +737,9 @@ impl Raffle {
     /// - The break-glass cancel finds the latest request unanswered. An
     ///   answer that is out stands: anyone can record its winner, the pause
     ///   or not, and nobody, the authority included, drops a winner that it
-    ///   has seen.
+    ///   has seen. Answers short of a quorum don't count here, as they do
+    ///   for a later request ([`Answered`]): a raffle whose quorum never
+    ///   completes can't ask again, and this cancel is its way out.
     /// - The reason is the cancel's own (`CancelReason::cancels`): `DrawStuck`
     ///   is the break-glass cancel's and no other's.
     ///
@@ -2050,7 +2084,7 @@ mod tests {
             .request_draw(
                 &address,
                 &clock(END + 30, 512_345_678),
-                false,
+                Answered::No,
                 Some(SLOT_HASH),
             )
             .unwrap();
@@ -2082,7 +2116,7 @@ mod tests {
             let mut raffle = ended(5);
             assert!(raffle.is_live(now), "{now}");
             assert_error(
-                raffle.request_draw(&key(11), &clock(now, 1), false, Some(SLOT_HASH)),
+                raffle.request_draw(&key(11), &clock(now, 1), Answered::No, Some(SLOT_HASH)),
                 RaffleError::RaffleNotEnded,
             );
             assert_eq!(raffle, ended(5), "{now}");
@@ -2091,7 +2125,7 @@ mod tests {
             let mut raffle = ended(5);
             assert!(!raffle.is_live(now), "{now}");
             raffle
-                .request_draw(&key(11), &clock(now, 1), false, Some(SLOT_HASH))
+                .request_draw(&key(11), &clock(now, 1), Answered::No, Some(SLOT_HASH))
                 .unwrap();
             assert_eq!(raffle.draw_requested_at, now);
         }
@@ -2103,7 +2137,7 @@ mod tests {
     fn a_raffle_without_an_entry_has_no_draw() {
         let mut raffle = ended(0);
         assert_error(
-            raffle.request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH)),
+            raffle.request_draw(&key(11), &clock(END, 1), Answered::No, Some(SLOT_HASH)),
             RaffleError::RaffleHasNoEntries,
         );
         assert_eq!(raffle, ended(0));
@@ -2111,7 +2145,7 @@ mod tests {
         for total_entries in [1, 2, 25_000, u32::MAX] {
             let mut raffle = ended(total_entries);
             raffle
-                .request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH))
+                .request_draw(&key(11), &clock(END, 1), Answered::No, Some(SLOT_HASH))
                 .unwrap();
             assert_eq!(raffle.total_entries, total_entries);
         }
@@ -2129,7 +2163,8 @@ mod tests {
                 ..ended(5)
             };
             let mut raffle = in_state();
-            let requested = raffle.request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH));
+            let requested =
+                raffle.request_draw(&key(11), &clock(END, 1), Answered::No, Some(SLOT_HASH));
 
             match state {
                 RaffleState::Active => {
@@ -2151,12 +2186,17 @@ mod tests {
         // slot or in any other before the retry timeout, is refused.
         let mut raffle = ended(5);
         raffle
-            .request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH))
+            .request_draw(&key(11), &clock(END, 1), Answered::No, Some(SLOT_HASH))
             .unwrap();
         let drawing = raffle.clone();
         for slot in [1, 2, VRF_RETRY_TIMEOUT_SLOTS] {
             assert_error(
-                raffle.request_draw(&key(11), &clock(END + 600, slot), false, Some([3; 32])),
+                raffle.request_draw(
+                    &key(11),
+                    &clock(END + 600, slot),
+                    Answered::No,
+                    Some([3; 32]),
+                ),
                 RaffleError::VrfRequestTooRecent,
             );
             assert_eq!(raffle, drawing, "{slot}");
@@ -2168,7 +2208,7 @@ mod tests {
             ..ended(5)
         };
         assert_error(
-            raffle.request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH)),
+            raffle.request_draw(&key(11), &clock(END, 1), Answered::No, Some(SLOT_HASH)),
             RaffleError::InvalidRaffleState,
         );
     }
@@ -2180,7 +2220,7 @@ mod tests {
         let mut raffle = ended(5);
 
         assert_error(
-            raffle.request_draw(&key(11), &clock(END, 1), false, None),
+            raffle.request_draw(&key(11), &clock(END, 1), Answered::No, None),
             RaffleError::SeedSlotNotRecent,
         );
         assert_eq!(raffle, ended(5));
@@ -2199,25 +2239,25 @@ mod tests {
         let on_time = clock(END, 1);
 
         assert_error(
-            raffle.request_draw(&key(11), &early, false, None),
+            raffle.request_draw(&key(11), &early, Answered::No, None),
             RaffleError::InvalidTransition,
         );
         raffle.state = RaffleState::Active.into();
         assert_error(
-            raffle.request_draw(&key(11), &early, false, None),
+            raffle.request_draw(&key(11), &early, Answered::No, None),
             RaffleError::RaffleNotEnded,
         );
         assert_error(
-            raffle.request_draw(&key(11), &on_time, false, None),
+            raffle.request_draw(&key(11), &on_time, Answered::No, None),
             RaffleError::RaffleHasNoEntries,
         );
         raffle.total_entries = 1;
         assert_error(
-            raffle.request_draw(&key(11), &on_time, false, None),
+            raffle.request_draw(&key(11), &on_time, Answered::No, None),
             RaffleError::SeedSlotNotRecent,
         );
         raffle
-            .request_draw(&key(11), &on_time, false, Some(SLOT_HASH))
+            .request_draw(&key(11), &on_time, Answered::No, Some(SLOT_HASH))
             .unwrap();
     }
 
@@ -2232,7 +2272,7 @@ mod tests {
         };
 
         raffle
-            .request_draw(&key(11), &clock(END, 1), false, Some(SLOT_HASH))
+            .request_draw(&key(11), &clock(END, 1), Answered::No, Some(SLOT_HASH))
             .unwrap();
 
         assert_eq!(raffle.vrf_requests, u32::MAX);
@@ -2261,7 +2301,7 @@ mod tests {
         for slot in [requested_in, requested_in + 1, retry - 1] {
             let mut raffle = first.clone();
             assert_error(
-                raffle.request_draw(&address(), &clock(later, slot), false, Some([3; 32])),
+                raffle.request_draw(&address(), &clock(later, slot), Answered::No, Some([3; 32])),
                 RaffleError::VrfRequestTooRecent,
             );
             assert_eq!(raffle, first, "{slot}");
@@ -2269,7 +2309,7 @@ mod tests {
         for slot in [retry, retry + 1, u64::MAX] {
             let mut raffle = first.clone();
             raffle
-                .request_draw(&address(), &clock(later, slot), false, Some([3; 32]))
+                .request_draw(&address(), &clock(later, slot), Answered::No, Some([3; 32]))
                 .unwrap();
 
             assert_eq!(
@@ -2301,7 +2341,7 @@ mod tests {
             .request_draw(
                 &address(),
                 &clock(END + 300, second_in),
-                false,
+                Answered::No,
                 Some([3; 32]),
             )
             .unwrap();
@@ -2313,7 +2353,7 @@ mod tests {
             raffle.request_draw(
                 &address(),
                 &clock(END + 600, third_in - 1),
-                false,
+                Answered::No,
                 Some([4; 32]),
             ),
             RaffleError::VrfRequestTooRecent,
@@ -2323,7 +2363,7 @@ mod tests {
             .request_draw(
                 &address(),
                 &clock(END + 600, third_in),
-                false,
+                Answered::No,
                 Some([4; 32]),
             )
             .unwrap();
@@ -2347,7 +2387,12 @@ mod tests {
         for slot in [first.retry_slot().unwrap(), u64::MAX] {
             let mut raffle = first.clone();
             assert_error(
-                raffle.request_draw(&address(), &clock(END + DAY, slot), true, Some([3; 32])),
+                raffle.request_draw(
+                    &address(),
+                    &clock(END + DAY, slot),
+                    Answered::Fully,
+                    Some([3; 32]),
+                ),
                 RaffleError::VrfRequestFulfilled,
             );
             assert_eq!(raffle, first, "{slot}");
@@ -2355,13 +2400,51 @@ mod tests {
 
         let mut raffle = ended(5);
         raffle
-            .request_draw(&address(), &clock(END, 1), true, Some(SLOT_HASH))
+            .request_draw(&address(), &clock(END, 1), Answered::Fully, Some(SLOT_HASH))
+            .unwrap();
+        assert_eq!(raffle.vrf_requests, 1);
+    }
+
+    /// Security finding F-3: nor does an answer on its way. A raffle whose
+    /// latest request has answers short of the quorum asks no more, however
+    /// long ago the request was: whoever saw the answer that completes the
+    /// quorum before it landed could otherwise ask again ahead of it, for a
+    /// second draw. The raffle stays as it was, waiting for the rest of the
+    /// quorum. A first request replaces nothing, so no answer comes into it.
+    #[test]
+    fn a_partly_answered_request_is_not_asked_again() {
+        let first = drawing(5);
+        for slot in [first.retry_slot().unwrap(), u64::MAX] {
+            let mut raffle = first.clone();
+            assert_error(
+                raffle.request_draw(
+                    &address(),
+                    &clock(END + DAY, slot),
+                    Answered::Partly,
+                    Some([3; 32]),
+                ),
+                RaffleError::VrfRequestPartlyAnswered,
+            );
+            assert_eq!(raffle, first, "{slot}");
+            assert_eq!(raffle.awaited_seed().unwrap(), first.vrf_seed);
+        }
+
+        let mut raffle = ended(5);
+        raffle
+            .request_draw(
+                &address(),
+                &clock(END, 1),
+                Answered::Partly,
+                Some(SLOT_HASH),
+            )
             .unwrap();
         assert_eq!(raffle.vrf_requests, 1);
     }
 
     /// The state, the retry timeout, the answer, and then the slot: a raffle
     /// asked again with several of them wrong gets the error of the first.
+    /// The answer is one check, whether a quorum has given it or only some
+    /// of the provider's authorities.
     #[test]
     fn a_later_requests_checks_come_in_their_order() {
         let first = drawing(5);
@@ -2373,25 +2456,29 @@ mod tests {
         };
 
         assert_error(
-            raffle.request_draw(&address(), &too_early, true, None),
+            raffle.request_draw(&address(), &too_early, Answered::Fully, None),
             RaffleError::InvalidTransition,
         );
         raffle.state = RaffleState::Drawing.into();
         assert_error(
-            raffle.request_draw(&address(), &too_early, true, None),
+            raffle.request_draw(&address(), &too_early, Answered::Fully, None),
             RaffleError::VrfRequestTooRecent,
         );
         assert_error(
-            raffle.request_draw(&address(), &in_time, true, None),
+            raffle.request_draw(&address(), &in_time, Answered::Fully, None),
             RaffleError::VrfRequestFulfilled,
         );
         assert_error(
-            raffle.request_draw(&address(), &in_time, false, None),
+            raffle.request_draw(&address(), &in_time, Answered::Partly, None),
+            RaffleError::VrfRequestPartlyAnswered,
+        );
+        assert_error(
+            raffle.request_draw(&address(), &in_time, Answered::No, None),
             RaffleError::SeedSlotNotRecent,
         );
         assert_eq!(raffle, first);
         raffle
-            .request_draw(&address(), &in_time, false, Some([3; 32]))
+            .request_draw(&address(), &in_time, Answered::No, Some([3; 32]))
             .unwrap();
     }
 
@@ -2476,7 +2563,12 @@ mod tests {
     fn drawing(total_entries: u32) -> Raffle {
         let mut raffle = ended(total_entries);
         raffle
-            .request_draw(&address(), &clock(END, 512_345_678), false, Some(SLOT_HASH))
+            .request_draw(
+                &address(),
+                &clock(END, 512_345_678),
+                Answered::No,
+                Some(SLOT_HASH),
+            )
             .unwrap();
         raffle
     }
@@ -2963,7 +3055,7 @@ mod tests {
             .request_draw(
                 &address(),
                 &clock(STUCK_AT - DAY, asked_in),
-                false,
+                Answered::No,
                 Some([3; 32]),
             )
             .unwrap();
@@ -3390,7 +3482,12 @@ mod tests {
             // Its draw opens instead.
             let mut raffle = with;
             raffle
-                .request_draw(&address(), &clock(END, 512_345_678), false, Some(SLOT_HASH))
+                .request_draw(
+                    &address(),
+                    &clock(END, 512_345_678),
+                    Answered::No,
+                    Some(SLOT_HASH),
+                )
                 .unwrap();
         }
     }
