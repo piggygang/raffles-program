@@ -1,6 +1,6 @@
 # Fixtures
 
-Devnet stand-ins for the three Piggy collections, plus prize assets and test wallets (PIG-115). The collections exist only on mainnet. The program tests, the devnet indexer, the crank and the E2E run need copies with the same on-chain structure ([holder-proof design](https://github.com/piggygang/raffles/blob/main/docs/piggygang-raffles-holder-proof.md) §3 and §7).
+Devnet stand-ins for the three Piggy collections, plus prize assets and test wallets. The collections exist only on mainnet. The program tests, the devnet indexer, the crank and the E2E run need copies with the same on-chain structure ([holder-proof design](https://github.com/piggygang/raffles/blob/main/docs/piggygang-raffles-holder-proof.md) §3 and §7).
 
 `fixtures` is a Rust CLI with its own workspace: `cargo build-sbf` builds every member of the program workspace for SBF, and an RPC client doesn't compile there.
 
@@ -104,7 +104,7 @@ cargo run -- --cluster <devnet|localnet> <command>
 
 ## Devnet
 
-1. **The seed.** Create it once, and keep a copy in the team password manager. Everyone who runs the fixtures uses the same file.
+1. **The seed.** Create it once, and keep it safe. Every key derives from it, so everyone who runs the same fixtures uses the same file.
 
    ```sh
    solana-keygen new --no-bip39-passphrase -o ~/.config/solana/piggygang/devnet-fixtures-seed.json
@@ -151,4 +151,4 @@ scripts/fixtures/localnet.sh --keep   # leave the validator on :8899
   - every authority and wallet
   - every pig, with its mint, metadata, token account and holder (or its asset)
   - the look-alikes and the prizes
-- **`collections.toml` and `seeds/*.mints.json`:** the indexer's seed format (its `config/collections.toml`), for the cluster registry (PIG-134, PIG-139). They list the four collections. The look-alikes aren't in any list, as on mainnet.
+- **`collections.toml` and `seeds/*.mints.json`:** a seed for an indexer's registry of the cluster's collections. They list the four collections. The look-alikes aren't in any list, as on mainnet.

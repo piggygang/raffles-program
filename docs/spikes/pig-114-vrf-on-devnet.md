@@ -1,12 +1,12 @@
-# PIG-114: VRF on devnet
+# Spike: VRF on devnet
 
 |  |  |
 | --- | --- |
-| Issue | PIG-114, the Switchboard On-Demand half. The compute and account budget moved to PIG-133. |
+| Scope | The Switchboard On-Demand half. The compute and account budget moved to the [claim spike](pig-133-claim-entries-budget.md). |
 | Date | 2026-11-08 |
 | Switchboard On-Demand | **No-go.** The service shut down in September 2026. |
-| ORAO VRF | **Go for devnet and the E2E milestone.** Mainnet needs the team to accept ORAO's trust model (section 2.5). |
-| Still to run | Nothing here. The spike went with PIG-146, before its active measurement on devnet ran: a draw of the raffles program on devnet takes its place (section 6). |
+| ORAO VRF | **Go for devnet and the E2E milestone.** Mainnet needs the team to accept ORAO's trust model (section 2.5). The [security checklist](../security.md) accepts it as RISK-3. |
+| Still to run | Nothing here. The spike was removed once `fulfill_draw` landed, before its active measurement on devnet ran: a draw of the raffles program on devnet takes its place (section 6). |
 
 ## Summary
 
@@ -96,23 +96,23 @@ Measured on LiteSVM (Agave 4.2 runtime) for the spike's instructions. The real o
 - **Seed squatting.** If the seed is predictable, anyone can create the request account for it first. Without handling, our request would then fail, again and again. The spike adopts such a request instead: its randomness depends only on the seed, so the squatter gains nothing and only pays the fee.
 - **Late fulfillment.** After a re-request, ORAO may still fulfill the old request. `consume` only reads the draw's latest seed, so the old result is ignored.
 
-## 3. What this means for the program (PIG-83)
+## 3. What this means for the program
 
 The spike program, `programs/vrf-spike`, had the shape of the two draw instructions.
 
-**What PIG-83 made of these notes (2026-12-04).** `request_draw` landed in the raffles program on them, with two changes ([instructions](../instructions.md), sections 3 and 8):
+**What `request_draw` made of these notes (2026-12-04).** It landed in the raffles program on them, with two changes ([instructions](../instructions.md), sections 3 and 8):
 
 - **The slot.** The seed mixes in the hash of a slot that the caller names, one of the 152 newest, and not the hash of the newest one. No client knows the newest hash of the slot its transaction lands in, so point 2 under "Entropy from after the close" can't be driven as it stands.
 - **A request that exists.** The program refuses it, where the notes adopt it. With a slot's hash in the seed, a seed that somebody asked ORAO for first is replaced by the next slot's. Adopting it would let whoever sends `request_draw` look at ORAO's answer before the raffle is bound to it. The second and third assumption of point 3 fall away with that.
 
-The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` and the re-request, which are PIG-146's and PIG-152's.
+The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` and the re-request, which landed later (below).
 
-**What PIG-146 made of them (2026-12-04).** `fulfill_draw` landed with the notes' winning entry, and two changes ([instructions](../instructions.md), sections 3 and 8):
+**What `fulfill_draw` made of them (2026-12-04).** It landed with the notes' winning entry, and two changes ([instructions](../instructions.md), sections 3 and 8):
 
 - **The request account is untyped.** The instruction takes it as an account of no type, checks its address itself, as `request_draw` does, and reads it with ORAO's type in the program. Anchor's `Account<RandomnessV2>` would bring ORAO's types into the IDL, and the clients with it.
 - **It takes the winner's position too.** The spec's finalize is the same instruction: it reads ORAO's answer and takes the position whose ranges hold the winning entry, so the winner, `drawn_at` and Drawn land together.
 
-**What PIG-152 made of them (2026-12-04).** The re-request landed as the notes have it below, and the break-glass cancel follows the same rule ([instructions](../instructions.md), sections 3 and 8):
+**What asking again made of them (2026-12-04).** The re-request landed as the notes have it below, and the break-glass cancel follows the same rule ([instructions](../instructions.md), sections 3 and 8):
 
 - **The retry timeout is 750 slots,** about five minutes, from the slot the latest request ran in: "a few minutes", for an answer that came within 131 slots at the slowest.
 - **A re-request reads the latest request's account,** and asks again only while it is unanswered. The spike skipped that check.
@@ -125,7 +125,7 @@ The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` 
 
   At most three attempts on mainnet need 3 × (500,000 + 4,455,160) + 650,240 = 15,515,720 lamports (0.0155 SOL). Each fulfilled request refunds 3,108,960 to the vault, and `close_raffle` returns what is left. Rent per byte has already dropped once, from 6,960 to 5,080, so compute the fee from the Rent sysvar at create time.
 - **The seed.** It has to be unique per raffle and attempt, and never zero. It also must not repeat for a later raffle at the same address, or that raffle would adopt the old one's fulfilled request. The spike uses `sha256("vrf-spike" ‖ draw ‖ attempt)` and never closes a draw, so the attempt count never restarts.
-- **Entropy from after the close.** This is guidance for PIG-83; the spike's seed has no slot hash. Mix in something that doesn't exist before entries close, so nobody can compute the outcome while entries are open. `request_draw` takes it and requests in the same instruction, so there is no window in which a known seed can lapse:
+- **Entropy from after the close.** This is guidance for `request_draw`; the spike's seed has no slot hash. Mix in something that doesn't exist before entries close, so nobody can compute the outcome while entries are open. `request_draw` takes it and requests in the same instruction, so there is no window in which a known seed can lapse:
   1. It runs only once `now ≥ end_ts`, and it mixes the newest SlotHashes entry into the seed: the hash of the slot right before its own. That hash exists only once that slot ends. Entries in the executing slot read the same clock and are rejected, so no entry can land after the hash is known.
   2. The crank passes the slot it expects to be newest, and the request account derived from it. If the transaction lands later, the newest entry has moved on, so the check fails and the crank retries with the new newest slot. Each landing slot has exactly one valid hash, so the crank can't choose between hashes. Nothing expires, so a known result can't be discarded by letting it lapse; once the request exists, the re-request rule below protects it.
   3. The crank still chooses which slot to land in, so the draw is only as fair as three assumptions, which the ADR-1 revision should state:
@@ -137,10 +137,10 @@ The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` 
   - Read the request as Anchor's `Account<RandomnessV2>` with `seeds::program` set to ORAO. That checks the owner, discriminator and address, so the program only has to require `fulfilled()`.
   - Then `winner_index = u64::from_le_bytes(randomness[..8]) % total_entries`, as spec §8 already says. The randomness is now 64 bytes, of which the first 8 are used.
 - **Re-request (E-D4).** After the retry timeout, `request_draw` moves to the next attempt's seed, but only while the current request is still unfulfilled. Once it is fulfilled, the draw has to settle with that result, or a crank could discard a winner it doesn't like by re-requesting. `fulfill_draw` accepts only the latest seed. The slowest observed fulfillment took 131 slots, under a minute, so a retry timeout of a few minutes leaves ample margin. The spike skips the fulfillment check and re-requests whenever asked.
-- **Compute limits.** About 23k CU for the spike's request and 7k for consume, before the real instructions' own work. Set the limits from measurements in PIG-83.
-- **Dependencies.** `programs/raffles` still depends on `switchboard-on-demand`. Replace it with `orao-solana-vrf` (`default-features = false, features = ["cpi"]`). That also removes the `getrandom` workaround, which only Switchboard needed. PIG-83 did both.
+- **Compute limits.** About 23k CU for the spike's request and 7k for consume, before the real instructions' own work. Set the limits from measurements of `request_draw`.
+- **Dependencies.** `programs/raffles` still depends on `switchboard-on-demand`. Replace it with `orao-solana-vrf` (`default-features = false, features = ["cpi"]`). That also removes the `getrandom` workaround, which only Switchboard needed. `request_draw` did both.
 
-## 4. What this means for the crank (PIG-160)
+## 4. What this means for the crank
 
 - **The loop.** There's nothing to commit or reveal:
   1. As soon as `end_ts` passes, send `request_draw`, naming the newest slot it sees (section 3), and again every slot until one lands. Waiting for the next tick would leave more slots to choose from for anyone who can learn outcomes early. Retrying every slot narrows that window, but it can't guarantee the honest crank lands first.
@@ -152,22 +152,22 @@ The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` 
   - an authority outage, which needs a timeout and an alert
   - re-requests, which spend part of the draw fee each time
 - **Cost to the crank.** Two transaction fees per draw, plus one for each `request_draw` that lands late. ORAO's fee and the rent come from the raffle's vault.
-- **`spikes/vrf-driver` was the seed** of the VRF driver. It sized the compute budget by simulating, re-signed when a blockhash expired, and treated a request someone else made as success, which `request_draw` refuses now. It went with PIG-146, and the repository's history has it.
+- **`spikes/vrf-driver` was the seed** of the VRF driver. It sized the compute budget by simulating, re-signed when a blockhash expired, and treated a request someone else made as success, which `request_draw` refuses now. It went with the spike, and the repository's history has it.
 
 ## 5. Docs and issues to update
 
-These belong to piggygang/raffles and Linear, so they're proposals, not edits:
+These belong to the design documents and the issues, so they're proposals, not edits:
 
 - **ADR-1** flips to ORAO. Its table needs today's numbers: cost 0.00185 SOL per request on mainnet, model Ed25519 multi-authority with a 3-of-3 quorum, trust in ORAO's three keys.
 - **Spec D3, §8 and R14:** provider, randomness size and draw-fee sizing.
 - **Architecture §3c step 4 and R7:** no reveal window. **R5:** resolved, with Switchboard unavailable and ORAO healthy on devnet.
-- **PIG-83:** "request_draw + Switchboard commit" becomes the ORAO request, with section 3 as the design notes.
-- **PIG-160:** the Switchboard commit/reveal driver becomes the ORAO request/fulfill driver (section 4).
-- **PIG-84 and the eligible-entries story:** their numbers come from PIG-133, not from this spike.
+- **The `request_draw` issue:** "request_draw + Switchboard commit" becomes the ORAO request, with section 3 as the design notes.
+- **The crank's driver:** the Switchboard commit/reveal driver becomes the ORAO request/fulfill driver (section 4).
+- **`claim_entries` and the eligible-entries story:** their numbers come from the [claim spike](pig-133-claim-entries-budget.md), not from this spike.
 
 ## 6. Rerun it
 
-The spike went with PIG-146, once `request_draw` and `fulfill_draw` were whole in the raffles program. The tables above are the spike's own, as it measured them on 2026-11-08. The repository's history has `programs/vrf-spike` with its tests, and `spikes/vrf-driver`, which observed ORAO on devnet (section 2.2) and was to run the active measurement.
+The spike was removed once `request_draw` and `fulfill_draw` were whole in the raffles program. The tables above are the spike's own, as it measured them on 2026-11-08. The repository's history has `programs/vrf-spike` with its tests, and `spikes/vrf-driver`, which observed ORAO on devnet (section 2.2) and was to run the active measurement.
 
 The active measurement never ran. A draw of the raffles program on devnet takes its place, from create to winner, with ORAO's own authorities (architecture §8). The raffles program's `draw` tests run ORAO's devnet program in LiteSVM, with keys of the tests' as its authorities, and measure the real instructions ([instructions](../instructions.md), sections 3 and 10):
 
