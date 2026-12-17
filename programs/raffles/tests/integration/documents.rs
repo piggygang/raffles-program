@@ -217,12 +217,13 @@ fn a_repository_is_found_by_its_name() {
     );
 }
 
-/// The targets of the Markdown links in `text`, as written: each `](…)`.
+/// The targets of the Markdown links in `text`, as written: each `](…)`, up
+/// to the title that may follow the target.
 fn link_targets(text: &str) -> Vec<&str> {
     text.match_indices("](")
         .filter_map(|(at, _)| {
             let rest = &text[at + 2..];
-            rest.find(')').map(|end| &rest[..end])
+            rest[..rest.find(')')?].split_whitespace().next()
         })
         .collect()
 }
@@ -233,8 +234,7 @@ fn is_relative(target: &str) -> bool {
     !(target.contains("://")
         || target.starts_with('#')
         || target.starts_with("mailto:")
-        || target.contains("${")
-        || target.contains(' '))
+        || target.contains("${"))
 }
 
 /// Every relative link of a document names a file or a directory of the
@@ -273,8 +273,11 @@ fn every_relative_link_names_a_file_of_the_repository() {
 #[test]
 fn a_link_is_read_to_its_end() {
     assert_eq!(
-        link_targets("[spec](spec.md) §4, [x](https://x.y/z) and [r](#a), [e]("),
-        ["spec.md", "https://x.y/z", "#a"]
+        link_targets(
+            "[spec](spec.md) §4, [x](https://x.y/z) and [r](#a), \
+             [d](missing.md \"Design\"), [e]("
+        ),
+        ["spec.md", "https://x.y/z", "#a", "missing.md"]
     );
     assert!(is_relative("../../docs/holder-proof.md#4--the-rule"));
     assert!(!is_relative("${REPOSITORY}/blob/${TAG}/docs/releases.md"));
@@ -320,40 +323,51 @@ fn citations(text: &str) -> Vec<Citation> {
             let Some(rest) = rest.strip_prefix(' ') else {
                 continue;
             };
-            let kind = if rest.starts_with('§') {
-                "§"
-            } else if document == "registries.md" && rest.starts_with("RD") {
-                "RD"
-            } else if document == "spec.md" && (rest.starts_with('D') || rest.starts_with('R')) {
-                &rest[..1]
-            } else {
-                continue;
-            };
-            let after = &rest[kind.len()..];
-            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-            if digits.is_empty() {
-                continue;
+            // A group cites each of its members: "§4 to §6", "§3, §4 and §7c".
+            let mut next = Some(rest);
+            while let Some((cited, after)) = next.and_then(|rest| cited_at(document, rest)) {
+                found.push(Citation { document, cited });
+                next = [", and ", ", ", " and ", " or ", " to ", "–"]
+                    .iter()
+                    .find_map(|joint| after.strip_prefix(joint));
             }
-            let letter = after[digits.len()..]
-                .chars()
-                .next()
-                .filter(|c| kind == "§" && c.is_ascii_lowercase())
-                .filter(|_| {
-                    // A letter is a subsection only where the word ends: "§7c",
-                    // "§7c's", but not "§2 and".
-                    !after[digits.len() + 1..]
-                        .chars()
-                        .next()
-                        .is_some_and(char::is_alphanumeric)
-                });
-            let cited = match letter {
-                Some(letter) => format!("{kind}{digits}{letter}"),
-                None => format!("{kind}{digits}"),
-            };
-            found.push(Citation { document, cited });
         }
     }
     found
+}
+
+/// The section, decision or finding of `document` that `rest` starts with,
+/// as written ("§7c", "D14", "RD5"), and what follows it.
+fn cited_at<'a>(document: &str, rest: &'a str) -> Option<(String, &'a str)> {
+    let kind = if rest.starts_with('§') {
+        "§"
+    } else if document == "registries.md" && rest.starts_with("RD") {
+        "RD"
+    } else if document == "spec.md" && (rest.starts_with('D') || rest.starts_with('R')) {
+        &rest[..1]
+    } else {
+        return None;
+    };
+    let after = &rest[kind.len()..];
+    let digits = after.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    // A letter is a subsection only where the word ends: "§7c", "§7c's", but
+    // not "§2 and".
+    let letter = after[digits..]
+        .chars()
+        .next()
+        .filter(|c| kind == "§" && c.is_ascii_lowercase())
+        .filter(|_| {
+            !after[digits + 1..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric)
+        })
+        .map_or(0, char::len_utf8);
+    let end = kind.len() + digits + letter;
+    Some((rest[..end].to_owned(), &rest[end..]))
 }
 
 /// Whether the design document `text` has what `cited` names: a section
@@ -446,7 +460,21 @@ fn a_citation_is_read_with_its_document() {
     };
     assert_eq!(
         cited("Spec §4 to §6, spec D14, the spec, spec R2 and subspec §3"),
-        ["spec.md §4", "spec.md D14", "spec.md R2"]
+        ["spec.md §4", "spec.md §6", "spec.md D14", "spec.md R2"]
+    );
+    assert_eq!(
+        cited("registries §3, §4, §7c, and §11 Q2, spec D3 and §8, spec §3–§7 or D9"),
+        [
+            "spec.md D3",
+            "spec.md §8",
+            "spec.md §3",
+            "spec.md §7",
+            "spec.md D9",
+            "registries.md §3",
+            "registries.md §4",
+            "registries.md §7c",
+            "registries.md §11"
+        ]
     );
     assert_eq!(
         cited("registries §7c's checklist, Registries RD5, registries §11, Q1"),

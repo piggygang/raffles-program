@@ -167,6 +167,6 @@ Made in this revision of the [spec](spec.md):
 | §15 | `crank` updated; `Core prize`, `drawn_at` and `claim expiry` added |
 | §16 | Checklist line and issue-update rows, including R2 |
 
-Also changed: registries §3, §4, §5, §7c, §7e and §11 Q2, and in the rules design and the app's rules template the Core values of `prize.mint` and `prize.escrow`.
+Also changed: registries §3, §4, §5, §7c, §7e and §11 Q2, and the Core values of `prize.mint` and `prize.escrow` in the rules design and in the rules documents the app generates.
 
-Applied in the spec's 1.6 revision: the system design's rebuildability row "Raffle PDA + escrow ATA" now covers the Core case, and the crank's hourly sweep follows D21 and sweeps Drawn raffles past the backstop.
+Applied in the spec's 1.6 revision: the indexer rebuilds a raffle's state and prize from the Core asset the Raffle PDA owns, as it does from the Raffle PDA and its escrow ATA, and the crank's hourly sweep follows D21 and sweeps Drawn raffles past the backstop.
