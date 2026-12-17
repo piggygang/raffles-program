@@ -22,7 +22,7 @@
 - An error in backticks is a `RaffleError`, unless Anchor's or another program's is named.
 - **Tests** are named as `cargo test` names them: `<module>::<test>` for a module of `programs/raffles/tests/integration`, `claim::fuzz::<test>` for the claim module's fuzz test, and `<path>::tests::<test>` for a unit test of `programs/raffles/src/<path>.rs`.
 - **Running one:** `cargo test -p raffles --test integration close::an_early_close_is_refused`, after `anchor build --ignore-keys`. `cargo test` runs them all.
-- The spec's rows (E-C1 and the others) are in `docs/piggygang-raffles-v1-spec.md` in piggygang/raffles, and [edge cases](edge-cases.md) has the tests of each.
+- The spec's rows (E-C1 and the others) are in [the spec](spec.md), §11, and [edge cases](edge-cases.md) has the tests of each.
 
 ## 2. What is at risk
 
@@ -145,7 +145,7 @@ Every program that the program calls is pinned: a `Program<T>` checks its addres
 - **A receipt** signs its own creation.
 - **The event authority** signs the program's call to itself, which carries its events.
 
-Switchboard is called by nothing: On-Demand shut down in September 2026, and ADR-1's fallback, ORAO VRF, is the provider. `src/vrf.rs` is the one module that names it.
+Switchboard is called by nothing: On-Demand shut down in September 2026, and spec D3's fallback, ORAO VRF, is the provider. `src/vrf.rs` is the one module that names it.
 
 | Item | What has to hold | How the program holds it | Tests |
 | --- | --- | --- | --- |
@@ -241,7 +241,7 @@ Tried, or read about, and not adopted:
 | --- | --- | --- |
 | RISK-1: the upgrade authority can replace the program | It moves to the Squads multisig before mainnet, with a threshold of its members | The Squads rehearsal on devnet, and the mainnet deploy |
 | RISK-2: `Config.authority` can pause creates, claims and requests, cancel a raffle before its draw is requested, and cancel a stuck draw after seven days | It is the Squads vault, and those are its duties. It can't move a prize, write a winner or hold a payout back (SIG-1, SIG-2). | Spec §10, E-A1, E-D5 |
-| RISK-3: a draw is as fair as ORAO's authorities are honest | ORAO is ADR-1's fallback since Switchboard shut down. Each draw's proof is on the chain: its request account and the authorities' answers. | [VRF spike](spikes/pig-114-vrf-on-devnet.md) §2.5, docs/instructions.md section 3 |
+| RISK-3: a draw is as fair as ORAO's authorities are honest | ORAO is spec D3's fallback since Switchboard shut down. Each draw's proof is on the chain: its request account and the authorities' answers. | [VRF spike](spikes/pig-114-vrf-on-devnet.md) §2.5, docs/instructions.md section 3 |
 | RISK-4: mpl-core and ORAO are upgradeable | A plugin or an authority that the crate doesn't know refuses the asset or the prize, the tests run what the program assumes of both against dumps, and a request pays no more than the vault holds | docs/instructions.md section 9 |
 | RISK-5: a token's issuer, or a Core collection's update authority, can block a prize in escrow | The authority vets what it allowlists, the claim and the reclaim go through once the block lifts, and the entry accounts close at the backstop whatever the prize does | Spec E-S10, registries §7c |
 | RISK-6: the draw's modulo leaves a bias | One part in `⌊2⁶⁴ / entries⌋` at the most: below 2⁻⁴⁹ for 25,000 entries | Spec E-D8 |

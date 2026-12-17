@@ -10,7 +10,7 @@
 
 ## Summary
 
-- Switchboard On-Demand no longer works. Switchboard announced its shutdown on 18–19 September 2026, and support ended on 25 September. Every oracle on the devnet and mainnet randomness queues stopped heartbeating in early October. That is ADR-1's revisit trigger ("the on-demand service is deprecated"), so the draw moves to ORAO, ADR-1's named fallback, behind the provider seam.
+- Switchboard On-Demand no longer works. Switchboard announced its shutdown on 18–19 September 2026, and support ended on 25 September. Every oracle on the devnet and mainnet randomness queues stopped heartbeating in early October. That is the VRF decision's revisit trigger ("the on-demand service is deprecated"), so the draw moves to ORAO, its named fallback (spec D3), behind the provider seam.
 - ORAO is healthy on devnet. All 247 requests in an 11-hour sample were fulfilled, at a median of 7 slots (about 3 s) after the request landed. The slowest took 131 slots (section 2.2).
 - A request costs 0.00165 SOL on devnet and 0.00185 SOL on mainnet: ORAO's fee plus the rent the fulfilled request account keeps for good. The crank adds two transaction fees.
 - The flow is simpler than commit–reveal. A request creates an account from a seed, ORAO's authorities fulfill it on their own, and anyone can read the result. There is no reveal step and no reveal window to miss.
@@ -73,7 +73,7 @@ These figures use today's rent of 5,080 lamports per byte, including the 128-byt
 | **Total** | **1,646,200 (0.00165 SOL)** | **1,846,200 (0.00185 SOL)** |
 | Also needed up front, refunded at fulfillment: rent of the pending request (749 bytes) beyond the kept 137 | 3,108,960 | 3,108,960 |
 
-The crank pays two transaction fees per draw (request and fulfill), 5,000 lamports each at the base fee, plus any priority fee. ADR-1 estimated ORAO at "~0.001 SOL base + request-account rent". Today the base is half that on mainnet, and the rent dominates.
+The crank pays two transaction fees per draw (request and fulfill), 5,000 lamports each at the base fee, plus any priority fee. The VRF decision estimated ORAO at "~0.001 SOL base + request-account rent". Today the base is half that on mainnet, and the rent dominates.
 
 ### 2.4 Compute
 
@@ -91,7 +91,7 @@ Measured on LiteSVM (Agave 4.2 runtime) for the spike's instructions. The real o
 - **Bias.** Ed25519 doesn't force a signer to use deterministic nonces, so an authority can produce many valid signatures of the same seed, and the program can't tell which is canonical.
   - The authority that completes the quorum can see the earlier responses on chain. It could pick a signature that makes the XOR land on the winner it wants.
   - On mainnet, ORAO runs all three authorities, so a draw is fair only if ORAO and its keys are honest.
-  - This is sharper than ADR-1's "trusting a smaller operator set". The team should accept it explicitly in the ADR-1 revision, or look for a source no operator can steer. A threshold beacon such as drand is one option; whether Solana can verify its signatures on-chain at a reasonable cost hasn't been checked.
+  - This is sharper than the VRF decision's "trusting a smaller operator set". The team should accept it explicitly in that decision's revision, or look for a source no operator can steer. A threshold beacon such as drand is one option; whether Solana can verify its signatures on-chain at a reasonable cost hasn't been checked.
 - **Precomputation.** If the seed is known before entries close, ORAO's authorities could compute the outcome while entries are still open. Section 3 covers the mitigation.
 - **Seed squatting.** If the seed is predictable, anyone can create the request account for it first. Without handling, our request would then fail, again and again. The spike adopts such a request instead: its randomness depends only on the seed, so the squatter gains nothing and only pays the fee.
 - **Late fulfillment.** After a re-request, ORAO may still fulfill the old request. `consume` only reads the draw's latest seed, so the old result is ignored.
@@ -128,7 +128,7 @@ The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` 
 - **Entropy from after the close.** This is guidance for `request_draw`; the spike's seed has no slot hash. Mix in something that doesn't exist before entries close, so nobody can compute the outcome while entries are open. `request_draw` takes it and requests in the same instruction, so there is no window in which a known seed can lapse:
   1. It runs only once `now ≥ end_ts`, and it mixes the newest SlotHashes entry into the seed: the hash of the slot right before its own. That hash exists only once that slot ends. Entries in the executing slot read the same clock and are rejected, so no entry can land after the hash is known.
   2. The crank passes the slot it expects to be newest, and the request account derived from it. If the transaction lands later, the newest entry has moved on, so the check fails and the crank retries with the new newest slot. Each landing slot has exactly one valid hash, so the crank can't choose between hashes. Nothing expires, so a known result can't be discarded by letting it lapse; once the request exists, the re-request rule below protects it.
-  3. The crank still chooses which slot to land in, so the draw is only as fair as three assumptions, which the ADR-1 revision should state:
+  3. The crank still chooses which slot to land in, so the draw is only as fair as three assumptions, which the VRF decision's revision should state:
      - **ORAO helps nobody choose.** Anyone holding a quorum of its authority keys, or given quorum signatures early, could compute each slot's outcome as soon as its hash exists, and send `request_draw` only in a slot they like. ORAO could steer the result through its signatures anyway (section 2.5), so this is part of the same trust in ORAO.
      - **ORAO never fulfills a request within the slot it lands in.** Otherwise anyone could request the newest seed themselves, see the result, and still land `request_draw` while that hash is the newest. The fastest fulfillment in section 2.2's 400-transaction sample took 4 slots, but a sample isn't a bound.
      - **An honest crank lands early.** Sending `request_draw` as soon as `end_ts` passes (section 4) narrows the window, but nothing guarantees the honest crank wins the race.
@@ -148,7 +148,7 @@ The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` 
   3. Send `fulfill_draw`.
 
   On devnet, step 2 took a median of 7 slots.
-- **The missed reveal window is gone** (architecture R7, §3c step 4). In its place:
+- **The missed reveal window is gone**, a risk of the system design's and a step of its crank's draw. In its place:
   - an authority outage, which needs a timeout and an alert
   - re-requests, which spend part of the draw fee each time
 - **Cost to the crank.** Two transaction fees per draw, plus one for each `request_draw` that lands late. ORAO's fee and the rent come from the raffle's vault.
@@ -158,9 +158,9 @@ The rest stands: who pays, the draw fee, the seed's other parts, `fulfill_draw` 
 
 These belong to the design documents and the issues, so they're proposals, not edits:
 
-- **ADR-1** flips to ORAO. Its table needs today's numbers: cost 0.00185 SOL per request on mainnet, model Ed25519 multi-authority with a 3-of-3 quorum, trust in ORAO's three keys.
+- **The VRF decision** flips to ORAO. Its table needs today's numbers: cost 0.00185 SOL per request on mainnet, model Ed25519 multi-authority with a 3-of-3 quorum, trust in ORAO's three keys.
 - **Spec D3, §8 and R14:** provider, randomness size and draw-fee sizing.
-- **Architecture §3c step 4 and R7:** no reveal window. **R5:** resolved, with Switchboard unavailable and ORAO healthy on devnet.
+- **The crank's draw, and the risk of a missed reveal:** no reveal window. **The risk that Switchboard is unproven on devnet:** resolved, with Switchboard unavailable and ORAO healthy on devnet.
 - **The `request_draw` issue:** "request_draw + Switchboard commit" becomes the ORAO request, with section 3 as the design notes.
 - **The crank's driver:** the Switchboard commit/reveal driver becomes the ORAO request/fulfill driver (section 4).
 - **`claim_entries` and the eligible-entries story:** their numbers come from the [claim spike](pig-133-claim-entries-budget.md), not from this spike.
@@ -169,7 +169,7 @@ These belong to the design documents and the issues, so they're proposals, not e
 
 The spike was removed once `request_draw` and `fulfill_draw` were whole in the raffles program. The tables above are the spike's own, as it measured them on 2026-11-08. The repository's history has `programs/vrf-spike` with its tests, and `spikes/vrf-driver`, which observed ORAO on devnet (section 2.2) and was to run the active measurement.
 
-The active measurement never ran. A draw of the raffles program on devnet takes its place, from create to winner, with ORAO's own authorities (architecture §8). The raffles program's `draw` tests run ORAO's devnet program in LiteSVM, with keys of the tests' as its authorities, and measure the real instructions ([instructions](../instructions.md), sections 3 and 10):
+The active measurement never ran. A draw of the raffles program on devnet takes its place, from create to winner, with ORAO's own authorities. The raffles program's `draw` tests run ORAO's devnet program in LiteSVM, with keys of the tests' as its authorities, and measure the real instructions ([instructions](../instructions.md), sections 3 and 10):
 
 ```sh
 anchor build --ignore-keys

@@ -5,7 +5,7 @@
 | Date | 2026-11-15 |
 | Code | `idls/raffles.json`, `clients/`, `deployments.json`, `.github/workflows/release.yml`, `.github/actions/idl-drift`, `scripts/version.sh`, `scripts/deployments.sh`, `scripts/idl-drift.sh` |
 | Status | The pipeline, with no release yet. `v0.1.0` comes with the first devnet deploy. |
-| Built on | Architecture 1.2 §1, the [account model](account-model.md), the [events](events.md) and the [instructions](instructions.md) |
+| Built on | The system design's map of who reads the program, the [account model](account-model.md), the [events](events.md) and the [instructions](instructions.md) |
 
 ## Summary
 

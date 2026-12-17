@@ -5,7 +5,7 @@
 | Date | 2026-12-08 |
 | Code | `programs/raffles/tests/integration`, and one unit test in `programs/raffles/src/state/raffle.rs` |
 | Status | Every row of spec §11 that the program has a part in has the tests that show it: 59 of the 60 rows. E-I5 is ops' alone. So have the original plan's adversarial cases, and a raffle's whole life (section 8). |
-| Built on | Spec 1.6 §2, §7, §9, §10 and §11, the [instructions](instructions.md) and the [events](events.md) |
+| Built on | [Spec](spec.md) 1.6 §2, §7, §9, §10 and §11, the [instructions](instructions.md) and the [events](events.md) |
 
 ## Summary
 
@@ -18,7 +18,7 @@
 
 ## 1. Reading the tables
 
-- **Row** is the spec's ID, and **Scenario** the spec's case in brief. The spec has each row's full wording: `docs/piggygang-raffles-v1-spec.md` in piggygang/raffles.
+- **Row** is the spec's ID, and **Scenario** the spec's case in brief. The [spec](spec.md) has each row's full wording, in §11.
 - **What the program does** is the outcome, with the error that a client sees. An error in backticks is a `RaffleError` unless Anchor's or another program's is named.
 - **Tests** are named as `cargo test` names them: `<module>::<test>` for a module of `programs/raffles/tests/integration`, and `state::raffle::tests::<test>` for a unit test of `programs/raffles/src/state/raffle.rs`. Where two instructions, or two kinds of prize, meet a row each in its own way, each has its test. Where they share the check, as a claim of a token and of a Core asset share `Raffle::claim_prize`, the row names the tests that run it.
 - **Running one:** `cargo test -p raffles --test integration claim::the_cap_holds_across_a_wallets_claims`, after `anchor build --ignore-keys`. `cargo test` runs them all.
@@ -139,7 +139,7 @@ The happy path, and the adversarial cases that the original plan lists. Each cas
 | The rows | E-C1 to C9, E-E1 to E16, E-D1 to D10, E-S1 to S9, E-A1 to A6 | Every row of spec 1.6 §11: also E-C10, E-S10 and E-S11, and section F (E-I1 to E-I7) | The spec gained them after the plan was written. Section F's rows are the app's, and where the program has a part, it is tested. |
 | One test per row | One test per row | One or more, each citing its row | Where two instructions or two kinds of prize meet a row each in its own way, each has its test. Most were written with their instruction. |
 | Randomness on localnet | A mocked randomness account | No mock: ORAO's own program, with the tests' keys as its fulfillment authorities | `Orao::steer` picks the winning entry with ORAO's own fulfillment, so a test needs no account of its own making |
-| The full loop on devnet | Real Switchboard | ORAO on devnet, with the first devnet deploy | Switchboard On-Demand shut down, so ADR-1's fallback applies ([VRF spike](spikes/pig-114-vrf-on-devnet.md)). `lifecycle::a_raffle_lives_from_its_create_to_its_close` is the same loop on LiteSVM. |
+| The full loop on devnet | Real Switchboard | ORAO on devnet, with the first devnet deploy | Switchboard On-Demand shut down, so spec D3's fallback applies ([VRF spike](spikes/pig-114-vrf-on-devnet.md)). `lifecycle::a_raffle_lives_from_its_create_to_its_close` is the same loop on LiteSVM. |
 | The coverage report | A test coverage report | This document: each row, and the tests that show it | Since the plan's update of 2026-11-01, the spec's rows are the test plan. Which lines of the program the tests run isn't measured. |
 | The checklist, the tooling and the audit | Part of the plan | The [security checklist](security.md), and an external audit of its own | Split off on 2026-11-01 |
 | The devnet deploy | Part of the plan | Planned on its own | Split off on 2026-11-01 |

@@ -242,11 +242,11 @@ Each pair runs the same pigs at the same addresses, so the difference is exact (
 
 These belong to the design documents and the issues, so they're proposals, not edits:
 
-- **Architecture R9:** resolved.
+- **The system design's risk that ~6 proofs a transaction is an estimate:** resolved.
   - 8 Token Metadata or 12 Core pigs per transaction, mixes by `366 + 100 × TM + 67 × Core ≤ 1,232`.
   - Transaction size binds, not compute.
   - No lookup table.
-- **Architecture §3 step 4:**
+- **The system design's claim flow:**
   - "~6 NFT proofs per tx; a cap-10 claim is normally two" becomes "up to 8 pigs per transaction, 12 when Core; a claim takes at most two".
   - "pre-chunked account triples" becomes pairs or singles.
 - **Spec §5, Batching:**
