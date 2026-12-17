@@ -224,10 +224,14 @@ fn link_targets(text: &str) -> Vec<&str> {
     text.match_indices("](")
         .filter_map(|(at, _)| {
             let rest = &text[at + 2..];
-            let link = &rest[..rest.find(')')?];
-            match link.strip_prefix('<') {
-                Some(enclosed) => enclosed.find('>').map(|end| &enclosed[..end]),
-                None => link.split_whitespace().next(),
+            // A target in angle brackets may hold spaces and parentheses, but
+            // no line break.
+            match rest.strip_prefix('<') {
+                Some(enclosed) => enclosed
+                    .find('>')
+                    .map(|end| &enclosed[..end])
+                    .filter(|target| !target.contains('\n')),
+                None => rest[..rest.find(')')?].split_whitespace().next(),
             }
         })
         .collect()
@@ -280,9 +284,17 @@ fn a_link_is_read_to_its_end() {
     assert_eq!(
         link_targets(
             "[spec](spec.md) §4, [x](https://x.y/z) and [r](#a), \
-             [d](missing.md \"Design\"), [s](<my spec.md> \"Spec\"), [e]("
+             [d](missing.md \"Design\"), [s](<my spec.md> \"Spec\"), \
+             [g](<missing(copy).md>), [e]("
         ),
-        ["spec.md", "https://x.y/z", "#a", "missing.md", "my spec.md"]
+        [
+            "spec.md",
+            "https://x.y/z",
+            "#a",
+            "missing.md",
+            "my spec.md",
+            "missing(copy).md"
+        ]
     );
     assert!(is_relative("../../docs/holder-proof.md#4--the-rule"));
     assert!(!is_relative("${REPOSITORY}/blob/${TAG}/docs/releases.md"));
