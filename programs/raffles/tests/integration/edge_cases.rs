@@ -4,12 +4,14 @@
 //! comment has to cite the row. So a row can't lose its tests unless the
 //! document says so, and a test can't drift away from the row it shows.
 //!
-//! The spec is piggygang/raffles' (`docs/piggygang-raffles-v1-spec.md`), which
-//! this repository doesn't have: `ROWS` lists its rows.
+//! The spec is `docs/spec.md`. `ROWS` lists its rows part by part, and a test
+//! holds them to the spec's own §11.
 
 use std::path::Path;
 
 const DOCUMENT: &str = include_str!("../../../../docs/edge-cases.md");
+/// The spec, whose §11 has the rows.
+const SPEC: &str = include_str!("../../../../docs/spec.md");
 
 /// The modules of the integration tests.
 const INTEGRATION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/integration");
@@ -173,6 +175,48 @@ fn files(directory: &Path, extension: &str) -> Vec<(String, String)> {
         }
     }
     found
+}
+
+/// The rows of spec §11, in its order, part by part: each part's heading,
+/// and the first cell of each line of its table that is a row.
+fn spec_rows() -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut parts: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in SPEC
+        .lines()
+        .skip_while(|line| !line.starts_with("## §11 — "))
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+    {
+        if let Some(heading) = line.strip_prefix("### ") {
+            parts.push((heading, Vec::new()));
+        } else if line.starts_with('|') {
+            let cell = cells(line)[0];
+            if cited_rows(cell) == [cell] {
+                let (heading, rows) = parts
+                    .last_mut()
+                    .unwrap_or_else(|| panic!("spec §11: {cell} comes before a part"));
+                assert!(!heading.is_empty());
+                rows.push(cell);
+            }
+        }
+    }
+    parts
+}
+
+/// `ROWS` is spec §11: the same parts in its order, each with the rows the
+/// spec gives it, numbered from 1 with none left out. A revision of the spec
+/// that adds, moves or removes a row fails here until `ROWS` and the
+/// document follow it.
+#[test]
+fn the_rows_are_the_specs() {
+    let parts = spec_rows();
+    assert_eq!(parts.len(), ROWS.len(), "spec §11's parts: {parts:?}");
+    for ((part, rows), (heading, prefix, count)) in parts.iter().zip(ROWS) {
+        let expected: Vec<String> = (1..=count).map(|row| format!("{prefix}{row}")).collect();
+        assert_eq!(rows, &expected, "spec §11, {part}, for `{heading}`");
+    }
+    let all: Vec<&str> = parts.iter().flat_map(|(_, rows)| rows.clone()).collect();
+    assert_eq!(all, rows());
 }
 
 /// Sections 2 to 7 take the spec's rows, each in the section of its part,

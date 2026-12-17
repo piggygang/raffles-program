@@ -5,14 +5,14 @@
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
 | Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request and for each later one, `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner, and `RaffleCancelled` by `cancel_raffle`. `PrizeClaimed` is emitted by the two claims of a prize, and `PrizeReclaimed` by the two reclaims, and `EntryAccountsClosed` by `close_entry_accounts`, with the positions and the receipts it closed (section 7). `RaffleClosed` is emitted by `close_raffle` and `close_core_raffle`, once a raffle is closed. |
-| Built on | Architecture 1.2 §3b and §9, registries §4 and §8, rules §3, prize escrow §7, and the [account model](account-model.md) |
+| Built on | The system design's ingest and rebuild, [registries](registries.md) §4 and §8, [rules](rules.md) §3, [prize escrow](prize-escrow.md) §7, and the [account model](account-model.md) |
 
 ## Summary
 
 - **Seventeen events.** Eight record a change to the config, the authority or a registry. Nine follow a raffle from create to close (section 2).
 - **An event is an inner instruction, never a log line.** The program calls itself with the event as the data (section 1). Logs can be cut off, and any program can write one; neither is true of an inner instruction.
 - **An event has two kinds of field.** A field named like an account field holds that field's value once the instruction has run: a reader keeps the value of the event that is later on the chain. Every other field says what that one instruction did, such as the range and the NFTs of a claim: a reader keeps each event's. An event is applied once (section 5).
-- **`RaffleCreated` is a raffle's permanent record.** It has everything about the raffle that never changes, with the title, the description, `rules_uri` and `rules_hash`. So a raffle's history can be rebuilt after `close_raffle` has removed the account (architecture §9, flag 1).
+- **`RaffleCreated` is a raffle's permanent record.** It has everything about the raffle that never changes, with the title, the description, `rules_uri` and `rules_hash`. So a raffle's history can be rebuilt from the chain alone after `close_raffle` has removed the account.
 - **The events add no enum.** Kinds, states and reasons are the account model's bytes (section 4).
 - **The tests hold the tables here to the code.** A field, an offset, a size or a discriminator can't differ between the two (section 8).
 - **Where the design documents left a choice, section 6 records it,** and section 7 lists what each later issue has to keep true.
@@ -33,7 +33,7 @@ The program emits events with Anchor's `emit_cpi!`: it invokes itself, and the e
 - **The event authority** is the program's address at `[b"__event_authority"]`. Only the program can sign for it, and the program rejects a tagged instruction that it didn't sign. So a tagged instruction in a successful transaction is an event the program emitted.
 - **Skip failed transactions.** They keep their inner instructions, and nothing in them happened.
 - **An event sits right under the instruction that emitted it.** That instruction is top-level when a wallet sends it, and itself an inner instruction when a Squads vault does (registries §8). A reader therefore walks every inner instruction, at any depth.
-- **Order.** Number a transaction's events as its instructions ran: each top-level instruction, then its inner instructions in order. That is architecture §3b's `event_index`. A transaction can hold several events, for example a Squads bundle or several closes.
+- **Order.** Number a transaction's events as its instructions ran: each top-level instruction, then its inner instructions in order. The indexer keys each event by its transaction's signature and that number, its `event_index`. A transaction can hold several events, for example a Squads bundle or several closes.
 - **Each successful instruction emits exactly one event,** after it has done its work.
 - **Nothing is logged.** The program never uses `emit!`, so `logMessages` holds no event. A log line that looks like one comes from somewhere else.
 - **Cost.** An instruction that emits names two more accounts, the event authority and the program. That is 34 bytes of a legacy transaction, and the self-call costs compute. Section 7 has what it means for `claim_entries`.
@@ -344,7 +344,7 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 - **A cancel.** `RaffleCancelled` says that the raffle is Cancelled, which authority cancelled it and why. Its `cancel_reason` is `DrawStuck` exactly for the break-glass cancel, whose raffle had a `DrawRequested`. Its entries are void from then on, and it has no `WinnerDrawn`.
 - **Rent.** `EntryAccountsClosed` names every position and receipt that closed. Each one's rent went to its wallet: a position's to its own, a receipt's to the wallet of the `EntriesClaimed` that entered the NFT.
 - **A close.** `RaffleClosed` says that the raffle's account is gone, with its vault and a token's escrow, and that every lamport of them went to its `creator`. From then on its events are all that is left of it, and `RaffleCreated` has what never changed.
-- **Config and registries.** Their events say that something changed and what the change log should show. The live values are read from the accounts: an add and a remove in one slot can't be ordered (architecture §3b).
+- **Config and registries.** Their events say that something changed and what the change log should show. The live values are read from the accounts: an add and a remove in one slot can't be ordered.
 - **An event is applied once.** Its identity is its transaction's signature and its `event_index` (section 1). A reader that gets an event again, from a replay or a second source, drops it: adding a claim's range and receipts a second time would count them twice.
 - **Events can arrive in any order, and their fields are of two kinds.**
   - **A field named like an account field** is that field's value after the instruction, so the value of the event that is later on the chain wins: by slot, within a slot by the block's transaction order, and within a transaction by `event_index`. A reader compares before it replaces: an older event's value brings a stale one back, for example when the `ConfigUpdated` that paused arrives after the one that unpaused. A reader without the block's order can't place two events of one slot, which is why the config and the registries are read from the accounts. Most of a raffle's values need no comparison, because they move one way: `total_entries`, `entries_claimed` and `vrf_requests` only grow, `collections_seen` only gains bits, and `open_entry_accounts` in `EntryAccountsClosed` only shrinks. A raffle's state only moves forward ([account model](account-model.md), section 7).
@@ -356,10 +356,10 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 
 | Topic | The designs say | The events have | Why |
 | --- | --- | --- | --- |
-| How events are emitted | "The same event mechanism as the rest of the program" (registries §4) | Inner instructions, by `emit_cpi!` | A transaction's logs stop at 10,000 bytes, and a caller that wraps the instruction can fill them first. The indexer's projections are a fold of the events (architecture §3b), so a missed one is a wrong row. |
+| How events are emitted | "The same event mechanism as the rest of the program" (registries §4) | Inner instructions, by `emit_cpi!` | A transaction's logs stop at 10,000 bytes, and a caller that wraps the instruction can fill them first. The indexer's projections are a fold of the events, so a missed one is a wrong row. |
 | `ConfigInitialized` | `authority` (registries §4) | Also the settings | The change log shows what the config started as |
 | Config changes | "Emitted as events" (spec §10) | One `ConfigUpdated` with every setting | A change log entry is the difference between two events. The pause flag needs no event of its own. |
-| Title and description | In `create_raffle`'s instruction data, "or the Raffle PDA" (architecture §9, flag 1) | Also in `RaffleCreated` | One place to read a raffle's record from |
+| Title and description | In `create_raffle`'s instruction data, "or the Raffle PDA", so that the chain alone rebuilds a raffle (the system design) | Also in `RaffleCreated` | One place to read a raffle's record from |
 | Why a prize was admitted | The admitting entry's kind and address, and whether the creator passed as admin (registries §5) | `allowlist_kind`, `allowlist_address`, `created_by_authority` | As asked |
 | Escrow kind and reclaim caller | `escrow_kind` on `RaffleCreated`, the caller on the reclaim event (prize escrow §7) | `escrow_kind`, `PrizeReclaimed.caller` | As asked |
 | A claim's ranges | "The new range(s)" (the claim's issue) | One `range` | A claim appends at most one ([account model](account-model.md), section 9) |

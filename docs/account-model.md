@@ -428,9 +428,9 @@ Choices the designs left to this issue, and places where a later finding replace
 | Raffle seeds | "Such as `[b"raffle", creator, nonce]`" (rules §5) | Exactly that, with a `u64` nonce | The address is known before create |
 | GM period tag | An optional field (the issue) | The nonce | Rules §6: as a seed it also stops a second create for the period while the first raffle exists |
 | Escrow address | "Escrow ATA" as a Raffle field (the issue) | Not stored | It derives from the Raffle's address and `prize_mint`, so a field would cost 32 bytes and say nothing new |
-| Title and description | In `create_raffle`'s instruction data, "or the Raffle PDA" (architecture §9, flag 1) | `title` on the Raffle, 1 to 64 bytes. The description isn't stored. | The rules page checks the document's title against the chain while the raffle is live (rules §4). The description is only shown, so it rides in instruction data and `RaffleCreated`, at most 100 bytes, and the rules document carries it under `rules_hash`. |
+| Title and description | In `create_raffle`'s instruction data, "or the Raffle PDA", so that the chain alone rebuilds a raffle (the system design) | `title` on the Raffle, 1 to 64 bytes. The description isn't stored. | The rules page checks the document's title against the chain while the raffle is live (rules §4). The description is only shown, so it rides in instruction data and `RaffleCreated`, at most 100 bytes, and the rules document carries it under `rules_hash`. |
 | Prize amount | Cross-checked against `RaffleCreated` (rules §4) | `prize_amount` on the Raffle too | A live raffle can be checked from its account. The escrow's balance can't stand in: anyone can add to it. |
-| Start time | "Recorded on-chain" (rules template §2) | `start_ts` on the Raffle | The duration bounds are checked against it |
+| Start time | "Recorded on-chain" (the app's rules template) | `start_ts` on the Raffle | The duration bounds are checked against it |
 | Duration bounds | Unspecified; the claim spike used `i64` | `u32` seconds | They can't be negative, and a `u32` is a plain number in a TypeScript client |
 | Draw fee | "Deposited into the raffle" (spec §8) | In a vault PDA; the Raffle records the amount. The program sets it, from the Rent sysvar and three constants. | The request is paid through the system program, where only an account without data can pay (VRF spike §3). No raffle can fund less than the program asks ([instructions](instructions.md), section 8). |
 | VRF state | Switchboard On-Demand (spec D3) | A seed, a request count, the latest request's slot and 64 bytes of randomness | Switchboard shut down; ORAO is the provider (VRF spike). The fields are what its request and result are. |
@@ -522,7 +522,7 @@ Choices the designs left to this issue, and places where a later finding replace
   - A raffle's address can name a second raffle after the first is closed (section 2). History keyed by address alone would merge the two; the transaction that created each tells them apart.
   - A Settled raffle's account doesn't say who took the prize. `winner` stays set when the creator reclaims after the claim window, so only the events tell a claim from a reclaim.
 - **The app and `raffles-gm`.** They pick a nonce the creator hasn't used before: a random one, or the GM period.
-- **The design documents.** They belong to piggygang/raffles, so these are proposals:
+- **The design documents.** They are as reviewed, and a change to one is a revision of it, so these are proposals:
   - The prefixed seeds in spec §5, §7 and §15.
   - Today's rent in holder-proof §5, registries §3 and rules §3.
   - Section 8's rows.
