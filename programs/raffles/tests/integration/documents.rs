@@ -218,12 +218,17 @@ fn a_repository_is_found_by_its_name() {
 }
 
 /// The targets of the Markdown links in `text`, as written: each `](…)`, up
-/// to the title that may follow the target.
+/// to the title that may follow the target, and without the angle brackets
+/// that may enclose it.
 fn link_targets(text: &str) -> Vec<&str> {
     text.match_indices("](")
         .filter_map(|(at, _)| {
             let rest = &text[at + 2..];
-            rest[..rest.find(')')?].split_whitespace().next()
+            let link = &rest[..rest.find(')')?];
+            match link.strip_prefix('<') {
+                Some(enclosed) => enclosed.find('>').map(|end| &enclosed[..end]),
+                None => link.split_whitespace().next(),
+            }
         })
         .collect()
 }
@@ -275,9 +280,9 @@ fn a_link_is_read_to_its_end() {
     assert_eq!(
         link_targets(
             "[spec](spec.md) §4, [x](https://x.y/z) and [r](#a), \
-             [d](missing.md \"Design\"), [e]("
+             [d](missing.md \"Design\"), [s](<my spec.md> \"Spec\"), [e]("
         ),
-        ["spec.md", "https://x.y/z", "#a", "missing.md"]
+        ["spec.md", "https://x.y/z", "#a", "missing.md", "my spec.md"]
     );
     assert!(is_relative("../../docs/holder-proof.md#4--the-rule"));
     assert!(!is_relative("${REPOSITORY}/blob/${TAG}/docs/releases.md"));
