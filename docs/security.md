@@ -2,7 +2,6 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-148 |
 | Date | 2026-12-11 |
 | Code | `programs/raffles`: about 3,500 lines of Rust without its comments and tests |
 | Status | Every item holds, with the tests that show it, or is a risk that section 12 accepts with its reason. Signed off with the merge of this document: the merge commit says who and when. |
@@ -11,11 +10,11 @@
 ## Summary
 
 - **What is at risk is the escrowed prizes.** A raffle's prize is a token or a Core asset that the Raffle PDA holds, its draw fee a few hundredths of a SOL in its vault, and each entry account a refundable rent. Nobody deposits funds to enter, and no price, oracle or pool is involved. The fairness of the draw is the other thing to protect (section 2).
-- **The checklist is the issue's six areas and the usual others.** Signers and authorities (section 3), owners and account types (section 4), PDA seeds (section 5), closes and revival (section 6), arithmetic (section 7), CPIs (section 8), a claim's remaining accounts (section 9), and type cosplay, sysvars, reentrancy, panics, pre-funding and Anchor's own instructions (section 10). Each item names the tests that show it.
+- **The checklist is six core areas and the usual others.** Signers and authorities (section 3), owners and account types (section 4), PDA seeds (section 5), closes and revival (section 6), arithmetic (section 7), CPIs (section 8), a claim's remaining accounts (section 9), and type cosplay, sysvars, reentrancy, panics, pre-funding and Anchor's own instructions (section 10). Each item names the tests that show it.
 - **The `security` tests hold this document to the code.** Every test named here exists. Section 3 has every instruction of the IDL of record, section 4 every untyped account of the program's source, and section 11 every advisory that the audit configuration ignores, each once. The lints and the CI jobs that items rest on are in place (section 16).
 - **Tooling runs in CI.** Clippy with the pedantic group and the restriction lints that keep arithmetic, indexing and other crates' enums honest, `unsafe_code` denied, `cargo audit` on all three lockfiles, CodeQL, and fuzz tests of a claim's batch, from the proofs' parsers to whole claims on the program's binary. Four Solana analysers were tried or read about, and section 11 says why none of them gates CI.
-- **The review changed three things.** Every match on mpl-core's plugin types names each type, so a newer crate fails the build until its new plugins are classified. Four dependency advisories and five yanked crates are gone from the lockfiles. And one finding, a retry that could race ORAO's last answer, is fixed: since PIG-449 a later request waits once any of ORAO's authorities has answered (section 14).
-- **An external audit gates the mainnet deploy** (section 13, PIG-154).
+- **The review changed three things.** Every match on mpl-core's plugin types names each type, so a newer crate fails the build until its new plugins are classified. Four dependency advisories and five yanked crates are gone from the lockfiles. And one finding, a retry that could race ORAO's last answer, is fixed: a later request now waits once any of ORAO's authorities has answered (section 14).
+- **An external audit gates the mainnet deploy** (section 13).
 
 ## 1. Reading the checklist
 
@@ -187,7 +186,7 @@ Switchboard is called by nothing: On-Demand shut down in September 2026, and ADR
 
 The batch test ran 8,000 cases with four seeds on 2026-12-11, about 16,000 claims, of which some 3,000 went through: the program and the model agreed on each.
 
-## 10. Beyond the issue's list
+## 10. Beyond the six areas
 
 | Item | What has to hold | How the program holds it | Tests |
 | --- | --- | --- | --- |
@@ -212,7 +211,7 @@ The batch test ran 8,000 cases with four seeds on 2026-12-11, about 16,000 claim
 | rustc's `unsafe_code` | No unsafe code in the program or its tests | Every build | `[workspace.lints.rust]` |
 | `cargo audit` | RustSec's advisories against the three lockfiles: the program's, `clients/rust`'s and `scripts/fixtures`'. A vulnerability or unsound code fails the job. An unmaintained or a yanked crate is a warning. | The `audit` job, with the advisory database of the day | `.cargo/audit.toml` |
 | The fuzz tests | Section 9 | The `check` job's `cargo test --workspace` | `fuzz_config` in `src/state/testing.rs` and `tests/integration/harness.rs` |
-| CodeQL | GitHub's analysis of the Rust code | Every pull request, by the organisation's default setup (PIG-231) | GitHub's settings, not the repository |
+| CodeQL | GitHub's analysis of the Rust code | Every pull request, by the organisation's default setup | GitHub's settings, not the repository |
 | `solana-verify` | That the binary of a commit is that commit's | The `verifiable` job | `ci.yml` |
 
 What `cargo audit` ignores, each read on 2026-12-11. None reaches what the program ships, and none has a fix that its dependencies' versions can take:
@@ -229,7 +228,7 @@ Tried, or read about, and not adopted:
 
 | Tool | Why not |
 | --- | --- |
-| Radar (Auditware) | Runs only in Docker, as a Django and Postgres stack, which this machine lacks: it wasn't run. It has a GitHub Action with SARIF output, a baseline file and a severity gate, so a report-only job is a follow-up that someone can triage. GPL-3.0. |
+| Radar (Auditware) | Not run for this review: it runs only in Docker, as a Django and Postgres stack. It has a GitHub Action with SARIF output, a baseline file and a severity gate, so a report-only job could be added later. GPL-3.0. |
 | X-Ray, open source (Sec3) | A Docker image or an x86-64 Linux binary, without an Action or SARIF. Its open-source build ships "several built-in common rules as examples". AGPL-3.0. |
 | solana-lints (Trail of Bits) | Archived on 2026-10-21, and pinned to `nightly-2025-01-09` |
 | solana_fender 0.5.4 | Ran against the program: 754 findings, and each kind looked at is a false positive. It flags arithmetic in test code, seeds whose prefix is a constant, an `AccountInfo` used after a CPI, and instructions whose signer Anchor's `Signer` and `has_one` check. It has no way to suppress one. |
@@ -240,16 +239,16 @@ Tried, or read about, and not adopted:
 
 | Risk | Why it is accepted | Where it is decided |
 | --- | --- | --- |
-| RISK-1: the upgrade authority can replace the program | It moves to the Squads multisig before mainnet, with a threshold of its members | PIG-129, PIG-67 |
+| RISK-1: the upgrade authority can replace the program | It moves to the Squads multisig before mainnet, with a threshold of its members | The Squads rehearsal on devnet, and the mainnet deploy |
 | RISK-2: `Config.authority` can pause creates, claims and requests, cancel a raffle before its draw is requested, and cancel a stuck draw after seven days | It is the Squads vault, and those are its duties. It can't move a prize, write a winner or hold a payout back (SIG-1, SIG-2). | Spec §10, E-A1, E-D5 |
-| RISK-3: a draw is as fair as ORAO's authorities are honest | ORAO is ADR-1's fallback since Switchboard shut down. Each draw's proof is on the chain: its request account and the authorities' answers. | PIG-114 §2.5, docs/instructions.md section 3 |
+| RISK-3: a draw is as fair as ORAO's authorities are honest | ORAO is ADR-1's fallback since Switchboard shut down. Each draw's proof is on the chain: its request account and the authorities' answers. | [VRF spike](spikes/pig-114-vrf-on-devnet.md) §2.5, docs/instructions.md section 3 |
 | RISK-4: mpl-core and ORAO are upgradeable | A plugin or an authority that the crate doesn't know refuses the asset or the prize, the tests run what the program assumes of both against dumps, and a request pays no more than the vault holds | docs/instructions.md section 9 |
 | RISK-5: a token's issuer, or a Core collection's update authority, can block a prize in escrow | The authority vets what it allowlists, the claim and the reclaim go through once the block lifts, and the entry accounts close at the backstop whatever the prize does | Spec E-S10, registries §7c |
 | RISK-6: the draw's modulo leaves a bias | One part in `⌊2⁶⁴ / entries⌋` at the most: below 2⁻⁴⁹ for 25,000 entries | Spec E-D8 |
 | RISK-7: a creator can enter its own raffle with another wallet | The program can't tell whose a wallet is | Spec D10, E-E12 |
 | RISK-8: two membership rules could admit the same NFT | The config refuses two identical rules. That the three name three collections, and only them, the authority vouches. | Holder-proof §5 |
-| RISK-9: a print made before Token Metadata gave prints a token standard would pass a rule | None met the rules on 2026-11-01. Each Piggy's master edition is read off the chain before mainnet's rules are set. | docs/instructions.md section 9, PIG-175 |
-| RISK-10: an answer that ORAO gives after a raffle's close leaves its rent at the vault's address | Decided with the close | PIG-153, docs/instructions.md section 8 |
+| RISK-9: a print made before Token Metadata gave prints a token standard would pass a rule | None met the rules on 2026-11-01. Each Piggy's master edition is read off the chain before mainnet's rules are set. | docs/instructions.md section 9, and mainnet's setup |
+| RISK-10: an answer that ORAO gives after a raffle's close leaves its rent at the vault's address | Decided with the close | docs/instructions.md section 8 |
 | RISK-11: the advisories that `cargo audit` ignores | Section 11 | `.cargo/audit.toml` |
 
 ## 13. The external audit
@@ -258,9 +257,9 @@ Tried, or read about, and not adopted:
 
 **Why it is still worth it.** The prizes are worth what the allowlist lets in, and partners' prizes aren't the DAO's to risk. The claim proofs read two other programs' accounts in place, one of them upgradeable. The repository is public and the program upgradeable, under the community's name. An internal review, however thorough, is the builders' own reading.
 
-**What an audit would take.** The scope is `programs/raffles` at a frozen commit, this document and [instructions](instructions.md) as its brief. The findings are fixed, or accepted in writing, and the verifiable build of the audited commit is the one that mainnet runs (PIG-154).
+**What an audit would take.** The scope is `programs/raffles` at a frozen commit, this document and [instructions](instructions.md) as its brief. The findings are fixed, or accepted in writing, and the verifiable build of the audited commit is the one that mainnet runs.
 
-**Decision (2026-12-11): an external audit gates the mainnet deploy.** PIG-154 is required, and blocks PIG-67. The auditor is booked early, since lead times are weeks. The audited commit is frozen once PIG-449 has landed, its findings are fixed or accepted in writing, and the verifiable build of that commit is the one that mainnet runs. Recorded on PIG-148.
+**Decision (2026-12-11): an external audit gates the mainnet deploy.** The audit is required, and the mainnet deploy waits for it. The audited commit is frozen once the fix of F-3 has landed, its findings are fixed or accepted in writing, and the verifiable build of that commit is the one that mainnet runs.
 
 ## 14. Findings of this review
 
@@ -268,7 +267,7 @@ Tried, or read about, and not adopted:
 | --- | --- | --- | --- |
 | F-1 | Low | The claim and the create judged an mpl-core plugin type that they didn't name as no obstacle, through a wildcard. A newer crate's new type would have passed unclassified, a delegate that moves the asset among them. | Fixed: both name every type, and the lint holds them to it (OTH-10) |
 | F-2 | None in the program | serde_json 1.0.154 (RUSTSEC-2026-0649, -0650 and -0659) in all three lockfiles, url 2.5.8 (RUSTSEC-2026-0592) in `scripts/fixtures`', and yanked releases of serde, serde_core, serde_derive, pin-project-lite and ecdsa. The program parses no JSON or URL. | Fixed: the lockfiles take the patched releases |
-| F-3 | Low | A later request was let through while ORAO's latest request had answers short of the quorum. Once ORAO had been slow for 750 slots, whoever saw the last authority's answer before it landed, a leader of a slot for one, knew the winner it drew, and could ask again ahead of it: one more draw, each time ORAO was that slow. | Fixed in PIG-449: a later request fails with `VrfRequestPartlyAnswered` once any authority has answered (OTH-12). That costs little, since a new request would need the same authorities. A raffle whose quorum never completes waits for the break-glass cancel, which answers short of a quorum don't stop. |
+| F-3 | Low | A later request was let through while ORAO's latest request had answers short of the quorum. Once ORAO had been slow for 750 slots, whoever saw the last authority's answer before it landed, a leader of a slot for one, knew the winner it drew, and could ask again ahead of it: one more draw, each time ORAO was that slow. | Fixed: a later request fails with `VrfRequestPartlyAnswered` once any authority has answered (OTH-12). That costs little, since a new request would need the same authorities. A raffle whose quorum never completes waits for the break-glass cancel, which answers short of a quorum don't stop. |
 
 The review found nothing else that the code doesn't already hold, or that sections 12 and 13 don't accept.
 
@@ -278,8 +277,8 @@ The review found nothing else that the code doesn't already hold, or that sectio
 - **A new call to another program** is pinned like CPI-1, and its PDA signs only for what it holds.
 - **A new dependency** passes `cargo audit`. An advisory that reaches nothing the program ships is ignored in `.cargo/audit.toml` with its reason, and gets its row in section 11.
 - **A newer mpl-core crate** fails the build where a plugin type is new: put it on one side or the other, in both the claim and the create, with a test.
-- **The audit (PIG-154)** gates the mainnet deploy (PIG-67), with this document and [instructions](instructions.md) as its brief, at a commit frozen after PIG-449. PIG-155's gate takes this document as the checklist signed.
-- **PIG-240's SECURITY.md** can point here for what the program defends and trusts.
+- **The audit** gates the mainnet deploy, with this document and [instructions](instructions.md) as its brief, at a commit frozen after the fix of F-3. The first devnet deploy's gate takes this document as the checklist signed.
+- **A SECURITY.md** can point here for what the program defends and trusts.
 
 ## 16. Tests
 

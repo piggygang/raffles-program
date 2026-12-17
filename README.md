@@ -11,7 +11,7 @@ This repository is the Anchor program behind PiggyGang Raffles. It is the only s
 | Randomness | ORAO VRF, never a slot hash or a blockhash |
 | NFTs | Metaplex Token Metadata and Metaplex Core, as entries and as prizes |
 | Interface | [`idls/raffles.json`](idls/raffles.json), with a [Rust client](clients/rust) and a [TypeScript client](clients/ts) generated from it |
-| Status | All 21 instructions have landed, every edge case of the spec that the program has a part in has its tests ([docs/edge-cases.md](docs/edge-cases.md)), and the security checklist holds ([docs/security.md](docs/security.md)). No release is tagged and `deployments.json` records no deployment yet: `v0.1.0` and the first devnet deploy come with PIG-155. |
+| Status | All 21 instructions have landed, every edge case of the spec that the program has a part in has its tests ([docs/edge-cases.md](docs/edge-cases.md)), and the security checklist holds ([docs/security.md](docs/security.md)). No release is tagged and `deployments.json` records no deployment yet: `v0.1.0` comes with the first devnet deploy. |
 
 ## Contents
 
@@ -727,7 +727,7 @@ A raffle's winner is drawn from randomness that [ORAO VRF](https://github.com/or
 What is at risk is the escrowed prizes: nobody deposits funds to enter, and no price or pool is involved. [docs/security.md](docs/security.md) is the checklist that the program is held to, signer and owner checks, PDA seeds, closes, arithmetic, CPIs and a claim's remaining accounts, each item with the tests that show it, and what the program trusts and accepts.
 
 - **In CI.** Clippy with the pedantic group and the restriction lints that keep arithmetic, indexing and other crates' enums honest, `unsafe_code` denied, `cargo audit` on all three lockfiles, and fuzz tests of a claim's batch, from the proofs' parsers to whole claims on the program's binary.
-- **Not on mainnet yet.** An external audit gates the mainnet deploy: section 13 of the checklist has the decision, and PIG-154 the audit.
+- **Not on mainnet yet.** An external audit gates the mainnet deploy: section 13 of the checklist has the decision and the audit's scope.
 
 ## Toolchain
 
@@ -986,7 +986,7 @@ No key ever enters the repo. `*-keypair.json` is gitignored as a backstop.
 | --- | --- | --- |
 | Program keypair (`RAFA…`) | `~/.config/solana/piggygang/raffles-program-devnet.json` | The first devnet deploy only |
 | Devnet upgrade authority | `~/.config/solana/piggygang/raffles-devnet-authority.json` | Every devnet deploy. It also pays, so keep a few SOL on it. |
-| Devnet fixtures seed | `~/.config/solana/piggygang/devnet-fixtures-seed.json` | `scripts/fixtures` on devnet: every fixture key derives from it (PIG-115) |
+| Devnet fixtures seed | `~/.config/solana/piggygang/devnet-fixtures-seed.json` | `scripts/fixtures` on devnet: every fixture key derives from it |
 
 The raffles keys and the fixtures seed are team secrets. Their canonical copies live in the team password manager: copy them to the paths above. You can also point `RAFFLES_PROGRAM_KEYPAIR` and `RAFFLES_DEVNET_AUTHORITY` at the raffles keys, and `--seed-file` at the seed. After the first deploy the program keypair has no further use: the address is permanent, and only the upgrade authority can change the program. If the authority doesn't exist yet, create it once and store it in the password manager:
 
@@ -1028,7 +1028,7 @@ docs/                                 the account model, the instructions, the e
 scripts/                              deploy-devnet.sh, fetch-programs.sh, the fixture dumps
                                       (dump-*.sh), licenses.sh, and version.sh, deployments.sh
                                       and idl-drift.sh for releases
-scripts/fixtures/                     the devnet fixtures (PIG-115), its own workspace
+scripts/fixtures/                     the devnet fixtures, its own workspace
 .github/actions/idl-drift/            the drift check, as an action for the consumers
 ```
 
@@ -1047,4 +1047,4 @@ scripts/fixtures/                     the devnet fixtures (PIG-115), its own wor
 | [scripts/fixtures/README.md](scripts/fixtures/README.md) | The devnet stand-ins for the Piggy collections, the prizes and the test wallets |
 | [clients/ts/README.md](clients/ts/README.md) | The TypeScript client on its own |
 
-The two spikes' programs are gone from the tree: `request_draw` and `fulfill_draw` took over from PIG-114's, and `claim_entries` from PIG-133's. The repository's history has both.
+The two spikes' programs are gone from the tree: `request_draw` and `fulfill_draw` took over from the VRF spike's, and `claim_entries` from the claim spike's. The repository's history has both.

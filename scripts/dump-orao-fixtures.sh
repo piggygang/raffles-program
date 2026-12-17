@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dumps the devnet ORAO VRF program, and the accounts the LiteSVM tests run it
 # against, into programs/raffles/tests/fixtures/orao: the `draw` tests of the
-# raffles program, and the PIG-114 spike's while it exists. The program isn't
+# raffles program. The program isn't
 # committed: programs/raffles/tests/fixtures/programs.json pins its build by
 # its SHA-256, and scripts/fetch-programs.sh fetches by it. ORAO is
 # upgradeable, so rerun this when it ships an upgrade.

@@ -1,7 +1,7 @@
 [package]
 name = "fixtures"
 version = "0.1.0"
-description = "PIG-115: devnet stand-ins for the Piggy collections, prize assets and test wallets"
+description = "Devnet stand-ins for the Piggy collections, prize assets and test wallets"
 repository = "https://github.com/piggygang/raffles-program"
 edition = "2021"
 rust-version = "1.95"

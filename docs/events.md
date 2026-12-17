@@ -2,7 +2,6 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-117 |
 | Date | 2026-11-15 |
 | Code | `programs/raffles/src/events.rs` |
 | Status | The events, their layouts and how they are emitted. The eight config, authority and registry events are emitted, and so is `RaffleCreated`, by both creates ([instructions](instructions.md)). `EntriesClaimed` is emitted by `claim_entries`, with the NFTs it entered, the range it added and how much of the range is the Full Gang bonus. `DrawRequested` is emitted by `request_draw`, for a raffle's first request and for each later one, `WinnerDrawn` by `fulfill_draw`, once ORAO's answer gives the raffle its winner, and `RaffleCancelled` by `cancel_raffle`. `PrizeClaimed` is emitted by the two claims of a prize, and `PrizeReclaimed` by the two reclaims, and `EntryAccountsClosed` by `close_entry_accounts`, with the positions and the receipts it closed (section 7). `RaffleClosed` is emitted by `close_raffle` and `close_core_raffle`, once a raffle is closed. |
@@ -363,10 +362,10 @@ Each is one byte, with the values of the [account model](account-model.md), sect
 | Title and description | In `create_raffle`'s instruction data, "or the Raffle PDA" (architecture §9, flag 1) | Also in `RaffleCreated` | One place to read a raffle's record from |
 | Why a prize was admitted | The admitting entry's kind and address, and whether the creator passed as admin (registries §5) | `allowlist_kind`, `allowlist_address`, `created_by_authority` | As asked |
 | Escrow kind and reclaim caller | `escrow_kind` on `RaffleCreated`, the caller on the reclaim event (prize escrow §7) | `escrow_kind`, `PrizeReclaimed.caller` | As asked |
-| A claim's ranges | "The new range(s)" (PIG-144) | One `range` | A claim appends at most one ([account model](account-model.md), section 9) |
+| A claim's ranges | "The new range(s)" (the claim's issue) | One `range` | A claim appends at most one ([account model](account-model.md), section 9) |
 | The draw's result | `fulfill_draw`, then finalize (spec §8) | One `WinnerDrawn`, from `fulfill_draw`, which is both | The winner, `drawn_at` and Drawn land together, in one instruction ([instructions](instructions.md), section 8) |
 | Why a prize was reclaimed | Unspecified | `PrizeReclaimed.state` | A reclaim leaves a cancelled raffle Cancelled, so the event's name doesn't say what the raffle is |
-| Proofs per claim transaction | `366 + 100 × Token Metadata + 67 × Core ≤ 1,232` (PIG-133 §2) | 34 bytes more per claim | Section 7 |
+| Proofs per claim transaction | `366 + 100 × Token Metadata + 67 × Core ≤ 1,232` ([claim spike](spikes/pig-133-claim-entries-budget.md) §2) | 34 bytes more per claim | Section 7 |
 
 ## 7. What the later issues have to keep true
 
@@ -375,52 +374,52 @@ Each is one byte, with the values of the [account model](account-model.md), sect
   - It closes an account in its handler, before it emits. Anchor's `close` constraint would close it once the handler has returned, after the event.
   - It never emits with `emit!`, and logs nothing a reader needs.
   - An event's name and fields never change: the discriminator derives from the name, and readers decode by position. A new need gets a new event.
-- **`init_config` and `update_config` (PIG-81).** Landed. Both events carry every setting, read from `Config` after the change. The pause flag has no instruction of its own: pausing is an `update_config`, and emits `ConfigUpdated` ([instructions](instructions.md), section 5).
-- **Registry instructions (PIG-140).** Landed.
+- **`init_config` and `update_config`.** Landed. Both events carry every setting, read from `Config` after the change. The pause flag has no instruction of its own: pausing is an `update_config`, and emits `ConfigUpdated` ([instructions](instructions.md), section 5).
+- **Registry instructions.** Landed.
   - `CreatorAdded.label` is the entry's 32 bytes, padding included.
   - An add's event has what the new entry holds. A remove's names the entry it closed: its fields are the instruction's arguments, which the seeds tie to the entry.
   - A transaction that changes the registries several times, as a Squads proposal for a new partner does, emits an event for each change, in the order they ran ([instructions](instructions.md), section 7).
-- **`create_raffle` and `create_core_raffle` (PIG-85, PIG-141, PIG-142).** Landed. Both emit `RaffleCreated`, which one function builds for the two.
+- **`create_raffle` and `create_core_raffle`.** Landed. Both emit `RaffleCreated`, which one function builds for the two.
   - `escrow_kind` is `Token` from the first and `Core` from the second. A Core prize's `prize_mint` is the asset's address, its `prize_amount` is 1, and its `allowlist_kind` is `CoreCollection`.
   - `created_by_authority` is true exactly when the creator is `Config.authority`, whether or not it also has a `CreatorEntry`, and whether or not it passed one.
   - `allowlist_kind` and `allowlist_address` are the `PrizeEntry` the instruction was given.
   - Every field named like one of the Raffle's is read from the Raffle once it is written: its terms and its copy of `Config` among them. `draw_fee_lamports` is what the creator paid, not what the vault holds.
   - `description` is the create's own argument, as it was given: at most 100 bytes, and empty when the creator gave none. It is in the event and in the instruction's data, and in no account. The limit is what the largest create leaves in a Squads vault transaction ([instructions](instructions.md), section 3).
-- **`claim_entries` (PIG-84, PIG-143, PIG-144, PIG-145).**
+- **`claim_entries`.**
   - Landed. The event says what a claim entered, and what its accounts then hold ([instructions](instructions.md), section 3):
-    - `nfts` are the mints and assets it entered, in the order of `rule_indexes`, and each has its receipt from this claim. A Token Metadata pig's mint comes from its token account, since the claim isn't passed the mint (PIG-133 §6). A Core pig's is the address of the asset it brought.
+    - `nfts` are the mints and assets it entered, in the order of `rule_indexes`, and each has its receipt from this claim. A Token Metadata pig's mint comes from its token account, since the claim isn't passed the mint (claim spike §6). A Core pig's is the address of the asset it brought.
     - `range.start` is the raffle's `total_entries` before the claim, and `range.count` the entries it added: one for each NFT while the wallet had allowance under the cap, and the bonus where the claim completed the set.
     - `entries_claimed`, `collections_seen` and `bonus_awarded` are the position's after the claim, and `total_entries` the raffle's: where `range` ends.
     - `bonus_entries` is the raffle's `full_gang_bonus` in the claim that completed the wallet's Full Gang set, and zero in every other. A wallet has one such claim in a raffle at the most.
   - A claim that fails emits nothing: it entered nothing.
-  - PIG-145 landed the bonus, and changed no field. `nfts` can be more than the entries of theirs: the claim that completed the set past the wallet's cap entered NFTs for a receipt and no entry. `range.count` less `bonus_entries` is how many of a claim's `nfts` are entries. At the cap that claim's range is the bonus alone, and in a raffle whose bonus is zero its `count` is zero.
-  - The event authority adds 34 bytes to the transaction, so PIG-133's rule becomes `400 + 100 × Token Metadata + 67 × Core ≤ 1,232`. 8 Token Metadata pigs or 12 Core pigs still fit. A mix has 34 bytes less: 5 of each no longer share a transaction. PIG-76's chunking rule follows: `100 × Token Metadata + 67 × Core ≤ 832`. No claim the cap allows needs a third transaction.
-  - The claim's tests measure the real instruction, with the position, the receipts and the event: 400 bytes before the first NFT, 100 for each Token Metadata NFT and 67 for each Core asset, which is that rule to the byte ([instructions](instructions.md), section 3). They hold PIG-133's three batches to it: 8 Token Metadata NFTs, 12 Core assets, and its mix of 6 and 3.
-  - With the receipts and the event, a claim of 8 Token Metadata NFTs used about 67,700 compute units in the tests, and one of 10 Core assets about 73,200: before the 1,500 units that each further try for a bump adds, which vary from one claim to the next (PIG-133 §4.4).
-- **The draw (PIG-83, PIG-146, PIG-152).**
+  - The Full Gang bonus landed, and changed no field. `nfts` can be more than the entries of theirs: the claim that completed the set past the wallet's cap entered NFTs for a receipt and no entry. `range.count` less `bonus_entries` is how many of a claim's `nfts` are entries. At the cap that claim's range is the bonus alone, and in a raffle whose bonus is zero its `count` is zero.
+  - The event authority adds 34 bytes to the transaction, so the claim spike's rule becomes `400 + 100 × Token Metadata + 67 × Core ≤ 1,232`. 8 Token Metadata pigs or 12 Core pigs still fit. A mix has 34 bytes less: 5 of each no longer share a transaction. The claim page's chunking rule follows: `100 × Token Metadata + 67 × Core ≤ 832`. No claim the cap allows needs a third transaction.
+  - The claim's tests measure the real instruction, with the position, the receipts and the event: 400 bytes before the first NFT, 100 for each Token Metadata NFT and 67 for each Core asset, which is that rule to the byte ([instructions](instructions.md), section 3). They hold the claim spike's three batches to it: 8 Token Metadata NFTs, 12 Core assets, and its mix of 6 and 3.
+  - With the receipts and the event, a claim of 8 Token Metadata NFTs used about 67,700 compute units in the tests, and one of 10 Core assets about 73,200: before the 1,500 units that each further try for a bump adds, which vary from one claim to the next (claim spike §4.4).
+- **The draw.**
   - Landed: `request_draw` emits `DrawRequested` for a raffle's first request, once ORAO has the request. Its `vrf_requests` is 1, and every field named like one of the Raffle's is read from the Raffle as the request left it ([instructions](instructions.md), section 3).
-  - Landed: every request emits `DrawRequested` (PIG-152). A later one has its own `vrf_requests`, `vrf_requested_slot`, `vrf_seed` and `vrf_request`, and the first request's `draw_requested_at`, which it leaves on the Raffle.
+  - Landed: every request emits `DrawRequested`. A later one has its own `vrf_requests`, `vrf_requested_slot`, `vrf_seed` and `vrf_request`, and the first request's `draw_requested_at`, which it leaves on the Raffle.
   - `vrf_request` is the provider's request account in both events: ORAO's, derived from `vrf_seed`. The program derives the address itself, and takes no other account for it.
   - A request that fails emits nothing: the raffle stays as it was.
-  - Landed: `fulfill_draw` emits `WinnerDrawn` once it has written the winner (PIG-146). Every field named like one of the Raffle's is read from the Raffle as it left it, and `vrf_request` is the account it read the randomness from ([instructions](instructions.md), section 3).
+  - Landed: `fulfill_draw` emits `WinnerDrawn` once it has written the winner. Every field named like one of the Raffle's is read from the Raffle as it left it, and `vrf_request` is the account it read the randomness from ([instructions](instructions.md), section 3).
   - A `fulfill_draw` that fails emits nothing: the raffle stays Drawing. A raffle has one `WinnerDrawn` at the most, since a second `fulfill_draw` fails.
-- **`cancel_raffle` (PIG-152).** Landed. One event for both edges, emitted once the raffle is written: `authority` is the signer, and `cancel_reason` the raffle's, never `NotCancelled`. The break-glass cancel is the one whose raffle had a `DrawRequested`, and its reason is `DrawStuck`. A cancel that fails emits nothing.
-- **The claims and the reclaims of a prize (PIG-82).** Landed. One event for both kinds of prize, emitted once the prize has moved ([instructions](instructions.md), section 3).
+- **`cancel_raffle`.** Landed. One event for both edges, emitted once the raffle is written: `authority` is the signer, and `cancel_reason` the raffle's, never `NotCancelled`. The break-glass cancel is the one whose raffle had a `DrawRequested`, and its reason is `DrawStuck`. A cancel that fails emits nothing.
+- **The claims and the reclaims of a prize.** Landed. One event for both kinds of prize, emitted once the prize has moved ([instructions](instructions.md), section 3).
   - `amount` is what left the escrow, not `prize_amount`: everything the token escrow held, the prize and what anyone sent it on top, lamports sent to a wrapped SOL escrow past the Token program included. For a Core prize it is 1.
   - `PrizeClaimed.winner` is the signer, the raffle's `winner`, and the prize went to its associated token account, or to it as the asset's owner.
   - `PrizeReclaimed.creator` is the raffle's `creator`, where the prize went, and `caller` the signer, who may be anyone (spec D21). Its `state` is the raffle's after the reclaim: Settled, or Cancelled for a cancelled raffle, which stays so.
   - A raffle has one of the two at the most: a prize leaves escrow once, and a second claim or reclaim fails. One that fails emits nothing: the prize stays in escrow.
-- **`close_entry_accounts` (PIG-147).** Landed. One event for a close of any mix of positions and receipts, emitted once they are closed and the raffle has counted them ([instructions](instructions.md), section 3).
+- **`close_entry_accounts`.** Landed. One event for a close of any mix of positions and receipts, emitted once they are closed and the raffle has counted them ([instructions](instructions.md), section 3).
   - `wallets` are the wallets of the positions it closed, and `nfts` the NFTs of the receipts, each in the close's order and each once: an account closes once, and a close that names one twice fails.
   - `open_entry_accounts` is the raffle's count after the close: what `close_raffle` waits to see at zero. Each account's rent went to the wallet that it named (section 5).
   - The raffle is as before: Settled, Cancelled, or Drawn past its backstop. No field of the event says which, and none needs to: a close changes no state.
   - A close that fails emits nothing: every account it named stays open, with its rent.
-- **`close_raffle` and `close_core_raffle` (PIG-153).** Landed. One event for both, emitted once the Raffle is closed ([instructions](instructions.md), section 3).
+- **`close_raffle` and `close_core_raffle`.** Landed. One event for both, emitted once the Raffle is closed ([instructions](instructions.md), section 3).
   - `creator` is the raffle's own `creator`, where every lamport of the Raffle, its vault and a token's escrow went. The event names neither the lamports nor the tokens burned: the transaction's balances have both.
   - A raffle has one at the most: its account is gone after it, and a second close fails. A close that fails emits nothing: the raffle stays as it was.
   - Nothing returns what an answer of ORAO's brings the vault's address after the close ([instructions](instructions.md), section 8). An instruction that one day does needs an event of its own.
-- **The indexer (PIG-119, PIG-78).** Section 1 for finding an event, section 5 for folding them, and the layouts here or the release's Rust client ([releases](releases.md)).
-- **The IDL (PIG-117).** An event is in the IDL from the moment it is declared, whether or not an instruction emits it. An account is there only once an instruction names it ([account model](account-model.md), section 9).
+- **The indexer.** Section 1 for finding an event, section 5 for folding them, and the layouts here or the release's Rust client ([releases](releases.md)).
+- **The IDL.** An event is in the IDL from the moment it is declared, whether or not an instruction emits it. An account is there only once an instruction names it ([account model](account-model.md), section 9).
 
 ## 8. Tests
 

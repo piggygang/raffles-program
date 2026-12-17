@@ -18,7 +18,7 @@ Accounts of those programs, in the `solana account --output json` format, read a
 | `piggy_gang_collection.json` | `J3nHgSDJj6CPj2ypuDWNuvuiYii965RcSmFAPQVDWA18` | Piggy Gang's Core collection, as mpl-core holds it |
 | `piggy_gang_asset.json` | `12ruPvhouMCmAQRTMXhxmeu4NsTd3BXv6ZjCqgXvXvvA` | Piggy Gang #2369, a Core asset of that collection |
 
-And two that the PIG-133 claim spike's dump script read at slot 467373812, copied here from the spike's fixtures before the spike was removed. The next run of `scripts/dump-fixtures.sh` reads them with the rest:
+And two that the claim spike's dump script read at slot 467373812, copied here from the spike's fixtures before the spike was removed. The next run of `scripts/dump-fixtures.sh` reads them with the rest:
 
 | File | Account | Is |
 | --- | --- | --- |

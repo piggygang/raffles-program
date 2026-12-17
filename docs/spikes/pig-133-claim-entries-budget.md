@@ -1,8 +1,8 @@
-# PIG-133: claim_entries compute and transaction budget
+# Spike: claim_entries compute and transaction budget
 
 |  |  |
 | --- | --- |
-| Issue | PIG-133, split from PIG-114 |
+| Scope | Split from the [VRF spike](pig-114-vrf-on-devnet.md) |
 | Date | 2026-11-09 |
 | Proofs per transaction | **8 Token Metadata pigs or 12 Core pigs.** A mix fits while 100 bytes per Token Metadata pig plus 67 per Core pig stays within 866 bytes. Transaction size decides. Compute stays under 110,000 units. |
 | Compute unit limit | **Simulate, and request the result plus 10%.** Without a simulation, 150,000 covers every batch that fits. |
@@ -21,14 +21,14 @@
 - **The receipt is the cost, not the proof.**
   - Of a Token Metadata pig's ~7,300 units, the receipt takes ~5,700: finding its bump, creating it and writing it.
   - The Borsh decode that holder-proof §7 asked about, together with the token account, takes ~1,600. A Core pig's proof takes ~200.
-- **Two design fixes for PIG-84 and PIG-86:**
+- **Two design fixes for `claim_entries` and the account model:**
   - Give receipts and positions their own seed prefixes.
   - Create receipts with `create_account_allow_prefund`, so lamports sent to a receipt address can't block a pig.
 - **Rent:** 0.0012 SOL per pig plus 0.0013 SOL for the wallet's position in the raffle, fronted at claim time and refunded after settlement.
 
 ## 1. What was measured
 
-`programs/claim-spike` is `claim_entries` shaped as PIG-84 will build it, with nothing left out that costs compute or bytes:
+`programs/claim-spike` is `claim_entries` shaped as the program will build it, with nothing left out that costs compute or bytes:
 
 - **Per Token Metadata pig:**
   - The token account: classic SPL Token, owned by the signer, amount 1.
@@ -43,7 +43,7 @@
   - The Full Gang bonus, and one entry range per claim.
 - **Instruction data:** one `rule_index` byte per pig (holder-proof §5).
 
-`Config` and `Raffle` carry every field spec §7 lists, so their decode costs what PIG-86's will. The tests check what the prototype accepts and rejects, including every negative fixture in holder-proof §7. The numbers below therefore come from a claim that does the real work.
+`Config` and `Raffle` carry every field spec §7 lists, so their decode costs what the account model's will. The tests check what the prototype accepts and rejects, including every negative fixture in holder-proof §7. The numbers below therefore come from a claim that does the real work.
 
 The transactions are what a client sends:
 
@@ -180,7 +180,7 @@ That's the spread between the median and maximum columns above. A pig's tries ar
     - In 1 in 100,000 the batch reaches about 141,600.
     - These are the exact negative-binomial tails.
   - At a priority fee of 10,000 micro-lamports per unit, 150,000 units cost 1,500 lamports, under a third of the signature fee.
-- **Re-measure in PIG-84.** Events, or a listing check (E-E4), add units. The `budget` tests port as they are.
+- **Re-measure in `claim_entries`.** Events, or a listing check (E-E4), add units. The `budget` tests port as they are.
 
 A transaction without a compute budget instruction gets 200,000 units, which would also cover every batch. The claim still sets a limit, because the priority fee is charged on it.
 
@@ -201,7 +201,7 @@ Each pair runs the same pigs at the same addresses, so the difference is exact (
 - **Opening the position costs about 2,400 units,** once per wallet per raffle.
 - **Prefund-tolerant receipts cost nothing extra** (section 6).
 
-## 6. What this means for `claim_entries` (PIG-84) and the account model (PIG-86)
+## 6. What this means for `claim_entries` and the account model
 
 - **Accounts:**
   - The wallet (signer, payer), `Config`, the `Raffle` (writable), the wallet's `EntryPosition` (opened if needed) and the system program.
@@ -222,14 +222,14 @@ Each pair runs the same pigs at the same addresses, so the difference is exact (
   - **Receipt:** 105 bytes, 1,183,640 lamports: raffle, NFT, wallet and bump. Its raffle and NFT are also its seeds. Dropping them (41 bytes) would save 325,120 lamports per pig, but then `close_entry_accounts` has to be passed them.
   - **Position:** 132 bytes, 1,320,800 lamports, with room for 11 entry ranges: ten single-entry claims under cap 10, and one that adds only the bonus.
   - **Total:** a full cap-10 claim fronts 13,157,200 lamports (0.0132 SOL), refunded after settlement.
-- **At the cap,** the spike accepts a pig only if it adds a collection, for no entry (E-E16). It doesn't require that the claim complete the set; the app sends completing pigs only as a full set (spec §6). PIG-84 decides whether the program enforces the full set too. Either way the compute is the same. PIG-145 decided it: the program takes a pig past the cap only in the claim that completes the set ([instructions](../instructions.md), section 8).
+- **At the cap,** the spike accepts a pig only if it adds a collection, for no entry (E-E16). It doesn't require that the claim complete the set; the app sends completing pigs only as a full set (spec §6). `claim_entries` decides whether the program enforces the full set too. Either way the compute is the same. The Full Gang bonus decided it: the program takes a pig past the cap only in the claim that completes the set ([instructions](../instructions.md), section 8).
 - **`Account<Raffle>` and `Account<Config>`, Borsh-decoded,** take part of the ~18,000 units before the pigs and the ~4,000 after. Zero-copy could trim that, but compute isn't the limit, so Borsh is fine.
 
-## 7. What this means for the eligible-entries endpoint (PIG-76) and the app
+## 7. What this means for the eligible-entries endpoint and the app
 
 - **The response.**
   - Per pig, return the rule index plus either the token account and metadata, or the asset. That's a pair or a single, not a triple; no mint.
-  - The client derives the receipt address. The token accounts still have to reach the indexer (PIG-135).
+  - The client derives the receipt address. The token accounts still have to reach the indexer.
 - **Chunking:**
   - Fill each transaction while `100 × Token Metadata + 67 × Core ≤ 866`. That's up to 8 pigs of any mix, and up to 12 when enough of them are Core.
   - Completing pigs go together in the last chunk (E-E7). There's always room for them: a chunk with two completing pigs has at least 666 bytes free.
@@ -240,7 +240,7 @@ Each pair runs the same pigs at the same addresses, so the difference is exact (
 
 ## 8. Docs and issues to update
 
-These belong to piggygang/raffles and Linear, so they're proposals, not edits:
+These belong to the design documents and the issues, so they're proposals, not edits:
 
 - **Architecture R9:** resolved.
   - 8 Token Metadata or 12 Core pigs per transaction, mixes by `366 + 100 × TM + 67 × Core ≤ 1,232`.
@@ -253,20 +253,20 @@ These belong to piggygang/raffles and Linear, so they're proposals, not edits:
   - "~6 NFTs (mint + token account + metadata per NFT within account limits)" becomes the numbers above, without the mint.
   - "A cap-10 claim is normally two transactions" becomes "one for up to 8 pigs, two at most".
   - Spec §6's "account triples" changes the same way.
-- **Spec §7:** prefixed seeds for `EntryReceipt` and `EntryPosition` (PIG-86).
-- **Holder-proof §7, PIG-133 row:**
+- **Spec §7:** prefixed seeds for `EntryReceipt` and `EntryPosition`.
+- **Holder-proof §7, this spike's row:**
   - The mint leaves the per-pig account list.
   - The decode through `creators` is measured: under ~1,600 units together with the token account.
-- **PIG-84:** section 6, and a compute unit limit from simulation plus 10% (fallback 150,000).
-- **PIG-86:** prefixed seeds, receipt and position sizes, 11 entry ranges.
-- **PIG-76:** section 7's response shape and chunking rule.
+- **`claim_entries`:** section 6, and a compute unit limit from simulation plus 10% (fallback 150,000).
+- **The account model:** prefixed seeds, receipt and position sizes, 11 entry ranges.
+- **The eligible-entries endpoint:** section 7's response shape and chunking rule.
 - **The entry-flow story:**
   - One signature for up to 8 pigs, two at most.
   - About 0.0012 SOL rent per pig plus 0.0013 SOL per raffle, fronted and refunded.
 
 ## 9. Rerun it
 
-The spike went with PIG-145, once `claim_entries` was whole in the raffles program. The tables above are the spike's own, as it measured them on 2026-11-09. The repository's history has `programs/claim-spike`, its `budget` tests, which printed the tables, and `scripts/dump-claim-spike-fixtures.sh`.
+The spike was removed once `claim_entries` was whole in the raffles program. The tables above are the spike's own, as it measured them on 2026-11-09. The repository's history has `programs/claim-spike`, its `budget` tests, which printed the tables, and `scripts/dump-claim-spike-fixtures.sh`.
 
 The raffles program's `claim` tests measure the real claim. They assert its byte costs, its batch limits and its compute ceiling, so a change that moves one fails there ([instructions](../instructions.md), sections 3 and 10):
 

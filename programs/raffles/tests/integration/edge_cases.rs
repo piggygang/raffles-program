@@ -34,9 +34,9 @@ const ROWS: [(&str, &str, u8); 6] = [
 /// them, and says `None`.
 const NOT_THE_PROGRAMS: [&str; 1] = ["E-I5"];
 
-/// The section with PIG-80's own cases: the happy path, and the issue's
+/// The section with the original plan's own cases: the happy path, and its
 /// adversarial cases.
-const CASES: &str = "## 8. PIG-80's cases";
+const CASES: &str = "## 8. The original plan's cases";
 
 /// Every row of the spec, in its order.
 fn rows() -> Vec<String> {

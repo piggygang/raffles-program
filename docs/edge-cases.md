@@ -2,10 +2,9 @@
 
 |  |  |
 | --- | --- |
-| Issue | PIG-80 |
 | Date | 2026-12-08 |
 | Code | `programs/raffles/tests/integration`, and one unit test in `programs/raffles/src/state/raffle.rs` |
-| Status | Every row of spec §11 that the program has a part in has the tests that show it: 59 of the 60 rows. E-I5 is ops' alone. So have the adversarial cases that PIG-80 lists, and a raffle's whole life. |
+| Status | Every row of spec §11 that the program has a part in has the tests that show it: 59 of the 60 rows. E-I5 is ops' alone. So have the original plan's adversarial cases, and a raffle's whole life (section 8). |
 | Built on | Spec 1.6 §2, §7, §9, §10 and §11, the [instructions](instructions.md) and the [events](events.md) |
 
 ## Summary
@@ -13,9 +12,9 @@
 - **Spec §11 is the program's test plan.** Sections 2 to 7 take its 60 rows in the spec's order, each with what the program does and the tests that show it. Every row has a test but E-I5, a missed GM raffle, which is ops' alone.
 - **A test names the rows it shows.** Its doc comment cites them: "Spec E-C1: …". The `edge_cases` tests hold this document to the code. Every row of the spec is here once, and every test named here exists and cites its row (section 11).
 - **Where the app, the service or ops act, the program's part is tested,** where it has one: the error that a lost race gets (E-I1), the backstop to the service's filter (E-I2), and the cluster's clock (E-I4).
-- **Nothing is mocked.** The tests run the program that `anchor build` writes, on LiteSVM, next to Token Metadata, mpl-core and Squads v4 from mainnet and ORAO VRF from devnet, whose own fulfillment answers with keys of the tests'. The look-alikes are the devnet fixture set's (PIG-115), and the ones that the Metaplex programs make.
-- **PIG-80's adversarial cases each fall under a row,** and a raffle's whole life, from its create to its close, has a test of its own (section 8).
-- **Where the program meets a row in its own way,** [instructions](instructions.md) section 8 records it, and section 9 here lists where this suite differs from the issue's plan.
+- **Nothing is mocked.** The tests run the program that `anchor build` writes, on LiteSVM, next to Token Metadata, mpl-core and Squads v4 from mainnet and ORAO VRF from devnet, whose own fulfillment answers with keys of the tests'. The look-alikes are the devnet fixture set's, and the ones that the Metaplex programs make.
+- **The adversarial cases of the suite's original plan each fall under a row,** and a raffle's whole life, from its create to its close, has a test of its own (section 8).
+- **Where the program meets a row in its own way,** [instructions](instructions.md) section 8 records it, and section 9 here lists where this suite differs from its original plan.
 
 ## 1. Reading the tables
 
@@ -116,9 +115,9 @@ These rows are the app's, the service's or ops'. The program's part is what a ro
 | E-I6 | The rules URI isn't `ar://`, or its bytes don't match the hash | The program takes any URI of 1 to 96 bytes, with a hash that isn't zero. What the URI says is the app's to check. | `create::a_raffle_without_published_rules_is_refused` |
 | E-I7 | The rules document misstates the raffle | The authority can cancel it for `RulesDefect` until its draw is requested | `cancel::a_raffle_is_cancelled_any_time_before_its_draw_for_any_of_four_reasons` |
 
-## 8. PIG-80's cases
+## 8. The original plan's cases
 
-The happy path, and the adversarial cases that the issue lists. Each case names the rows it falls under, or for the happy path the sections of the spec, and its tests cite one of them.
+The happy path, and the adversarial cases that the original plan lists. Each case names the rows it falls under, or for the happy path the sections of the spec, and its tests cite one of them.
 
 | Case | Rows | Tests |
 | --- | --- | --- |
@@ -133,25 +132,25 @@ The happy path, and the adversarial cases that the issue lists. Each case names 
 | The wrong `EntryPosition` passed to `fulfill_draw` | E-D6 | `draw::a_position_that_is_not_the_raffles_is_refused`, `draw::the_first_entry_and_the_last_can_win` |
 | Account-close griefing and rent theft | E-S6 | `close::an_early_close_is_refused`, `close::the_rent_goes_to_the_wallet_that_paid_it_and_to_no_other` |
 
-## 9. Where this differs from the issue
+## 9. Where this differs from the original plan
 
-| Topic | PIG-80 says | The suite has | Why |
+| Topic | The plan says | The suite has | Why |
 | --- | --- | --- | --- |
-| The rows | E-C1 to C9, E-E1 to E16, E-D1 to D10, E-S1 to S9, E-A1 to A6 | Every row of spec 1.6 §11: also E-C10, E-S10 and E-S11, and section F (E-I1 to E-I7) | The spec gained them after the issue was written. Section F's rows are the app's, and where the program has a part, it is tested. |
-| One test per row | One test per row | One or more, each citing its row | Where two instructions or two kinds of prize meet a row each in its own way, each has its test. Most were written with the instruction's own issue, PIG-81 to PIG-153. |
+| The rows | E-C1 to C9, E-E1 to E16, E-D1 to D10, E-S1 to S9, E-A1 to A6 | Every row of spec 1.6 §11: also E-C10, E-S10 and E-S11, and section F (E-I1 to E-I7) | The spec gained them after the plan was written. Section F's rows are the app's, and where the program has a part, it is tested. |
+| One test per row | One test per row | One or more, each citing its row | Where two instructions or two kinds of prize meet a row each in its own way, each has its test. Most were written with their instruction. |
 | Randomness on localnet | A mocked randomness account | No mock: ORAO's own program, with the tests' keys as its fulfillment authorities | `Orao::steer` picks the winning entry with ORAO's own fulfillment, so a test needs no account of its own making |
-| The full loop on devnet | Real Switchboard | ORAO on devnet, under PIG-155 | Switchboard On-Demand shut down, so ADR-1's fallback applies (PIG-114). `lifecycle::a_raffle_lives_from_its_create_to_its_close` is the same loop on LiteSVM. |
-| The coverage report | A test coverage report | This document: each row, and the tests that show it | The issue's update of 2026-11-01 makes the rows its test plan. Which lines of the program the tests run isn't measured. |
-| The checklist, the tooling and the audit | Part of the issue | PIG-148, and PIG-154 for the audit | Split from the issue on 2026-11-01 |
-| The devnet deploy | Part of the issue | PIG-155 | Split from the issue on 2026-11-01 |
+| The full loop on devnet | Real Switchboard | ORAO on devnet, with the first devnet deploy | Switchboard On-Demand shut down, so ADR-1's fallback applies ([VRF spike](spikes/pig-114-vrf-on-devnet.md)). `lifecycle::a_raffle_lives_from_its_create_to_its_close` is the same loop on LiteSVM. |
+| The coverage report | A test coverage report | This document: each row, and the tests that show it | Since the plan's update of 2026-11-01, the spec's rows are the test plan. Which lines of the program the tests run isn't measured. |
+| The checklist, the tooling and the audit | Part of the plan | The [security checklist](security.md), and an external audit of its own | Split off on 2026-11-01 |
+| The devnet deploy | Part of the plan | Planned on its own | Split off on 2026-11-01 |
 
 ## 10. What the later issues have to keep true
 
 - **A change to the program keeps its rows' tests.** A test that a row names can change, but not stop showing the row. One that is renamed or moved changes its line here, or the `edge_cases` tests fail.
 - **A spec revision that adds a row** adds it to `ROWS` in `programs/raffles/tests/integration/edge_cases.rs`, and to this document with its tests. A row that the program has no part in goes in `NOT_THE_PROGRAMS` instead, with `None` for its tests.
-- **The gate (PIG-155).** CI's `cargo test --workspace` runs this suite. The gate's devnet acceptance, a fixture raffle from create to close, is the loop of `lifecycle::a_raffle_lives_from_its_create_to_its_close`, on the cluster.
-- **The security checklist** ([security](security.md), PIG-148) cites these tests for its signer, owner, close and arithmetic checks, and its own `security` tests hold it to the code.
-- **The end-to-end scenarios (PIG-69)** script the rows that the app and the services act on against the devnet stack. This document has what the program alone shows.
+- **The first devnet deploy's gate.** CI's `cargo test --workspace` runs this suite. The gate's devnet acceptance, a fixture raffle from create to close, is the loop of `lifecycle::a_raffle_lives_from_its_create_to_its_close`, on the cluster.
+- **The security checklist** ([security](security.md)) cites these tests for its signer, owner, close and arithmetic checks, and its own `security` tests hold it to the code.
+- **The end-to-end scenarios** script the rows that the app and the services act on against the devnet stack. This document has what the program alone shows.
 
 ## 11. Tests
 
