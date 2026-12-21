@@ -1,15 +1,21 @@
 //! PIG-115: devnet stand-ins for the Piggy collections, the prize assets and
 //! the test wallets, with mainnet's on-chain structure (holder-proof §7).
+//! PIG-155: the raffles program's `Config` for them, and a fixture raffle
+//! from its create to its close, the devnet deploy's acceptance.
 //!
-//! `apply` sends transactions. `plan` only writes files, and `check`, `dump`
-//! and `keys` only read. Every key derives from the seed, so `apply` can run
-//! any number of times and `plan` needs no network.
+//! `apply`, `config` and `raffle` send transactions. `plan` and `orao` only
+//! write files, and `check`, `dump` and `keys` only read. Every key derives
+//! from the seed, so `apply` and `config` can run any number of times and
+//! `plan` needs no network.
 
 mod apply;
 mod build;
 mod chain;
 mod keys;
+mod orao;
 mod output;
+mod program;
+mod raffle;
 mod spec;
 
 use {
@@ -97,7 +103,42 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Brings the raffles program's Config to the fixture set's: its
+    /// membership rules and settings, the admin wallet as its authority, the
+    /// creator and the GM bot registered, and a prize of each kind
+    /// allowlisted. Sends transactions, none once it is so.
+    Config {
+        /// The program's upgrade authority, a keypair file: only it creates
+        /// Config, and hands it to the admin wallet. Not needed once it has.
+        /// [default on devnet: the deploy's,
+        /// ~/.config/solana/piggygang/raffles-devnet-authority.json]
+        #[arg(long, env = "RAFFLES_DEVNET_AUTHORITY")]
+        upgrade_authority: Option<String>,
+    },
+    /// Takes a fixture raffle from its create to its close: entries, the
+    /// draw, the prize and the closes, each actor paying for its own. Sends
+    /// transactions.
+    Raffle {
+        /// Picks up the raffle of this nonce where a run left it, instead of
+        /// creating one.
+        #[arg(long)]
+        nonce: Option<u64>,
+        /// Seconds from the create to the end, at least Config's shortest
+        /// raffle and 30 more.
+        #[arg(long, default_value_t = raffle::DURATION)]
+        duration: u32,
+    },
+    /// Writes ORAO's network state and treasury for a local validator, with
+    /// the localnet seed's keys as its fulfillment authorities, so that
+    /// `raffle` answers its own draw. Localnet only; needs no network.
+    Orao {
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
+
+/// Where the deploy finds the devnet upgrade authority (README, "Keys").
+const DEVNET_UPGRADE_AUTHORITY: &str = "~/.config/solana/piggygang/raffles-devnet-authority.json";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -181,6 +222,33 @@ async fn run(cli: Cli) -> Result<()> {
                 cluster.name(),
                 out.display()
             );
+        }
+        Command::Config { upgrade_authority } => {
+            let path = upgrade_authority.map(|path| expand(&path)).or_else(|| {
+                let path = expand(DEVNET_UPGRADE_AUTHORITY);
+                (cluster == Cluster::Devnet && path.exists()).then_some(path)
+            });
+            let upgrade_authority = path
+                .map(|path| {
+                    solana_keypair::read_keypair_file(&path)
+                        .map_err(|err| anyhow!("reading {}: {err}", path.display()))
+                })
+                .transpose()?;
+            let chain = Chain::new(&url, None)?;
+            chain.require(cluster).await?;
+            program::config(&chain, &keys, &spec, upgrade_authority.as_ref()).await?;
+        }
+        Command::Raffle { nonce, duration } => {
+            let chain = Chain::new(&url, None)?;
+            chain.require(cluster).await?;
+            raffle::run(&chain, &keys, &spec, cluster, nonce, duration).await?;
+        }
+        Command::Orao { out } => {
+            if cluster != Cluster::Localnet {
+                bail!("ORAO's own authorities answer on {}", cluster.name());
+            }
+            orao::write_localnet_accounts(&out, &keys)?;
+            println!("Wrote ORAO's localnet accounts to {}.", out.display());
         }
     }
     Ok(())

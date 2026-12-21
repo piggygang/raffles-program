@@ -55,7 +55,7 @@ pub fn manifest_root(dir: &Path) -> Result<Option<Pubkey>> {
     Ok(Some(root.parse()?))
 }
 
-fn manifest(cluster: Cluster, keys: &Keys, spec: &Spec) -> Value {
+pub fn manifest(cluster: Cluster, keys: &Keys, spec: &Spec) -> Value {
     let address = |label: &str| keys.address(label).to_string();
     let authorities: serde_json::Map<String, Value> = Authority::ALL
         .into_iter()
