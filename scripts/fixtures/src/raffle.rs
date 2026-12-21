@@ -12,16 +12,19 @@
 //!    its own authorities, on a local validator keys of the localnet seed in
 //!    their place. Without an answer, the crank asks again.
 //! 4. The crank records the winner, and the winner claims the prize.
-//! 5. The crank closes the entry accounts, whose rent goes back to their
+//! 5. The winner hands the prize back to the creator, so that the fixture set
+//!    is as `apply` left it.
+//! 6. The crank closes the entry accounts, whose rent goes back to their
 //!    wallets, then the raffle with its escrow and its vault, whose lamports
 //!    go back to the creator.
-//! 6. The winner hands the prize back to the creator, so that the fixture set
-//!    is as `apply` left it.
 //!
 //! Each actor pays for its own transactions. Each step checks what the
 //! program says it did, in its event, and what it did, in the accounts and
 //! the balances. A run picks a raffle up in whatever state it is: `--nonce`
-//! resumes one that a run left behind.
+//! resumes one that a run left behind. The close of the raffle comes last,
+//! since nothing can be resumed after it. A raffle that ended before every
+//! wallet entered goes to its close too, and the run then fails: it shows less
+//! than the acceptance asks for.
 
 use {
     crate::{
@@ -113,27 +116,7 @@ pub async fn run(
     nonce: Option<u64>,
     duration: u32,
 ) -> Result<()> {
-    let config = program::read_config(chain)
-        .await?
-        .context("the program has no Config on this cluster: run `fixtures config` first")?;
-    ensure!(!config.paused, "the program is paused");
-    let rules = program::membership_rules(keys);
-    ensure!(
-        program::same(&config.membership_rules, &rules),
-        "Config's membership rules aren't the fixture set's: run `fixtures config`"
-    );
     let creator = Wallet::Creator.keypair(keys);
-    let prize_mint = keys.address(&spec.token.label);
-    let entries = [
-        pda::creator_entry(&creator.pubkey()).0,
-        pda::prize_entry(program::PRIZE_MINT, &prize_mint).0,
-    ];
-    ensure!(
-        chain.accounts(&entries).await?.len() == entries.len(),
-        "the creator isn't registered, or the prize token isn't allowlisted: run `fixtures \
-         config`"
-    );
-
     let resumed = nonce.is_some();
     let nonce = match nonce {
         Some(nonce) => nonce,
@@ -149,20 +132,27 @@ pub async fn run(
         network: orao::network_state(chain).await?,
     };
     let existing = program::read_raffle(chain, &run.raffle).await?;
-    if existing.is_none() && resumed {
-        bail!("the creator has no raffle of nonce {nonce}: a run closed it, or none created it");
+    match (&existing, resumed) {
+        (None, true) => {
+            bail!("the creator has no raffle of nonce {nonce}: a run closed it, or none created it")
+        }
+        (Some(_), false) => bail!(
+            "another run has just created the raffle of nonce {nonce}, which is the cluster's \
+             time: run `raffle` again for one of your own"
+        ),
+        _ => {}
     }
-    println!(
-        "The fixture raffle {} on {}: the creator {}'s, of nonce {nonce}. `raffle --nonce {nonce}` \
-         picks it up where a run left it.",
-        run.raffle,
-        cluster.name(),
-        run.creator.pubkey(),
-    );
+    let taken_on_from = existing.as_ref().map(|raffle| state_name(raffle.state));
 
     let mut raffle = match existing {
-        Some(raffle) => raffle,
+        Some(raffle) => {
+            run.announce(nonce);
+            raffle
+        }
         None => {
+            let prize_mint = keys.address(&spec.token.label);
+            let config = run.config_for_a_create(&prize_mint).await?;
+            run.announce(nonce);
             let duration = duration.max(config.min_duration.saturating_add(LANDING));
             ensure!(
                 duration <= config.max_duration,
@@ -194,14 +184,28 @@ pub async fn run(
             }
             DRAWN => run.claim_prize(&raffle).await?,
             SETTLED => {
+                run.return_prize(&raffle, spec.token.decimals).await?;
                 run.close_entry_accounts().await?;
                 let raffle = run.read().await?;
                 run.close(&raffle).await?;
-                run.return_prize(&raffle, spec.token.decimals).await?;
+                let whole = all_entries(raffle.full_gang_bonus)?;
+                ensure!(
+                    raffle.total_entries == whole,
+                    "the raffle is closed, but it had {} entries, not the {whole} of a fixture \
+                     raffle that every wallet entered. It doesn't accept a deploy: run `raffle` \
+                     again",
+                    raffle.total_entries
+                );
                 println!(
                     "The fixture raffle went from its create to its close on {}.",
                     cluster.name()
                 );
+                if let Some(state) = taken_on_from {
+                    println!(
+                        "This run took it on from {state}, and checked the steps from there. The \
+                         ones before are in the output of the run that sent them."
+                    );
+                }
                 return Ok(());
             }
             CANCELLED => bail!(
@@ -225,6 +229,44 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    fn announce(&self, nonce: u64) {
+        println!(
+            "The fixture raffle {} on {}: the creator {}'s, of nonce {nonce}. `raffle --nonce \
+             {nonce}` picks it up where a run left it.",
+            self.raffle,
+            self.cluster.name(),
+            self.creator.pubkey(),
+        );
+    }
+
+    /// `Config`, for a new raffle, which has to be as `fixtures config` leaves
+    /// it. A raffle that exists needs nothing of it: it has its own rules, cap
+    /// and bonus, and a pause stops only its claims and its draw requests,
+    /// which the program refuses itself.
+    async fn config_for_a_create(&self, prize_mint: &Pubkey) -> Result<Config> {
+        let config = program::read_config(self.chain)
+            .await?
+            .context("the program has no Config on this cluster: run `fixtures config` first")?;
+        ensure!(!config.paused, "the program is paused");
+        ensure!(
+            program::same(
+                &config.membership_rules,
+                &program::membership_rules(self.keys)
+            ),
+            "Config's membership rules aren't the fixture set's: run `fixtures config`"
+        );
+        let entries = [
+            pda::creator_entry(&self.creator.pubkey()).0,
+            pda::prize_entry(program::PRIZE_MINT, prize_mint).0,
+        ];
+        ensure!(
+            program::owned(self.chain, &entries).await?.len() == entries.len(),
+            "the creator isn't registered, or the prize token isn't allowlisted: run `fixtures \
+             config`"
+        );
+        Ok(config)
+    }
+
     async fn read(&self) -> Result<Raffle> {
         program::read_raffle(self.chain, &self.raffle)
             .await?
@@ -242,21 +284,22 @@ impl Run<'_> {
         config: &Config,
     ) -> Result<()> {
         let creator = self.creator.pubkey();
-        let end_ts = self.chain.time().await? + i64::from(duration);
-        let terms = RaffleTerms {
-            end_ts,
-            entry_cap: config.entry_cap,
-            full_gang_bonus: config.full_gang_bonus,
-            rules_hash: rules_hash(),
-            rules_uri: RULES_URI.into(),
-            title: format!("Fixture raffle {nonce}"),
-            description: DESCRIPTION.into(),
-        };
-        let landed = program::send(
-            self.chain,
-            &self.creator,
-            program::create_raffle(creator, nonce, prize_mint, amount, terms),
-        )
+        // The end counts from each attempt: from the first one it could be
+        // nearer than `Config` allows by the second.
+        let (landed, end_ts) = program::send_built(self.chain, &self.creator, async || {
+            let end_ts = self.chain.time().await? + i64::from(duration);
+            let terms = RaffleTerms {
+                end_ts,
+                entry_cap: config.entry_cap,
+                full_gang_bonus: config.full_gang_bonus,
+                rules_hash: rules_hash(),
+                rules_uri: RULES_URI.into(),
+                title: format!("Fixture raffle {nonce}"),
+                description: DESCRIPTION.into(),
+            };
+            let create = program::create_raffle(creator, nonce, prize_mint, amount, terms);
+            Ok((create, end_ts))
+        })
         .await?;
         let created = event!(landed, RaffleCreated)?;
         ensure!(
@@ -299,7 +342,7 @@ impl Run<'_> {
                 .iter()
                 .map(|(_, nft)| pda::entry_receipt(&self.raffle, &nft.nft).0)
                 .collect();
-            let entered = self.chain.accounts(&receipts).await?;
+            let entered = program::owned(self.chain, &receipts).await?;
             let (labels, nfts): (Vec<String>, Vec<Nft>) = pigs
                 .into_iter()
                 .zip(&receipts)
@@ -310,13 +353,18 @@ impl Run<'_> {
                 continue;
             }
             if self.chain.time().await? >= raffle.end_ts {
-                println!("The raffle ended before {} entered.", wallet.label());
+                println!(
+                    "The raffle ended before {} entered: the run takes it to its close, and fails \
+                     there.",
+                    wallet.label()
+                );
                 break;
             }
             self.check_holdings(&address, &labels, &nfts).await?;
 
             let position = pda::entry_position(&self.raffle, &address).0;
-            let (seen, awarded) = match self.chain.accounts(&[position]).await?.remove(&position) {
+            let positions = program::owned(self.chain, &[position]).await?;
+            let (seen, awarded) = match positions.get(&position) {
                 Some(account) => {
                     let position = EntryPosition::try_deserialize(&mut account.data.as_slice())?;
                     (position.collections_seen, position.bonus_awarded)
@@ -417,16 +465,18 @@ impl Run<'_> {
     /// The crank's draw request: the raffle's first, or a later one for a
     /// request that nobody answered. The vault pays ORAO.
     async fn request(&self, raffle: &Raffle) -> Result<()> {
-        let (slot, slot_hash) = self.chain.newest_slot_hash().await?;
         let number = raffle.vrf_requests + 1;
-        let seed = draw_seed(&self.raffle, number, &slot_hash);
         let previous = (raffle.vrf_requests > 0).then_some(raffle.vrf_seed);
         let treasury = self.network.config.treasury;
-        let landed = program::send(
-            self.chain,
-            &self.crank,
-            program::request_draw(self.raffle, slot, &seed, treasury, previous.as_ref()),
-        )
+        // Each attempt names a slot of its own: the program takes one for about
+        // as long as a blockhash lives, and a second attempt comes after that.
+        let (landed, (slot, seed)) = program::send_built(self.chain, &self.crank, async || {
+            let (slot, slot_hash) = self.chain.newest_slot_hash().await?;
+            let seed = draw_seed(&self.raffle, number, &slot_hash);
+            let request =
+                program::request_draw(self.raffle, slot, &seed, treasury, previous.as_ref());
+            Ok((request, (slot, seed)))
+        })
         .await?;
         let requested = event!(landed, DrawRequested)?;
         let request = pda::vrf_request(&seed).0;
@@ -691,13 +741,19 @@ impl Run<'_> {
     /// The winner's prize back to the creator, and the winner's token
     /// account closed when that empties it. `apply` and `check` hold the
     /// creator to its tokens: a run leaves the fixture set as it found it,
-    /// but for the fees.
+    /// but for the fees. The fixture set gives no entrant any of this token,
+    /// so a winner without the prize has handed it back already, to a run that
+    /// stopped before the closes.
     async fn return_prize(&self, raffle: &Raffle, decimals: u8) -> Result<()> {
         let wallet = self.entrant(&raffle.winner)?;
         let winner = wallet.keypair(self.keys);
         let held = pda::token_account(&raffle.winner, &raffle.prize_mint).0;
         let creators = pda::token_account(&raffle.creator, &raffle.prize_mint).0;
         let (before, creators_before) = (self.tokens(&held).await?, self.tokens(&creators).await?);
+        if before < raffle.prize_amount {
+            println!("The prize is back with the creator already.");
+            return Ok(());
+        }
         let mut instructions = vec![token_instruction::transfer_checked(
             &spl_token_interface::ID,
             &held,
@@ -804,6 +860,39 @@ fn pigs(keys: &Keys, wallet: Wallet, collections: &[(Pigs, usize)]) -> Result<Ve
     Ok(pigs)
 }
 
+/// The entries of a raffle that every entrant has entered: one for each pig,
+/// and the Full Gang bonus for a wallet with a pig of each collection.
+fn all_entries(full_gang_bonus: u8) -> Result<u32> {
+    let entries: usize = ENTRANTS
+        .iter()
+        .map(|(_, collections)| {
+            let pigs: usize = collections.iter().map(|(_, count)| count).sum();
+            let seen = collections
+                .iter()
+                .filter_map(|(collection, _)| collection.rule_slot())
+                .fold(0, |seen, slot| seen | (1 << slot));
+            if seen == FULL_GANG {
+                pigs + usize::from(full_gang_bonus)
+            } else {
+                pigs
+            }
+        })
+        .sum();
+    Ok(u32::try_from(entries)?)
+}
+
+/// A raffle's state, as the program names it.
+fn state_name(state: u8) -> &'static str {
+    match state {
+        ACTIVE => "Active",
+        DRAWING => "Drawing",
+        DRAWN => "Drawn",
+        SETTLED => "Settled",
+        CANCELLED => "Cancelled",
+        _ => "a state it doesn't know",
+    }
+}
+
 fn rules_hash() -> [u8; 32] {
     solana_sha256_hasher::hashv(&[RULES]).to_bytes()
 }
@@ -868,5 +957,8 @@ mod tests {
         }
         assert_eq!(full_sets, 1);
         assert_eq!(kinds, (true, true));
+        // What the acceptance asks for: the README has it. No smaller group of
+        // the entrants, whose claims land whole, comes to it.
+        assert_eq!(all_entries(program::FULL_GANG_BONUS).unwrap(), 12);
     }
 }

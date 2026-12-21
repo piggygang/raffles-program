@@ -23,10 +23,12 @@ use {
         types::{ConfigSettings, ConfigUpdate, MembershipRule},
         ID,
     },
+    solana_account::Account,
     solana_instruction::{AccountMeta, Instruction},
     solana_keypair::Keypair,
     solana_pubkey::Pubkey,
     solana_signer::Signer,
+    std::collections::HashMap,
 };
 
 /// The fixture set's settings. The cap and the Full Gang bonus are the
@@ -236,7 +238,7 @@ pub async fn config(
                 .map(|(kind, address, _)| pda::prize_entry(*kind, address).0),
         )
         .collect();
-    let existing = reader.accounts(&entries).await?;
+    let existing = owned(reader, &entries).await?;
     for (wallet, label, entry) in creators {
         if !existing.contains_key(&entry) {
             let landed = send(
@@ -367,11 +369,21 @@ async fn program_upgrade_authority(chain: &Chain) -> Result<Option<Pubkey>> {
     }
 }
 
+/// The accounts at `addresses` that are the program's. Anybody can send
+/// lamports to an address before the program has an account there: that leaves
+/// an account of the system program's, over which the program still creates its
+/// own. What the program owns at an address derived for a kind of account is
+/// that kind of account.
+pub async fn owned(chain: &Chain, addresses: &[Pubkey]) -> Result<HashMap<Pubkey, Account>> {
+    let mut accounts = chain.accounts(addresses).await?;
+    accounts.retain(|_, account| account.owner == ID);
+    Ok(accounts)
+}
+
 /// `Config`, or `None` before `init_config`.
 pub async fn read_config(chain: &Chain) -> Result<Option<Config>> {
     let address = pda::config().0;
-    chain
-        .accounts(&[address])
+    owned(chain, &[address])
         .await?
         .remove(&address)
         .map(|account| {
@@ -384,8 +396,7 @@ pub async fn read_config(chain: &Chain) -> Result<Option<Config>> {
 /// The raffle at `address`, or `None` while there is none: before its
 /// create, and after its close.
 pub async fn read_raffle(chain: &Chain, address: &Pubkey) -> Result<Option<Raffle>> {
-    chain
-        .accounts(&[*address])
+    owned(chain, &[*address])
         .await?
         .remove(address)
         .map(|account| {
@@ -472,6 +483,23 @@ pub fn holds_entry(position: &EntryPosition, index: u32) -> bool {
 pub async fn send(reader: &Chain, payer: &Keypair, instruction: Instruction) -> Result<Landed> {
     let signature = reader.paid_by(payer).send(&[instruction], &[]).await?;
     reader.landed(&signature).await
+}
+
+/// As `send`, for an instruction that holds only for a while: `build` makes it
+/// anew for each attempt. Returns what the one that landed was made from too.
+pub async fn send_built<T>(
+    reader: &Chain,
+    payer: &Keypair,
+    build: impl AsyncFn() -> Result<(Instruction, T)>,
+) -> Result<(Landed, T)> {
+    let (signature, made_from) = reader
+        .paid_by(payer)
+        .send_built(&[], async || {
+            let (instruction, made_from) = build().await?;
+            Ok((vec![instruction], made_from))
+        })
+        .await?;
+    Ok((reader.landed(&signature).await?, made_from))
 }
 
 /// The program's events in `landed`, in the order it emitted them: the
@@ -818,6 +846,8 @@ mod tests {
         crate::{output, Cluster},
         raffles_client::types::EntryRange,
         serde_json::{json, Value},
+        solana_rpc_client::mock_sender::MocksMap,
+        solana_rpc_client_api::request::RpcRequest,
     };
 
     /// `config` sets the rules that the manifest gives the indexer and the
@@ -877,6 +907,38 @@ mod tests {
         assert!(update.entry_cap.is_none());
         assert!(update.full_gang_bonus.is_none());
         assert!(update.max_duration.is_none());
+    }
+
+    /// Somebody sent lamports to the first address: `config` still has to
+    /// register the creator there, and `read_config` to find no Config.
+    #[tokio::test]
+    async fn an_address_that_only_has_lamports_is_not_the_programs() -> Result<()> {
+        let account = |owner: &Pubkey| {
+            json!({
+                "lamports": 1_000_000,
+                "data": ["", "base64"],
+                "owner": owner.to_string(),
+                "executable": false,
+                "rentEpoch": 0,
+                "space": 0,
+            })
+        };
+        let accounts = |accounts: Value| json!({ "context": { "slot": 1 }, "value": accounts });
+        let mut mocks = MocksMap::default();
+        mocks.insert(
+            RpcRequest::GetMultipleAccounts,
+            accounts(json!([account(&SYSTEM_PROGRAM), account(&ID), null])),
+        );
+        mocks.insert(
+            RpcRequest::GetMultipleAccounts,
+            accounts(json!([account(&SYSTEM_PROGRAM)])),
+        );
+        let chain = Chain::mock(mocks, None);
+        let addresses = [1, 2, 3].map(|byte| Pubkey::new_from_array([byte; 32]));
+        let found = owned(&chain, &addresses).await?;
+        assert_eq!(found.keys().collect::<Vec<_>>(), [&addresses[1]]);
+        assert!(read_config(&chain).await?.is_none());
+        Ok(())
     }
 
     #[test]

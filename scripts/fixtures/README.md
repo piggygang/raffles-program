@@ -116,7 +116,7 @@ Once the raffles program is on a cluster, two commands set it up for the fixture
 
 - **`Config`,** which only the program's upgrade authority creates. Its membership rules are the three stand-ins', as the manifest's `membership_rules` lists them. The cap is 10 entries and the Full Gang bonus 3, as the spec has them, and a raffle lasts from 60 seconds to 30 days: a run waits for its raffle's end, so a raffle on a test cluster lasts minutes.
 - **Its authority,** which the upgrade authority hands to `admin`, with `set_authority` and `accept_authority`.
-- **The settings,** which `admin` puts back with `update_config` wherever they differ. A rerun undoes a change made by hand.
+- **The settings,** which `admin` puts back with `update_config` wherever they differ. A rerun undoes a change made by hand, a pause included.
 - **The registries.** `creator` and `gm-bot` are in the Creator Registry. The Prize Allowlist has the prize token by its mint, Test GM Prizes and Test DressMe Vouchers as collections, and Test Core Prizes as a Core collection.
 
 `--upgrade-authority` takes the upgrade authority's keypair file, which only the first run needs. It defaults to `$RAFFLES_DEVNET_AUTHORITY`, and on devnet then to the deploy's, `~/.config/solana/piggygang/raffles-devnet-authority.json` (the repository's README, "Keys"). The upgrade authority pays for `Config`.
@@ -129,12 +129,14 @@ Once the raffles program is on a cluster, two commands set it up for the fixture
 2. **The claims.** `single-holder` enters a SOL Gang pig. `full-gang-holder` enters two SOL Gang pigs, a Girl Gang pig and a Piggy Gang pig, a Core asset, and earns the Full Gang bonus. `whale` enters two Girl Gang pigs and two Piggy Gang pigs. That makes 12 entries.
 3. **The draw.** Once the raffle has ended, `crank` requests its draw, and ORAO's authorities answer. Without an answer for 750 slots, the crank asks again, as often as the draw fee pays for.
 4. **The winner.** `crank` records the winner, and the winning wallet claims the prize into its token account.
-5. **The closes.** `crank` closes the positions and the receipts, whose rent goes back to their wallets. Then it closes the raffle with its escrow and its vault, whose lamports go back to `creator`.
-6. **The prize goes back.** The winner hands the token back to `creator`, and closes the token account that the claim opened for it. So the fixture set is as `apply` left it, but for the fees, and `check` still finds `creator` with its 1,000 TPRZ.
+5. **The prize goes back.** The winner hands the token back to `creator`, and closes the token account that the claim opened for it. So the fixture set is as `apply` left it, but for the fees, and `check` still finds `creator` with its 1,000 TPRZ.
+6. **The closes.** `crank` closes the positions and the receipts, whose rent goes back to their wallets. Then it closes the raffle with its escrow and its vault, whose lamports go back to `creator`.
 
 Each step checks its event against what it sent, and the lamports it moved. The vault pays ORAO's fee and the request's rent, the crank pays its fees and nothing else, each wallet has back every lamport of its entry accounts, and the creator has back every lamport of the raffle's. The run prints each transaction's signature.
 
-- **A run picks up where a raffle is.** One that stops, while it waits for ORAO, say, leaves the raffle as it is, and `raffle --nonce <nonce>` takes it on from there. The run prints the nonce first.
+- **A run picks up where a raffle is.** One that stops, while it waits for ORAO, say, leaves the raffle as it is, and `raffle --nonce <nonce>` takes it on from there. The run prints the nonce first. A run checks the steps that it sends, and one that took a raffle on says from where: the steps before are in the output of the run that stopped. The close of the raffle is the last step, so a raffle that isn't done is always there to pick up.
+- **A raffle that ended before every wallet entered fails the run.** It goes to its close all the same, so that it leaves nothing behind, but it had fewer than the 12 entries that accept a deploy. Run `raffle` again.
+- **A pause** stops the create, the claims and the draw requests, as it does in the program. A raffle whose draw is requested still goes to its close.
 - **The pigs have to be where the fixture set puts them.** A pig that isn't with its wallet stops the claims, and `apply` returns it.
 - **The rules document** is [`raffle-rules.md`](raffle-rules.md). The raffle's `rules_hash` is that file's sha256, and its `rules_uri` is the file on `main`.
 

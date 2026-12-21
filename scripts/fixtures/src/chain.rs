@@ -38,7 +38,10 @@ use {
     std::{
         collections::HashMap,
         path::Path,
-        sync::atomic::{AtomicU64, Ordering},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        },
         time::{Duration, Instant},
     },
 };
@@ -67,10 +70,11 @@ pub struct Chain {
     pub rpc: RpcClient,
     /// `None` for the commands that only read.
     payer: Option<Keypair>,
-    /// The slot of the latest transaction that `landed` read back. Reads and
-    /// simulations come from that slot on, so none of them answers from
-    /// before what the run has done.
-    seen: AtomicU64,
+    /// The newest slot that a read answered from, or that a transaction
+    /// `landed` read back is in. Reads and simulations come from that slot
+    /// on, so none of them answers from before what the run has seen or done.
+    /// `paid_by`'s chains share it.
+    seen: Arc<AtomicU64>,
 }
 
 /// A transaction that landed, as the cluster recorded it.
@@ -104,8 +108,18 @@ impl Chain {
         Ok(Self {
             rpc: RpcClient::new_with_commitment(url.to_owned(), CommitmentConfig::confirmed()),
             payer,
-            seen: AtomicU64::new(0),
+            seen: Arc::default(),
         })
+    }
+
+    /// A chain whose RPC answers with `mocks`, for the tests.
+    #[cfg(test)]
+    pub fn mock(mocks: solana_rpc_client::mock_sender::MocksMap, payer: Option<Keypair>) -> Self {
+        Self {
+            rpc: RpcClient::new_mock_with_mocks_map("succeeds", mocks),
+            payer,
+            seen: Arc::default(),
+        }
     }
 
     /// The same RPC, with `payer` paying for what `send` lands and signing it:
@@ -114,12 +128,11 @@ impl Chain {
         Self {
             rpc: RpcClient::new_with_commitment(self.rpc.url(), CommitmentConfig::confirmed()),
             payer: Some(payer.insecure_clone()),
-            seen: AtomicU64::new(self.seen.load(Ordering::Relaxed)),
+            seen: Arc::clone(&self.seen),
         }
     }
 
-    /// The slot that reads come from, once `landed` has read a transaction
-    /// back.
+    /// The slot that reads come from, once there has been one.
     fn min_context_slot(&self) -> Option<u64> {
         match self.seen.load(Ordering::Relaxed) {
             0 => None,
@@ -127,8 +140,8 @@ impl Chain {
         }
     }
 
-    /// How an account is read: confirmed, in base64, from the latest landed
-    /// transaction on.
+    /// How an account is read: confirmed, in base64, from the newest slot seen
+    /// on.
     fn read_config(&self) -> RpcAccountInfoConfig {
         RpcAccountInfoConfig {
             encoding: Some(UiAccountEncoding::Base64),
@@ -186,15 +199,16 @@ impl Chain {
     pub async fn accounts(&self, addresses: &[Pubkey]) -> Result<HashMap<Pubkey, Account>> {
         let mut found = HashMap::new();
         for chunk in addresses.chunks(ACCOUNTS_PER_CALL) {
-            let accounts = self
+            let response = self
                 .fresh(async || {
                     self.rpc
                         .get_multiple_ui_accounts_with_config(chunk, self.read_config())
                         .await
                 })
-                .await?
-                .value;
-            for (address, account) in chunk.iter().zip(accounts) {
+                .await?;
+            self.seen
+                .fetch_max(response.context.slot, Ordering::Relaxed);
+            for (address, account) in chunk.iter().zip(response.value) {
                 if let Some(account) = account {
                     let account = account
                         .to_account()
@@ -268,7 +282,9 @@ impl Chain {
 
     /// The slot the RPC has confirmed most recently.
     pub async fn slot(&self) -> Result<u64> {
-        Ok(self.rpc.get_slot().await?)
+        let slot = self.rpc.get_slot().await?;
+        self.seen.fetch_max(slot, Ordering::Relaxed);
+        Ok(slot)
     }
 
     /// The newest entry of the SlotHashes sysvar, as the latest confirmed
@@ -356,6 +372,38 @@ impl Chain {
         instructions: &[Instruction],
         signers: &[Keypair],
     ) -> Result<Signature> {
+        let (signature, ()) = self
+            .send_built(signers, async || Ok((instructions.to_vec(), ())))
+            .await?;
+        Ok(signature)
+    }
+
+    /// Lands what `build` gives, as `send` does, and returns what `build` made
+    /// it from. Each attempt builds its own: a transaction is signed again
+    /// only once its blockhash has expired, and by then a slot that had to be
+    /// recent, or an end that had to be far enough ahead, no longer is.
+    pub async fn send_built<T>(
+        &self,
+        signers: &[Keypair],
+        build: impl AsyncFn() -> Result<(Vec<Instruction>, T)>,
+    ) -> Result<(Signature, T)> {
+        for _ in 0..SEND_ATTEMPTS {
+            let (instructions, made_from) = build().await?;
+            if let Some(signature) = self.attempt(&instructions, signers).await? {
+                return Ok((signature, made_from));
+            }
+        }
+        bail!("not confirmed with {SEND_ATTEMPTS} blockhashes")
+    }
+
+    /// Simulates `instructions`, signs them and sends them once. Returns the
+    /// signature once the transaction is confirmed, or `None` once the
+    /// finalized chain rules it out.
+    async fn attempt(
+        &self,
+        instructions: &[Instruction],
+        signers: &[Keypair],
+    ) -> Result<Option<Signature>> {
         let units = self.simulate(instructions, signers).await?;
         let limit = u32::try_from(units + units / 5 + 1_000).unwrap_or(MAX_COMPUTE_UNITS);
         let mut all = vec![ComputeBudgetInstruction::set_compute_unit_limit(
@@ -363,62 +411,58 @@ impl Chain {
         )];
         all.extend_from_slice(instructions);
 
-        for _ in 0..SEND_ATTEMPTS {
-            let (blockhash, last_valid_block_height) = self
-                .rpc
-                .get_latest_blockhash_with_commitment(CommitmentConfig::confirmed())
-                .await?;
-            // For `never_landed`: what the payer holds before the send, and a
-            // slot that is final by then.
-            let balance = self.rpc.get_balance(&self.payer().pubkey()).await?;
-            let sent_after = self
-                .rpc
-                .get_slot_with_commitment(CommitmentConfig::finalized())
-                .await?;
-            let message =
-                Message::new_with_blockhash(&all, Some(&self.payer().pubkey()), &blockhash);
-            let transaction = self.sign(message, signers)?;
-            let signature = self
-                .rpc
-                .send_transaction_with_config(
-                    &transaction,
-                    RpcSendTransactionConfig {
-                        skip_preflight: true,
-                        ..RpcSendTransactionConfig::default()
-                    },
-                )
-                .await?;
-            // Re-signing is safe only once the transaction can no longer land
-            // and never did; otherwise both could land.
-            let deadline = Instant::now() + Duration::from_secs(120);
-            loop {
-                tokio::time::sleep(POLL).await;
-                // An RPC error here is transient (a rate limit, a timeout).
-                if let Ok(response) = self.rpc.get_signature_statuses(&[signature]).await {
-                    if let Some(status) = response.value.into_iter().flatten().next() {
-                        if let Some(err) = status.err {
-                            bail!("{signature} failed: {err}");
-                        }
-                        if status.satisfies_commitment(CommitmentConfig::confirmed()) {
-                            return Ok(signature);
-                        }
+        let (blockhash, last_valid_block_height) = self
+            .rpc
+            .get_latest_blockhash_with_commitment(CommitmentConfig::confirmed())
+            .await?;
+        // For `never_landed`: what the payer holds before the send, and a
+        // slot that is final by then.
+        let balance = self.rpc.get_balance(&self.payer().pubkey()).await?;
+        let sent_after = self
+            .rpc
+            .get_slot_with_commitment(CommitmentConfig::finalized())
+            .await?;
+        let message = Message::new_with_blockhash(&all, Some(&self.payer().pubkey()), &blockhash);
+        let transaction = self.sign(message, signers)?;
+        let signature = self
+            .rpc
+            .send_transaction_with_config(
+                &transaction,
+                RpcSendTransactionConfig {
+                    skip_preflight: true,
+                    ..RpcSendTransactionConfig::default()
+                },
+            )
+            .await?;
+        // Re-signing is safe only once the transaction can no longer land
+        // and never did; otherwise both could land.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            tokio::time::sleep(POLL).await;
+            // An RPC error here is transient (a rate limit, a timeout).
+            if let Ok(response) = self.rpc.get_signature_statuses(&[signature]).await {
+                if let Some(status) = response.value.into_iter().flatten().next() {
+                    if let Some(err) = status.err {
+                        bail!("{signature} failed: {err}");
+                    }
+                    if status.satisfies_commitment(CommitmentConfig::confirmed()) {
+                        return Ok(Some(signature));
                     }
                 }
-                if self
-                    .never_landed(&signature, last_valid_block_height, balance, sent_after)
-                    .await
-                {
-                    break;
-                }
-                if Instant::now() > deadline {
-                    bail!(
-                        "{signature} is unresolved: it isn't confirmed, and the finalized chain \
-                         doesn't rule it out. Rerun in a minute: apply skips whatever landed"
-                    );
-                }
+            }
+            if self
+                .never_landed(&signature, last_valid_block_height, balance, sent_after)
+                .await
+            {
+                return Ok(None);
+            }
+            if Instant::now() > deadline {
+                bail!(
+                    "{signature} is unresolved: it isn't confirmed, and the finalized chain \
+                     doesn't rule it out. Rerun in a minute: apply skips whatever landed"
+                );
             }
         }
-        bail!("not confirmed with {SEND_ATTEMPTS} blockhashes")
     }
 
     /// Whether the transaction `signature`, whose blockhash is valid up to
@@ -660,21 +704,21 @@ mod tests {
         json!(page)
     }
 
-    /// Sends a transfer through a mock RPC whose polls find no status, as
-    /// `unseen` lists, and then the transaction finalized. The first
-    /// transaction gets blockhash 2, a re-signed one blockhash 3.
-    async fn send(payer: &Keypair, unseen: Vec<Unseen>) -> Result<Signature> {
+    /// A mock RPC whose polls find no status, as `unseen` lists, and then the
+    /// transaction finalized. Each attempt's simulation takes a blockhash, then
+    /// its transaction: the first transaction gets blockhash 2, a re-signed one
+    /// blockhash 4.
+    fn unseen_then_finalized(payer: &Keypair, unseen: Vec<Unseen>) -> Chain {
         let mut mocks = MocksMap::default();
-        mocks.insert(
-            RpcRequest::SimulateTransaction,
-            json!({ "context": { "slot": SENT_AFTER }, "value": { "unitsConsumed": 150 } }),
-        );
-        // The simulation takes blockhash 1.
-        for seed in 1..=3 {
+        for seed in 1..=4 {
             mocks.insert(RpcRequest::GetLatestBlockhash, blockhash(seed));
         }
-        // Before each of the two sends.
+        // For each of the two attempts.
         for _ in 0..2 {
+            mocks.insert(
+                RpcRequest::SimulateTransaction,
+                json!({ "context": { "slot": SENT_AFTER }, "value": { "unitsConsumed": 150 } }),
+            );
             mocks.insert(RpcRequest::GetSlot, json!(SENT_AFTER));
         }
         mocks.insert(RpcRequest::GetBalance, balance(SENT_AFTER, BALANCE));
@@ -705,39 +749,93 @@ mod tests {
         );
         // A re-signed transaction starts from the same balance.
         mocks.insert(RpcRequest::GetBalance, balance(SENT_AFTER, BALANCE));
-        let chain = Chain {
-            rpc: RpcClient::new_mock_with_mocks_map("succeeds", mocks),
-            payer: Some(payer.insecure_clone()),
-            seen: AtomicU64::new(0),
-        };
-        let transfer = solana_system_interface::instruction::transfer(
+        Chain::mock(mocks, Some(payer.insecure_clone()))
+    }
+
+    fn transfer(payer: &Keypair, lamports: u64) -> Instruction {
+        solana_system_interface::instruction::transfer(
             &payer.pubkey(),
             &Pubkey::new_from_array([9; 32]),
-            1,
-        );
-        chain.send(&[transfer], &[]).await
+            lamports,
+        )
+    }
+
+    /// Sends a transfer through that mock RPC.
+    async fn send(payer: &Keypair, unseen: Vec<Unseen>) -> Result<Signature> {
+        unseen_then_finalized(payer, unseen)
+            .send(&[transfer(payer, 1)], &[])
+            .await
+    }
+
+    /// Expired, the transaction not among the payer's signatures, and the
+    /// payer's balance whole at the expiry: all it takes to rule it out.
+    const GONE: Unseen = Unseen {
+        block_height: LAST_VALID + 1,
+        slot: FINALIZED,
+        balance: BALANCE,
+        history: History::Empty,
+    };
+
+    /// A draw request names a slot that is recent when it is built. A second
+    /// attempt comes a blockhash's life later, so it builds another, and the
+    /// caller learns which one landed.
+    #[tokio::test]
+    async fn each_attempt_builds_its_own_instructions() -> Result<()> {
+        let payer = Keypair::new();
+        for (unseen, landed) in [(vec![], 1), (vec![GONE], 2)] {
+            let built = AtomicU64::new(0);
+            let (_, made_from) = unseen_then_finalized(&payer, unseen)
+                .send_built(&[], async || {
+                    let attempt = built.fetch_add(1, Ordering::Relaxed) + 1;
+                    Ok((vec![transfer(&payer, attempt)], attempt))
+                })
+                .await?;
+            assert_eq!(made_from, landed);
+            assert_eq!(built.load(Ordering::Relaxed), landed);
+        }
+        Ok(())
+    }
+
+    /// Nodes behind a load balancer are at different slots. What a run has
+    /// read once, its next read or simulation may not answer from before.
+    #[tokio::test]
+    async fn a_read_moves_the_slot_that_the_next_ones_come_from() -> Result<()> {
+        let mut mocks = MocksMap::default();
+        for slot in [42, 41] {
+            mocks.insert(
+                RpcRequest::GetMultipleAccounts,
+                json!({ "context": { "slot": slot }, "value": [null] }),
+            );
+        }
+        mocks.insert(RpcRequest::GetSlot, json!(50));
+        let chain = Chain::mock(mocks, None);
+        // An actor's chain, whose simulations follow the reader's reads.
+        let actor = chain.paid_by(&Keypair::new());
+        assert_eq!(actor.min_context_slot(), None);
+
+        let address = Pubkey::new_from_array([9; 32]);
+        for expected in [42, 42] {
+            chain.accounts(&[address]).await?;
+            assert_eq!(actor.min_context_slot(), Some(expected));
+        }
+        chain.slot().await?;
+        assert_eq!(actor.min_context_slot(), Some(50));
+        assert_eq!(chain.read_config().min_context_slot, Some(50));
+        Ok(())
     }
 
     #[tokio::test]
     async fn send_resigns_only_once_the_finalized_chain_rules_the_transaction_out() -> Result<()> {
         let payer = Keypair::new();
         let first = send(&payer, vec![]).await?;
-        // Expired, the transaction not among the payer's signatures, and the
-        // payer's balance whole at the expiry: all it takes.
-        let gone = Unseen {
-            block_height: LAST_VALID + 1,
-            slot: FINALIZED,
-            balance: BALANCE,
-            history: History::Empty,
-        };
-        let with = |history| Unseen { history, ..gone };
+        let with = |history| Unseen { history, ..GONE };
         let (unexpired, listed, cut, paid, behind, nowhere, long) = tokio::try_join!(
             // The blockhash is still valid: the transaction can land.
             send(
                 &payer,
                 vec![Unseen {
                     block_height: LAST_VALID,
-                    ..gone
+                    ..GONE
                 }]
             ),
             // The transaction is on the chain, though the balance is whole, as
@@ -751,7 +849,7 @@ mod tests {
                 &payer,
                 vec![Unseen {
                     balance: BALANCE - 5_000,
-                    ..gone
+                    ..GONE
                 }]
             ),
             // The balance is from before the expiry: it can still change.
@@ -759,10 +857,10 @@ mod tests {
                 &payer,
                 vec![Unseen {
                     slot: FINALIZED - 1,
-                    ..gone
+                    ..GONE
                 }]
             ),
-            send(&payer, vec![gone]),
+            send(&payer, vec![GONE]),
             send(&payer, vec![with(History::Long)]),
         )?;
         // The same signature means the same blockhash: no second transaction.
