@@ -23,8 +23,9 @@
 //! the balances. A run picks a raffle up in whatever state it is: `--nonce`
 //! resumes one that a run left behind. The close of the raffle comes last,
 //! since nothing can be resumed after it. A raffle that ended before every
-//! wallet entered goes to its close too, and the run then fails: it shows less
-//! than the acceptance asks for.
+//! wallet entered goes to its close too, one without any entry by the crank's
+//! reclaim of its prize, and the run then fails: it shows less than the
+//! acceptance asks for.
 
 use {
     crate::{
@@ -34,7 +35,7 @@ use {
         program::{
             self, event, Entry, EntryAccount, Nft, ACTIVE, CANCELLED, DRAWING, DRAWN, SETTLED,
         },
-        spec::{holder, Pigs, Spec, Wallet},
+        spec::{holder, Pigs, Spec, Token, Wallet},
         Cluster,
     },
     anyhow::{bail, ensure, Context, Result},
@@ -165,18 +166,19 @@ pub async fn run(
             run.read().await?
         }
     };
+    let mut all_in = true;
     loop {
         match raffle.state {
             ACTIVE => {
-                run.enter(&raffle).await?;
-                raffle = run.read().await?;
+                all_in = run.enter(&raffle).await?;
                 run.wait_for_the_end(raffle.end_ts).await?;
-                ensure!(
-                    raffle.total_entries > 0,
-                    "the raffle ended without an entry, so it has no draw: its prize is the \
-                     creator's to reclaim"
-                );
-                run.request(&raffle).await?;
+                // Read after the end: until then others can enter too.
+                raffle = run.read().await?;
+                if raffle.total_entries > 0 {
+                    run.request(&raffle).await?;
+                } else {
+                    run.reclaim_prize(&raffle).await?;
+                }
             }
             DRAWING => {
                 let randomness = run.answer().await?;
@@ -184,16 +186,21 @@ pub async fn run(
             }
             DRAWN => run.claim_prize(&raffle).await?,
             SETTLED => {
-                run.return_prize(&raffle, spec.token.decimals).await?;
+                // A raffle without an entry has no winner.
+                if raffle.winner != Pubkey::default() {
+                    run.return_prize(&raffle, &spec.token).await?;
+                }
                 run.close_entry_accounts().await?;
                 let raffle = run.read().await?;
                 run.close(&raffle).await?;
+                // A run that took the raffle on after its claims has only the
+                // count to go by.
                 let whole = all_entries(raffle.full_gang_bonus)?;
                 ensure!(
-                    raffle.total_entries == whole,
-                    "the raffle is closed, but it had {} entries, not the {whole} of a fixture \
-                     raffle that every wallet entered. It doesn't accept a deploy: run `raffle` \
-                     again",
+                    all_in && raffle.total_entries >= whole,
+                    "the raffle is closed, but it ended before every wallet entered: it had {} \
+                     entries, and the run's wallets make {whole}. It doesn't accept a deploy: run \
+                     `raffle` again",
                     raffle.total_entries
                 );
                 println!(
@@ -332,7 +339,9 @@ impl Run<'_> {
 
     /// Each entrant's claim, of its pigs that the raffle doesn't have yet:
     /// a claim lands whole, so a rerun finds all of a wallet's or none.
-    async fn enter(&self, raffle: &Raffle) -> Result<()> {
+    /// Returns whether every entrant is in, which it isn't when the raffle
+    /// ended first.
+    async fn enter(&self, raffle: &Raffle) -> Result<bool> {
         let mut total = raffle.total_entries;
         for (wallet, collections) in ENTRANTS {
             let keypair = wallet.keypair(self.keys);
@@ -358,7 +367,7 @@ impl Run<'_> {
                      there.",
                     wallet.label()
                 );
-                break;
+                return Ok(false);
             }
             self.check_holdings(&address, &labels, &nfts).await?;
 
@@ -389,12 +398,14 @@ impl Run<'_> {
             .await?;
             let claimed = event!(landed, EntriesClaimed)?;
             let entered: Vec<Pubkey> = nfts.iter().map(|nft| nft.nft).collect();
+            // Not at `total` exactly: another wallet can enter in between.
             ensure!(
                 (claimed.raffle, claimed.wallet) == (self.raffle, address)
                     && claimed.nfts == entered
-                    && (claimed.range.start, claimed.range.count) == (total, count)
+                    && claimed.range.start >= total
+                    && claimed.range.count == count
                     && claimed.bonus_entries == bonus
-                    && claimed.total_entries == total + u32::from(count),
+                    && claimed.total_entries == claimed.range.start + u32::from(count),
                 "EntriesClaimed isn't {}'s claim of {}",
                 wallet.label(),
                 labels.join(", ")
@@ -414,7 +425,7 @@ impl Run<'_> {
                 landed.signature
             );
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Refuses a pig that isn't where the fixture set puts it, or that the
@@ -597,7 +608,7 @@ impl Run<'_> {
         println!(
             "fulfill_draw: entry {index} of {}, {}'s, by the crank  {}",
             raffle.total_entries,
-            self.entrant(&winner.wallet)?.label(),
+            self.name(&winner.wallet),
             landed.signature
         );
         Ok(())
@@ -605,7 +616,13 @@ impl Run<'_> {
 
     /// The winner's claim of the prize, into its associated token account.
     async fn claim_prize(&self, raffle: &Raffle) -> Result<()> {
-        let wallet = self.entrant(&raffle.winner)?;
+        let wallet = self.wallet(&raffle.winner).with_context(|| {
+            format!(
+                "the winner {} isn't one of the fixture set's wallets, so the claim is its own to \
+                 send. Once it has, `raffle --nonce` takes the raffle to its close",
+                raffle.winner
+            )
+        })?;
         let winner = wallet.keypair(self.keys);
         let token = pda::token_account(&raffle.winner, &raffle.prize_mint).0;
         let held = self.tokens(&token).await?;
@@ -630,6 +647,39 @@ impl Run<'_> {
         println!(
             "claim_prize: {} has the prize  {}",
             wallet.label(),
+            landed.signature
+        );
+        Ok(())
+    }
+
+    /// The crank's reclaim of the prize of a raffle that ended without an
+    /// entry, which has no draw: into the creator's token account.
+    async fn reclaim_prize(&self, raffle: &Raffle) -> Result<()> {
+        let creators = pda::token_account(&raffle.creator, &raffle.prize_mint).0;
+        let held = self.tokens(&creators).await?;
+        let caller = self.crank.pubkey();
+        let landed = program::send(
+            self.chain,
+            &self.crank,
+            program::reclaim_prize(caller, self.raffle, raffle.creator, raffle.prize_mint),
+        )
+        .await?;
+        let reclaimed = event!(landed, PrizeReclaimed)?;
+        ensure!(
+            (reclaimed.raffle, reclaimed.creator, reclaimed.caller)
+                == (self.raffle, raffle.creator, caller)
+                && (reclaimed.prize_mint, reclaimed.amount)
+                    == (raffle.prize_mint, raffle.prize_amount),
+            "PrizeReclaimed isn't the reclaim's"
+        );
+        ensure!(
+            self.tokens(&creators).await? == held + raffle.prize_amount,
+            "the prize didn't move from the escrow to the creator"
+        );
+        paid_its_fee(&landed, &caller)?;
+        println!(
+            "reclaim_prize: no entry, so no draw, and the creator has the prize back, by the \
+             crank  {}",
             landed.signature
         );
         Ok(())
@@ -723,12 +773,14 @@ impl Run<'_> {
             "the creator had {} lamports back, not the {returned} the raffle held",
             after.saturating_sub(before)
         );
+        // Not the vault: an answer that ORAO gives after the close returns its
+        // rent to that address.
         ensure!(
             self.chain
-                .accounts(&[self.raffle, vault, escrow])
+                .accounts(&[self.raffle, escrow])
                 .await?
                 .is_empty(),
-            "the raffle, its escrow or its vault is still there"
+            "the raffle or its escrow is still there"
         );
         paid_its_fee(&landed, &self.crank.pubkey())?;
         println!(
@@ -741,19 +793,40 @@ impl Run<'_> {
     /// The winner's prize back to the creator, and the winner's token
     /// account closed when that empties it. `apply` and `check` hold the
     /// creator to its tokens: a run leaves the fixture set as it found it,
-    /// but for the fees. The fixture set gives no entrant any of this token,
-    /// so a winner without the prize has handed it back already, to a run that
-    /// stopped before the closes.
-    async fn return_prize(&self, raffle: &Raffle, decimals: u8) -> Result<()> {
-        let wallet = self.entrant(&raffle.winner)?;
-        let winner = wallet.keypair(self.keys);
+    /// but for the fees. A winner without the prize has handed it back
+    /// already, in a run that stopped before the closes: the creator then has
+    /// all of its tokens. One from outside the fixture set keeps the prize.
+    async fn return_prize(&self, raffle: &Raffle, token: &Token) -> Result<()> {
         let held = pda::token_account(&raffle.winner, &raffle.prize_mint).0;
         let creators = pda::token_account(&raffle.creator, &raffle.prize_mint).0;
         let (before, creators_before) = (self.tokens(&held).await?, self.tokens(&creators).await?);
         if before < raffle.prize_amount {
+            let whole: u64 = token
+                .balances
+                .iter()
+                .filter(|(wallet, _)| *wallet == Wallet::Creator)
+                .map(|(_, whole)| whole)
+                .sum();
+            ensure!(
+                creators_before >= whole * 10u64.pow(u32::from(token.decimals)),
+                "{} doesn't have the prize any more, and the creator holds less than its {whole} \
+                 {}: `fixtures apply` mints what is missing, and `raffle --nonce` then takes the \
+                 raffle to its close",
+                self.name(&raffle.winner),
+                token.symbol
+            );
             println!("The prize is back with the creator already.");
             return Ok(());
         }
+        let Some(wallet) = self.wallet(&raffle.winner) else {
+            println!(
+                "The winner {} isn't one of the fixture set's wallets, and keeps the prize: \
+                 `fixtures apply` mints the creator another.",
+                raffle.winner
+            );
+            return Ok(());
+        };
+        let winner = wallet.keypair(self.keys);
         let mut instructions = vec![token_instruction::transfer_checked(
             &spl_token_interface::ID,
             &held,
@@ -762,7 +835,7 @@ impl Run<'_> {
             &raffle.winner,
             &[],
             raffle.prize_amount,
-            decimals,
+            token.decimals,
         )?];
         let closes = before == raffle.prize_amount;
         if closes {
@@ -818,13 +891,20 @@ impl Run<'_> {
             })
     }
 
-    /// The entrant whose wallet `address` is.
-    fn entrant(&self, address: &Pubkey) -> Result<Wallet> {
-        ENTRANTS
-            .iter()
-            .map(|&(wallet, _)| wallet)
+    /// The fixture wallet at `address`. Whoever holds a stand-in can enter, and
+    /// win: another fixture wallet than the run's entrants, or one from outside
+    /// the set.
+    fn wallet(&self, address: &Pubkey) -> Option<Wallet> {
+        Wallet::ALL
+            .into_iter()
             .find(|wallet| wallet.address(self.keys) == *address)
-            .with_context(|| format!("{address} isn't one of the fixture raffle's entrants"))
+    }
+
+    /// The label of the fixture wallet at `address`, or the address of a wallet
+    /// from outside the set.
+    fn name(&self, address: &Pubkey) -> String {
+        self.wallet(address)
+            .map_or_else(|| address.to_string(), |wallet| wallet.label().into())
     }
 }
 

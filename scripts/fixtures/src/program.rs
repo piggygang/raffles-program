@@ -804,6 +804,32 @@ pub fn claim_prize(winner: Pubkey, raffle: Pubkey, prize_mint: Pubkey) -> Instru
     )
 }
 
+/// The return of a token prize that has no winner to the raffle's creator,
+/// which anybody asks for.
+pub fn reclaim_prize(
+    caller: Pubkey,
+    raffle: Pubkey,
+    creator: Pubkey,
+    prize_mint: Pubkey,
+) -> Instruction {
+    instruction(
+        &client::accounts::ReclaimPrize {
+            caller,
+            raffle,
+            creator,
+            prize_mint,
+            escrow: pda::token_escrow(&raffle, &prize_mint).0,
+            creator_token: pda::token_account(&creator, &prize_mint).0,
+            token_program: TOKEN_PROGRAM,
+            associated_token_program: ASSOCIATED_TOKEN_PROGRAM,
+            system_program: SYSTEM_PROGRAM,
+            event_authority: event_authority(),
+            program: ID,
+        },
+        &client::args::ReclaimPrize {},
+    )
+}
+
 /// The close of `entries`, each followed by its wallet, both writable.
 pub fn close_entry_accounts(raffle: Pubkey, entries: &[&EntryAccount]) -> Instruction {
     let mut close = instruction(

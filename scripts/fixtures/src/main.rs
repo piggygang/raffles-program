@@ -224,6 +224,7 @@ async fn run(cli: Cli) -> Result<()> {
             );
         }
         Command::Config { upgrade_authority } => {
+            require_applied(&dir, &keys)?;
             let path = upgrade_authority.map(|path| expand(&path)).or_else(|| {
                 let path = expand(DEVNET_UPGRADE_AUTHORITY);
                 (cluster == Cluster::Devnet && path.exists()).then_some(path)
@@ -239,6 +240,7 @@ async fn run(cli: Cli) -> Result<()> {
             program::config(&chain, &keys, &spec, upgrade_authority.as_ref()).await?;
         }
         Command::Raffle { nonce, duration } => {
+            require_applied(&dir, &keys)?;
             let chain = Chain::new(&url, None)?;
             chain.require(cluster).await?;
             raffle::run(&chain, &keys, &spec, cluster, nonce, duration).await?;
@@ -269,6 +271,25 @@ fn check_root(dir: &Path, keys: &Keys, new_seed: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Refuses a seed other than the one that wrote the manifest in `dir`.
+/// `config` hands the program's one `Config` to this seed's admin wallet, and
+/// from then on only that wallet can hand it on.
+fn require_applied(dir: &Path, keys: &Keys) -> Result<()> {
+    match output::manifest_root(dir)? {
+        Some(root) if root == keys.root() => Ok(()),
+        Some(root) => bail!(
+            "{} was written with another seed (root {root}, this one is {}). Use that seed",
+            dir.display(),
+            keys.root()
+        ),
+        None => bail!(
+            "{} has no manifest, so nothing says which seed the fixture set has: run `fixtures \
+             apply`, or check out the commit that has it",
+            dir.display()
+        ),
+    }
 }
 
 fn report(lost: &[String], problems: &[String]) -> Result<()> {
@@ -390,6 +411,26 @@ mod tests {
             "https://rpc.example:8899/[redacted] and http://127.0.0.1:8899/"
         );
         assert_eq!(redact("no URL here"), "no URL here");
+    }
+
+    /// A mistyped `--seed-file` would give the program's one Config to an
+    /// admin wallet that isn't the fixture set's.
+    #[test]
+    fn only_the_seed_of_the_manifest_is_taken() {
+        let dir = std::env::temp_dir().join(format!("fixtures-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::localnet();
+        assert!(require_applied(&dir, &keys).is_err(), "no manifest yet");
+
+        output::write(&dir, Cluster::Localnet, &keys, &Spec::new()).unwrap();
+        require_applied(&dir, &keys).unwrap();
+        let seed = dir.join("seed.json");
+        std::fs::write(&seed, serde_json::to_string(&vec![7u8; 64]).unwrap()).unwrap();
+        let other = Keys::from_file(&seed).unwrap();
+        let err = require_applied(&dir, &other).unwrap_err().to_string();
+        assert!(err.contains("another seed"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -280,11 +280,11 @@ impl Chain {
         Ok(i64::from_le_bytes(time))
     }
 
-    /// The slot the RPC has confirmed most recently.
+    /// The slot the RPC has confirmed most recently, or the newest one the run
+    /// has seen where a node that lags answers with an earlier one.
     pub async fn slot(&self) -> Result<u64> {
         let slot = self.rpc.get_slot().await?;
-        self.seen.fetch_max(slot, Ordering::Relaxed);
-        Ok(slot)
+        Ok(self.seen.fetch_max(slot, Ordering::Relaxed).max(slot))
     }
 
     /// The newest entry of the SlotHashes sysvar, as the latest confirmed
@@ -459,7 +459,8 @@ impl Chain {
             if Instant::now() > deadline {
                 bail!(
                     "{signature} is unresolved: it isn't confirmed, and the finalized chain \
-                     doesn't rule it out. Rerun in a minute: apply skips whatever landed"
+                     doesn't rule it out. Rerun in a minute: `apply` and `config` skip what \
+                     landed, and `raffle --nonce` goes on from there"
                 );
             }
         }
@@ -807,7 +808,9 @@ mod tests {
                 json!({ "context": { "slot": slot }, "value": [null] }),
             );
         }
-        mocks.insert(RpcRequest::GetSlot, json!(50));
+        for slot in [50, 45] {
+            mocks.insert(RpcRequest::GetSlot, json!(slot));
+        }
         let chain = Chain::mock(mocks, None);
         // An actor's chain, whose simulations follow the reader's reads.
         let actor = chain.paid_by(&Keypair::new());
@@ -818,8 +821,10 @@ mod tests {
             chain.accounts(&[address]).await?;
             assert_eq!(actor.min_context_slot(), Some(expected));
         }
-        chain.slot().await?;
-        assert_eq!(actor.min_context_slot(), Some(50));
+        for expected in [50, 50] {
+            assert_eq!(chain.slot().await?, expected);
+            assert_eq!(actor.min_context_slot(), Some(expected));
+        }
         assert_eq!(chain.read_config().min_context_slot, Some(50));
         Ok(())
     }

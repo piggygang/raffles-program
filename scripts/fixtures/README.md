@@ -108,7 +108,7 @@ cargo run -- --cluster <devnet|localnet> <command>
 
 ## The raffles program
 
-Once the raffles program is on a cluster, two commands set it up for the fixture set and take a raffle through it: the first devnet deploy's acceptance asks for a fixture raffle from its create to its close. Both build every instruction with the released Rust client, `clients/rust`, and read the program's events back from each transaction that lands.
+Once the raffles program is on a cluster, two commands set it up for the fixture set and take a raffle through it: the first devnet deploy's acceptance asks for a fixture raffle from its create to its close. Both build every instruction with the released Rust client, `clients/rust`, and read the program's events back from each transaction that lands. Both refuse a seed other than the one that the cluster's `manifest.json` was written with: `Config` goes to that seed's `admin`, and from then on only `admin` can hand it on.
 
 ### `config`
 
@@ -135,7 +135,8 @@ Once the raffles program is on a cluster, two commands set it up for the fixture
 Each step checks its event against what it sent, and the lamports it moved. The vault pays ORAO's fee and the request's rent, the crank pays its fees and nothing else, each wallet has back every lamport of its entry accounts, and the creator has back every lamport of the raffle's. The run prints each transaction's signature.
 
 - **A run picks up where a raffle is.** One that stops, while it waits for ORAO, say, leaves the raffle as it is, and `raffle --nonce <nonce>` takes it on from there. The run prints the nonce first. A run checks the steps that it sends, and one that took a raffle on says from where: the steps before are in the output of the run that stopped. The close of the raffle is the last step, so a raffle that isn't done is always there to pick up.
-- **A raffle that ended before every wallet entered fails the run.** It goes to its close all the same, so that it leaves nothing behind, but it had fewer than the 12 entries that accept a deploy. Run `raffle` again.
+- **A raffle that ended before every wallet entered fails the run.** It goes to its close all the same, so that it leaves nothing behind, but it had fewer than the 12 entries that accept a deploy. One without any entry has no draw: `crank` sends its prize back to `creator` instead. Run `raffle` again.
+- **Whoever holds a stand-in can enter too,** as in any raffle. The run takes their entries as they come, and claims and returns the prize for any fixture wallet that wins. A winner from outside the fixture set claims for itself: the run stops at the claim, and `raffle --nonce` closes the raffle once it is made.
 - **A pause** stops the create, the claims and the draw requests, as it does in the program. A raffle whose draw is requested still goes to its close.
 - **The pigs have to be where the fixture set puts them.** A pig that isn't with its wallet stops the claims, and `apply` returns it.
 - **The rules document** is [`raffle-rules.md`](raffle-rules.md). The raffle's `rules_hash` is that file's sha256, and its `rules_uri` is the file on `main`.
