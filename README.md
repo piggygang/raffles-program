@@ -2,7 +2,7 @@
 
 Free raffles for Piggy holders, on Solana. A creator escrows a prize, holders enter with the Piggies in their wallets, [ORAO VRF](https://github.com/orao-network/solana-vrf) draws the winner, and every lamport of rent goes back to whoever paid it.
 
-This repository is the Anchor program behind PiggyGang Raffles. It is the only source of truth for raffle state: the indexer, the crank and the app all read from it. The product spec and the system architecture live in `docs/` of [piggygang/raffles](https://github.com/piggygang/raffles).
+This repository is the Anchor program behind PiggyGang Raffles. It is the only source of truth for raffle state: the indexer, the crank and the app all read from it. The rules it follows are here too: the product [spec](docs/spec.md), and the designs of the [holder proof](docs/holder-proof.md), the [prize escrow](docs/prize-escrow.md), the [registries](docs/registries.md) and each raffle's [published rules](docs/rules.md).
 
 |  |  |
 | --- | --- |
@@ -72,7 +72,7 @@ stateDiagram-v2
     Cancelled --> [*]: reclaim_prize, close_entry_accounts, then close_raffle
 ```
 
-A Metaplex Core prize uses the `core` twins: `create_core_raffle`, `claim_core_prize`, `reclaim_core_prize` and `close_core_raffle`. [docs/account-model.md](docs/account-model.md), section 7, has the full state machine.
+A Metaplex Core prize uses the `core` twins: `create_core_raffle`, `claim_core_prize`, `reclaim_core_prize` and `close_core_raffle`. [docs/account-model.md](docs/account-model.md), section 7, has the full state machine, and [docs/spec.md](docs/spec.md) the rules in full: why entry is free (§2), who may enter and with what (§5 and §6), the lifecycle (§7), the draw (§8), the refunds (§9), the authority and the pause (§10), and every edge case (§11).
 
 1. **Create.** The creator calls `create_raffle` for an SPL token prize, an NFT or an amount of a fungible token, or `create_core_raffle` for a Core asset. An entry of the Prize Allowlist has to admit the prize. The prize goes into escrow: a token into the Raffle PDA's associated token account, and a Core asset to the Raffle PDA as its new owner. The draw fee goes into the raffle's vault. The raffle copies `Config`'s membership rules, bonus and duration bounds, so no later change of `Config` reaches it.
 2. **Enter.** Until `end_ts`, a holder calls `claim_entries` with a batch of NFTs. Each one has to be a Piggy by one of the raffle's three membership rules, held by the signer, and neither frozen nor delegated: a listed or staked NFT doesn't count. Each gets an `EntryReceipt`, so it enters the raffle once, whoever holds it later, and adds one entry to the wallet's `EntryPosition`, up to the raffle's cap. A wallet that enters an NFT under each of the three rules gets the Full Gang bonus, once.
@@ -1012,7 +1012,7 @@ solana-keygen new -o ~/.config/solana/piggygang/raffles-devnet-authority.json
 solana airdrop 2 -u devnet -k ~/.config/solana/piggygang/raffles-devnet-authority.json
 ```
 
-The program ID changes only through a reviewed edit of `declare_id!` and of both `[programs.*]` entries in `Anchor.toml`. On mainnet the upgrade authority will be the Squads v4 vault, as the architecture lays out. The mainnet program and its verified-build submission are out of scope here.
+The program ID changes only through a reviewed edit of `declare_id!` and of both `[programs.*]` entries in `Anchor.toml`. On mainnet the upgrade authority will be the Squads v4 vault, as [registries](docs/registries.md) §6 lays out. The mainnet program and its verified-build submission are out of scope here.
 
 ## Dependencies
 
@@ -1039,9 +1039,9 @@ idls/raffles.json                     the IDL of record: what a release publishe
 clients/rust/                         the Rust client, from the IDL (its own workspace)
 clients/ts/                           the TypeScript client, generated from the IDL by Codama
 deployments.json                      which release each cluster runs, and since which slot
-docs/                                 the account model, the instructions, the events, the
-                                      edge cases, the security checklist, the releases, and
-                                      the spikes' write-ups
+docs/                                 the spec and the designs it cites, the account model, the
+                                      instructions, the events, the edge cases, the security
+                                      checklist, the releases, and the spikes' write-ups
 scripts/                              deploy-devnet.sh, fetch-programs.sh, the fixture dumps
                                       (dump-*.sh), licenses.sh, and version.sh, deployments.sh
                                       and idl-drift.sh for releases
@@ -1053,6 +1053,11 @@ scripts/fixtures/                     the devnet fixtures and the fixture raffle
 
 | Document | What it has |
 | --- | --- |
+| [docs/spec.md](docs/spec.md) | The product spec the program follows: why entry is free, the entry policy, the lifecycle, the draw, settlement and refunds, the authority, every edge case (§11) and the decisions (§14) |
+| [docs/holder-proof.md](docs/holder-proof.md) | How a claim decides that an NFT is a Piggy: the membership rules, and the mainnet evidence behind them |
+| [docs/prize-escrow.md](docs/prize-escrow.md) | Who may reclaim a prize, how a Metaplex Core prize is escrowed, and why `close_raffle` waits for the prize |
+| [docs/registries.md](docs/registries.md) | The Prize Allowlist and the Creator Registry, the authority's instructions, the Squads vault and the admin flows |
+| [docs/rules.md](docs/rules.md) | Each raffle's published rules: where they live, the `rules_hash` that commits to them, and their format |
 | [docs/account-model.md](docs/account-model.md) | Every account's layout, size and rent, the addresses, the enums, the constants and the state machine |
 | [docs/instructions.md](docs/instructions.md) | Every instruction's accounts, arguments, checks and errors, the pause, and the authority's hand-over |
 | [docs/events.md](docs/events.md) | Every event's layout, how the program emits events, and what a reader rebuilds from them |
