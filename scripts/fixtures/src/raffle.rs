@@ -58,7 +58,7 @@ use {
         state::{Account as TokenAccount, AccountState},
     },
     std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         time::{Duration, Instant},
     },
 };
@@ -134,9 +134,10 @@ pub async fn run(
     };
     let existing = program::read_raffle(chain, &run.raffle).await?;
     match (&existing, resumed) {
-        (None, true) => {
-            bail!("the creator has no raffle of nonce {nonce}: a run closed it, or none created it")
-        }
+        (None, true) => bail!(
+            "the creator has no raffle of nonce {nonce}: it is closed already, or was never \
+             created. `fixtures check` says whether the creator has all of its tokens"
+        ),
         (Some(_), false) => bail!(
             "another run has just created the raffle of nonce {nonce}, which is the cluster's \
              time: run `raffle` again for one of your own"
@@ -166,11 +167,15 @@ pub async fn run(
             run.read().await?
         }
     };
-    let mut all_in = true;
+    let mut all_in = false;
     loop {
+        // The receipts are all there until the closes, which come once the
+        // raffle is settled.
+        all_in =
+            all_in || entrants_are_in(keys, &program::entry_accounts(chain, &run.raffle).await?)?;
         match raffle.state {
             ACTIVE => {
-                all_in = run.enter(&raffle).await?;
+                run.enter(&raffle).await?;
                 run.wait_for_the_end(raffle.end_ts).await?;
                 // Read after the end: until then others can enter too.
                 raffle = run.read().await?;
@@ -193,14 +198,13 @@ pub async fn run(
                 run.close_entry_accounts().await?;
                 let raffle = run.read().await?;
                 run.close(&raffle).await?;
-                // A run that took the raffle on after its claims has only the
-                // count to go by.
                 let whole = all_entries(raffle.full_gang_bonus)?;
                 ensure!(
-                    all_in && raffle.total_entries >= whole,
-                    "the raffle is closed, but it ended before every wallet entered: it had {} \
-                     entries, and the run's wallets make {whole}. It doesn't accept a deploy: run \
-                     `raffle` again",
+                    all_in,
+                    "the raffle is closed, but it doesn't accept a deploy: the run didn't find a \
+                     receipt for every pig that its wallets enter. They make {whole} entries, and \
+                     the raffle had {}: it ended too soon, or its receipts were closing before \
+                     this run took it on. Run `raffle` again",
                     raffle.total_entries
                 );
                 println!(
@@ -339,9 +343,7 @@ impl Run<'_> {
 
     /// Each entrant's claim, of its pigs that the raffle doesn't have yet:
     /// a claim lands whole, so a rerun finds all of a wallet's or none.
-    /// Returns whether every entrant is in, which it isn't when the raffle
-    /// ended first.
-    async fn enter(&self, raffle: &Raffle) -> Result<bool> {
+    async fn enter(&self, raffle: &Raffle) -> Result<()> {
         let mut total = raffle.total_entries;
         for (wallet, collections) in ENTRANTS {
             let keypair = wallet.keypair(self.keys);
@@ -367,7 +369,7 @@ impl Run<'_> {
                      there.",
                     wallet.label()
                 );
-                return Ok(false);
+                break;
             }
             self.check_holdings(&address, &labels, &nfts).await?;
 
@@ -425,7 +427,7 @@ impl Run<'_> {
                 landed.signature
             );
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Refuses a pig that isn't where the fixture set puts it, or that the
@@ -792,40 +794,36 @@ impl Run<'_> {
 
     /// The winner's prize back to the creator, and the winner's token
     /// account closed when that empties it. `apply` and `check` hold the
-    /// creator to its tokens: a run leaves the fixture set as it found it,
-    /// but for the fees. A winner without the prize has handed it back
-    /// already, in a run that stopped before the closes: the creator then has
-    /// all of its tokens. One from outside the fixture set keeps the prize.
+    /// wallets to the tokens that the fixture set gives them: a run leaves the
+    /// set as it found it, but for the fees. So a winner owes the prize only
+    /// while it has it on top of its own tokens. One that doesn't has handed
+    /// it back, in a run that stopped before the closes, or never claimed it,
+    /// and the creator reclaimed it: either way the creator has all of its
+    /// tokens. A winner from outside the fixture set keeps the prize.
     async fn return_prize(&self, raffle: &Raffle, token: &Token) -> Result<()> {
+        let Some(wallet) = self.wallet(&raffle.winner) else {
+            println!(
+                "The winner {} isn't one of the fixture set's wallets, and hands nothing back: \
+                 `fixtures apply` mints the creator what it is short of.",
+                raffle.winner
+            );
+            return Ok(());
+        };
         let held = pda::token_account(&raffle.winner, &raffle.prize_mint).0;
         let creators = pda::token_account(&raffle.creator, &raffle.prize_mint).0;
         let (before, creators_before) = (self.tokens(&held).await?, self.tokens(&creators).await?);
-        if before < raffle.prize_amount {
-            let whole: u64 = token
-                .balances
-                .iter()
-                .filter(|(wallet, _)| *wallet == Wallet::Creator)
-                .map(|(_, whole)| whole)
-                .sum();
+        if before < token.given(wallet) + raffle.prize_amount {
             ensure!(
-                creators_before >= whole * 10u64.pow(u32::from(token.decimals)),
-                "{} doesn't have the prize any more, and the creator holds less than its {whole} \
-                 {}: `fixtures apply` mints what is missing, and `raffle --nonce` then takes the \
-                 raffle to its close",
-                self.name(&raffle.winner),
+                creators_before >= token.given(Wallet::Creator),
+                "{} doesn't have the prize any more, and the creator holds less {} than the \
+                 fixture set gives it: `fixtures apply` mints what is missing, and `raffle \
+                 --nonce` then takes the raffle to its close",
+                wallet.label(),
                 token.symbol
             );
             println!("The prize is back with the creator already.");
             return Ok(());
         }
-        let Some(wallet) = self.wallet(&raffle.winner) else {
-            println!(
-                "The winner {} isn't one of the fixture set's wallets, and keeps the prize: \
-                 `fixtures apply` mints the creator another.",
-                raffle.winner
-            );
-            return Ok(());
-        };
         let winner = wallet.keypair(self.keys);
         let mut instructions = vec![token_instruction::transfer_checked(
             &spl_token_interface::ID,
@@ -940,6 +938,27 @@ fn pigs(keys: &Keys, wallet: Wallet, collections: &[(Pigs, usize)]) -> Result<Ve
     Ok(pigs)
 }
 
+/// Whether `entries` has every entrant's receipt of each of its pigs. The count
+/// of a raffle's entries doesn't tell: others can enter too.
+fn entrants_are_in(keys: &Keys, entries: &[EntryAccount]) -> Result<bool> {
+    let receipts: HashSet<(Pubkey, Pubkey)> = entries
+        .iter()
+        .filter_map(|account| match account.entry {
+            Entry::Receipt { nft } => Some((account.wallet, nft)),
+            Entry::Position(_) => None,
+        })
+        .collect();
+    for (wallet, collections) in ENTRANTS {
+        let address = wallet.address(keys);
+        for (_, pig) in pigs(keys, wallet, collections)? {
+            if !receipts.contains(&(address, pig.nft)) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// The entries of a raffle that every entrant has entered: one for each pig,
 /// and the Full Gang bonus for a wallet with a pig of each collection.
 fn all_entries(full_gang_bonus: u8) -> Result<u32> {
@@ -1037,8 +1056,42 @@ mod tests {
         }
         assert_eq!(full_sets, 1);
         assert_eq!(kinds, (true, true));
-        // What the acceptance asks for: the README has it. No smaller group of
-        // the entrants, whose claims land whole, comes to it.
+        // What the acceptance asks for: the README has it.
         assert_eq!(all_entries(program::FULL_GANG_BONUS).unwrap(), 12);
+    }
+
+    /// Only the entrants' own receipts say that they are in: with another
+    /// wallet's in place of one, a raffle has as many entries.
+    #[test]
+    fn the_entrants_are_in_by_their_own_receipts() {
+        let keys = Keys::localnet();
+        let mut entries = Vec::new();
+        for (wallet, collections) in ENTRANTS {
+            for (_, pig) in pigs(&keys, wallet, collections).unwrap() {
+                assert!(!entrants_are_in(&keys, &entries).unwrap());
+                entries.push(EntryAccount {
+                    address: Pubkey::new_unique(),
+                    wallet: wallet.address(&keys),
+                    entry: Entry::Receipt { nft: pig.nft },
+                });
+            }
+        }
+        assert!(entrants_are_in(&keys, &entries).unwrap());
+
+        entries.last_mut().unwrap().wallet = Wallet::Seller.address(&keys);
+        assert!(!entrants_are_in(&keys, &entries).unwrap());
+    }
+
+    /// A winner keeps the tokens that the fixture set gives it, and the
+    /// entrants have none, so all that they hold is a prize.
+    #[test]
+    fn the_fixture_set_gives_the_entrants_no_prize_token() {
+        let token = Spec::new().token;
+        let whole = 10u64.pow(u32::from(token.decimals));
+        assert_eq!(token.given(Wallet::Creator), 1_000 * whole);
+        assert_eq!(token.given(Wallet::GmBot), 1_000 * whole);
+        for (wallet, _) in ENTRANTS {
+            assert_eq!(token.given(wallet), 0, "{}", wallet.label());
+        }
     }
 }
