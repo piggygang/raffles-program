@@ -3,9 +3,9 @@
 //! has to have every instruction of the IDL of record, its table of untyped
 //! accounts every `UncheckedAccount` of the program's source, and its table
 //! of ignored advisories what `.cargo/audit.toml` ignores. The lints and the
-//! CI jobs that its items rest on have to be on. So the checklist can't miss
-//! an instruction, an account or an advisory that the code gains, or cite a
-//! test that is gone.
+//! CI jobs that its items rest on have to be on, and the jobs have to run
+//! where section 11 says. So the checklist can't miss an instruction, an
+//! account or an advisory that the code gains, or cite a test that is gone.
 
 const DOCUMENT: &str = include_str!("../../../../docs/security.md");
 const INSTRUCTIONS: &str = include_str!("../../../../docs/instructions.md");
@@ -13,6 +13,7 @@ const IDL: &str = include_str!("../../../../idls/raffles.json");
 const WORKSPACE: &str = include_str!("../../../../Cargo.toml");
 const MANIFEST: &str = include_str!("../../Cargo.toml");
 const CI: &str = include_str!("../../../../.github/workflows/ci.yml");
+const RELEASE: &str = include_str!("../../../../.github/workflows/release.yml");
 const AUDIT: &str = include_str!("../../../../.cargo/audit.toml");
 
 /// The modules of the integration tests.
@@ -422,4 +423,91 @@ fn the_lints_and_the_jobs_that_the_checklist_rests_on_are_on() {
         assert!(CI.contains(step), "ci.yml has no `{step}`");
     }
     assert!(AUDIT.contains("deny = [\"unsound\"]"));
+}
+
+/// GitHub's own runner, as a job names it.
+const GITHUBS_RUNNER: &str = "ubuntu-24.04";
+
+/// The organization's runner, for everything but a pull request from a fork,
+/// a release's tag, and a copy of the repository under another owner, which
+/// get GitHub's.
+const OUR_RUNNER: &str = "${{ (github.repository_owner != 'piggygang' \
+     || github.ref_type == 'tag' \
+     || github.event_name == 'pull_request' \
+     && github.event.pull_request.head.repo.full_name != github.repository) \
+     && 'ubuntu-24.04' \
+     || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}";
+
+/// The jobs of a workflow, each with the lines under its name: a job's name
+/// is a key two spaces in, after `jobs:`.
+fn jobs(workflow: &'static str) -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut jobs: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in workflow
+        .lines()
+        .skip_while(|line| *line != "jobs:")
+        .skip(1)
+        .filter(|line| !line.trim_start().starts_with('#'))
+    {
+        match line.strip_prefix("  ") {
+            Some(key) if !key.starts_with(' ') && !key.is_empty() => {
+                let name = key
+                    .strip_suffix(':')
+                    .unwrap_or_else(|| panic!("{line:?} isn't a job's name"));
+                jobs.push((name, Vec::new()));
+            }
+            _ => jobs.last_mut().unwrap().1.push(line),
+        }
+    }
+    jobs
+}
+
+/// The values that a job gives `key`, one of its own keys, four spaces in.
+fn values<'a>(job: &[&'a str], key: &str) -> Vec<&'a str> {
+    job.iter()
+        .filter_map(|line| {
+            line.strip_prefix("    ")?
+                .strip_prefix(key)?
+                .strip_prefix(": ")
+        })
+        .collect()
+}
+
+/// Section 11's "Where it runs": a job of CI is on GitHub's runner, or asks
+/// first whose code it has before it takes one of the organization's. No
+/// workflow names a secret, or runs on an event that would give a fork's pull
+/// request one. CI's token only reads, and the job whose token writes, the
+/// one that publishes a release, is on GitHub's runner. A job without a
+/// timeout could hold its runner for hours.
+#[test]
+fn ci_keeps_a_forks_code_off_our_runners_and_has_no_key() {
+    let ci = jobs(CI);
+    for (name, job) in &ci {
+        let runner = values(job, "runs-on");
+        assert!(
+            runner == [GITHUBS_RUNNER] || runner == [OUR_RUNNER],
+            "{name} runs on {runner:?}"
+        );
+        assert_eq!(values(job, "timeout-minutes").len(), 1, "{name}");
+    }
+    // The two that branch protection requires, by these names.
+    for required in ["check", "verifiable"] {
+        assert!(ci.iter().any(|(name, _)| *name == required), "{required}");
+    }
+
+    assert!(CI.contains("\npermissions:\n  contents: read\n\n"));
+    assert_eq!(CI.matches("permissions:").count(), 1);
+    for workflow in [CI, RELEASE] {
+        for word in ["secrets", "pull_request_target", "workflow_run"] {
+            assert!(!workflow.contains(word), "a workflow has `{word}`");
+        }
+    }
+
+    let release = jobs(RELEASE);
+    let names: Vec<&str> = release.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["ci", "release"]);
+    assert_eq!(
+        values(&release[0].1, "uses"),
+        ["./.github/workflows/ci.yml"]
+    );
+    assert_eq!(values(&release[1].1, "runs-on"), [GITHUBS_RUNNER]);
 }

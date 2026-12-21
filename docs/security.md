@@ -214,6 +214,8 @@ The batch test ran 8,000 cases with four seeds on 2026-12-11, about 16,000 claim
 | CodeQL | GitHub's analysis of the Rust code | Every pull request, by the organisation's default setup | GitHub's settings, not the repository |
 | `solana-verify` | That the binary of a commit is that commit's | The `verifiable` job | `ci.yml` |
 
+**Where it runs.** CI's jobs run on the organization's own runners, each on a new instance that ends with it, and a fork's pull request and a release's tag on GitHub's (README, "Runners"). No workflow names a secret, and no job but the one that publishes a release has a token that can write. The `security` tests hold the workflows to this.
+
 What `cargo audit` ignores, each read on 2026-12-11. None reaches what the program ships, and none has a fix that its dependencies' versions can take:
 
 | Advisory | Crate | Why it is ignored |
@@ -293,6 +295,7 @@ cargo test -p raffles --test integration security   # after anchor build
   - Each section's items are numbered from 1, in order, and no ID is used twice.
   - Section 11 lists each advisory that `.cargo/audit.toml` ignores, and no other.
   - The lints and the CI jobs that ARI-4, OTH-4, OTH-5 and OTH-10 rest on are on: the workspace's lints, the release build's overflow checks, Clippy with `-D warnings`, and the `audit` job on all three lockfiles.
+  - Each job of `ci.yml` runs on GitHub's runner, or on the organization's behind the check that sends a fork's pull request and a release's tag to GitHub's, with a timeout. No workflow names a secret, and the job that publishes a release is on GitHub's runner.
 - **The fuzz tests** run with the rest. A longer run, or other cases:
 
 ```sh

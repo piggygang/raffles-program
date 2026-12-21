@@ -928,6 +928,22 @@ npm test
 
 The `idl-drift` job proves that the drift check fails on a deliberate mismatch, and the `verifiable` job builds the program with `solana-verify` and uploads the result as the `raffles-verifiable` artifact.
 
+### Runners
+
+Every job of `ci.yml` runs on a [RunsOn](https://runs-on.com) runner: an EC2 instance of its own, with 2 vCPUs, a 60 GB disk and Ubuntu 24.04, that starts for the job and ends with it, in the organization's own AWS account. GitHub's `ubuntu-24.04` runs the rest:
+
+- **A pull request from a fork,** whose code nobody has read yet. A fork can also rewrite `runs-on` in its own pull request, so GitHub holds an outside contributor's run until a maintainer approves it. Before approving one, read what the pull request changes under `.github/`.
+- **A copy of the repository under another owner,** which has no such runners.
+- **A release:** the gate that `release.yml` runs on the tag, and the job that publishes, the one job whose token can write. A tag keeps the `ci.yml` it was made with, so no later change could move its gate off a runner that isn't there. npm's trusted publishing works only from GitHub's own runners, too.
+
+No job holds a key: no workflow names a secret, and CI's token only reads. The program keypair that a build makes is a throwaway, and no artifact has it.
+
+**A new job** takes the same `runs-on` line and a `timeout-minutes`. The `security` tests fail a job that has another runner or no timeout.
+
+**When AWS takes an instance back,** which it may, since they are Spot instances, the job fails with a message that says so. RunsOn runs it again once the rest of the run has finished.
+
+**To go back to GitHub's runners,** when RunsOn has none to give, set each `runs-on` in `ci.yml` to `ubuntu-24.04` in one pull request, and change no job's name: branch protection requires `check` and `verifiable`. The pull request's own checks already run on GitHub's runners then.
+
 ## Releases
 
 A tag `vX.Y.Z` is a release. The program, the IDL and both clients share its version (`scripts/version.sh`), and `.github/workflows/release.yml` runs the whole gate on the tag before it publishes:
