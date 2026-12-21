@@ -1,15 +1,21 @@
 //! PIG-115: devnet stand-ins for the Piggy collections, the prize assets and
 //! the test wallets, with mainnet's on-chain structure (holder-proof §7).
+//! PIG-155: the raffles program's `Config` for them, and a fixture raffle
+//! from its create to its close, the devnet deploy's acceptance.
 //!
-//! `apply` sends transactions. `plan` only writes files, and `check`, `dump`
-//! and `keys` only read. Every key derives from the seed, so `apply` can run
-//! any number of times and `plan` needs no network.
+//! `apply`, `config` and `raffle` send transactions. `plan` and `orao` only
+//! write files, and `check`, `dump` and `keys` only read. Every key derives
+//! from the seed, so `apply` and `config` can run any number of times and
+//! `plan` needs no network.
 
 mod apply;
 mod build;
 mod chain;
 mod keys;
+mod orao;
 mod output;
+mod program;
+mod raffle;
 mod spec;
 
 use {
@@ -97,7 +103,42 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Brings the raffles program's Config to the fixture set's: its
+    /// membership rules and settings, the admin wallet as its authority, the
+    /// creator and the GM bot registered, and a prize of each kind
+    /// allowlisted. Sends transactions, none once it is so.
+    Config {
+        /// The program's upgrade authority, a keypair file: only it creates
+        /// Config, and hands it to the admin wallet. Not needed once it has.
+        /// [default on devnet: the deploy's,
+        /// ~/.config/solana/piggygang/raffles-devnet-authority.json]
+        #[arg(long, env = "RAFFLES_DEVNET_AUTHORITY")]
+        upgrade_authority: Option<String>,
+    },
+    /// Takes a fixture raffle from its create to its close: entries, the
+    /// draw, the prize and the closes, each actor paying for its own. Sends
+    /// transactions.
+    Raffle {
+        /// Picks up the raffle of this nonce where a run left it, instead of
+        /// creating one.
+        #[arg(long)]
+        nonce: Option<u64>,
+        /// Seconds from the create to the end, at least Config's shortest
+        /// raffle and 30 more.
+        #[arg(long, default_value_t = raffle::DURATION)]
+        duration: u32,
+    },
+    /// Writes ORAO's network state and treasury for a local validator, with
+    /// the localnet seed's keys as its fulfillment authorities, so that
+    /// `raffle` answers its own draw. Localnet only; needs no network.
+    Orao {
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
+
+/// Where the deploy finds the devnet upgrade authority (README, "Keys").
+const DEVNET_UPGRADE_AUTHORITY: &str = "~/.config/solana/piggygang/raffles-devnet-authority.json";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -182,6 +223,35 @@ async fn run(cli: Cli) -> Result<()> {
                 out.display()
             );
         }
+        Command::Config { upgrade_authority } => {
+            require_applied(&dir, &keys)?;
+            let path = upgrade_authority.map(|path| expand(&path)).or_else(|| {
+                let path = expand(DEVNET_UPGRADE_AUTHORITY);
+                (cluster == Cluster::Devnet && path.exists()).then_some(path)
+            });
+            let upgrade_authority = path
+                .map(|path| {
+                    solana_keypair::read_keypair_file(&path)
+                        .map_err(|err| anyhow!("reading {}: {err}", path.display()))
+                })
+                .transpose()?;
+            let chain = Chain::new(&url, None)?;
+            chain.require(cluster).await?;
+            program::config(&chain, &keys, &spec, upgrade_authority.as_ref()).await?;
+        }
+        Command::Raffle { nonce, duration } => {
+            require_applied(&dir, &keys)?;
+            let chain = Chain::new(&url, None)?;
+            chain.require(cluster).await?;
+            raffle::run(&chain, &keys, &spec, cluster, nonce, duration).await?;
+        }
+        Command::Orao { out } => {
+            if cluster != Cluster::Localnet {
+                bail!("ORAO's own authorities answer on {}", cluster.name());
+            }
+            orao::write_localnet_accounts(&out, &keys)?;
+            println!("Wrote ORAO's localnet accounts to {}.", out.display());
+        }
     }
     Ok(())
 }
@@ -201,6 +271,25 @@ fn check_root(dir: &Path, keys: &Keys, new_seed: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Refuses a seed other than the one that wrote the manifest in `dir`.
+/// `config` hands the program's one `Config` to this seed's admin wallet, and
+/// from then on only that wallet can hand it on.
+fn require_applied(dir: &Path, keys: &Keys) -> Result<()> {
+    match output::manifest_root(dir)? {
+        Some(root) if root == keys.root() => Ok(()),
+        Some(root) => bail!(
+            "{} was written with another seed (root {root}, this one is {}). Use that seed",
+            dir.display(),
+            keys.root()
+        ),
+        None => bail!(
+            "{} has no manifest, so nothing says which seed the fixture set has: run `fixtures \
+             apply`, or check out the commit that has it",
+            dir.display()
+        ),
+    }
 }
 
 fn report(lost: &[String], problems: &[String]) -> Result<()> {
@@ -322,6 +411,26 @@ mod tests {
             "https://rpc.example:8899/[redacted] and http://127.0.0.1:8899/"
         );
         assert_eq!(redact("no URL here"), "no URL here");
+    }
+
+    /// A mistyped `--seed-file` would give the program's one Config to an
+    /// admin wallet that isn't the fixture set's.
+    #[test]
+    fn only_the_seed_of_the_manifest_is_taken() {
+        let dir = std::env::temp_dir().join(format!("fixtures-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::localnet();
+        assert!(require_applied(&dir, &keys).is_err(), "no manifest yet");
+
+        output::write(&dir, Cluster::Localnet, &keys, &Spec::new()).unwrap();
+        require_applied(&dir, &keys).unwrap();
+        let seed = dir.join("seed.json");
+        std::fs::write(&seed, serde_json::to_string(&vec![7u8; 64]).unwrap()).unwrap();
+        let other = Keys::from_file(&seed).unwrap();
+        let err = require_applied(&dir, &other).unwrap_err().to_string();
+        assert!(err.contains("another seed"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

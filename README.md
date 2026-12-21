@@ -11,7 +11,7 @@ This repository is the Anchor program behind PiggyGang Raffles. It is the only s
 | Randomness | ORAO VRF, never a slot hash or a blockhash |
 | NFTs | Metaplex Token Metadata and Metaplex Core, as entries and as prizes |
 | Interface | [`idls/raffles.json`](idls/raffles.json), with a [Rust client](clients/rust) and a [TypeScript client](clients/ts) generated from it |
-| Status | All 21 instructions have landed, every edge case of the spec that the program has a part in has its tests ([docs/edge-cases.md](docs/edge-cases.md)), and the security checklist holds ([docs/security.md](docs/security.md)). No release is tagged and `deployments.json` records no deployment yet: `v0.1.0` comes with the first devnet deploy. |
+| Status | All 21 instructions have landed, every edge case of the spec that the program has a part in has its tests ([docs/edge-cases.md](docs/edge-cases.md)), and the security checklist holds ([docs/security.md](docs/security.md)). No release is tagged and `deployments.json` records no deployment yet: `v0.1.0` comes with the first devnet deploy, which a fixture raffle from its create to its close accepts ([Deploy to devnet](#deploy-to-devnet)). |
 
 ## Contents
 
@@ -28,7 +28,7 @@ This repository is the Anchor program behind PiggyGang Raffles. It is the only s
 - [Changing the program](#changing-the-program)
 - [CI](#ci)
 - [Releases](#releases)
-- [Deploy to devnet](#deploy-to-devnet)
+- [Deploy to devnet](#deploy-to-devnet), and [the first deploy](#the-first-deploy)
 - [Keys](#keys)
 - [Dependencies](#dependencies)
 - [Layout](#layout)
@@ -994,6 +994,23 @@ It upgrades the program when it exists, and does the first deploy otherwise. Aft
 
 The public devnet RPC rate-limits the write transactions of a deploy, so set `RAFFLES_DEVNET_RPC_URL` to a Helius devnet URL. The build image is `linux/amd64`, so it runs under emulation, and slower, on Apple Silicon. An interrupted deploy leaves a buffer account holding the SOL: reclaim it with `solana program close --buffers -k <authority keypair> -u devnet`.
 
+### The first deploy
+
+The first deploy releases `v0.1.0`, and a fixture raffle that goes from its create to its close on devnet accepts it:
+
+1. **The keys:** the upgrade authority and the fixtures seed, at the paths of [Keys](#keys), and the program keypair, which the first deploy reads.
+2. **The fixture set,** while devnet doesn't have it: `cargo run -- --cluster devnet apply` in `scripts/fixtures`, then commit `scripts/fixtures/devnet/` ([scripts/fixtures/README.md](scripts/fixtures/README.md), "Devnet").
+3. **The release:** tag `v0.1.0` on `main` ([docs/releases.md](docs/releases.md), section 4). The release workflow runs the whole gate, then publishes the IDL and both clients.
+4. **The deploy,** from the tag: `scripts/deploy-devnet.sh`. Commit the `deployments.json` it wrote.
+5. **The acceptance,** in `scripts/fixtures`:
+
+   ```sh
+   cargo run -- --cluster devnet config   # Config, its authority, the creators and the prizes
+   cargo run -- --cluster devnet raffle   # a fixture raffle, from its create to its close
+   ```
+
+   `config` creates `Config` with the upgrade authority, and hands it to the fixture set's `admin` wallet. `raffle` prints every transaction of the raffle's life, and checks each one's event and the lamports it moved. `scripts/fixtures/localnet.sh --raffle` runs the two on a local validator, with the last build, before any of it touches devnet.
+
 ## Keys
 
 No key ever enters the repo. `*-keypair.json` is gitignored as a backstop.
@@ -1044,7 +1061,7 @@ docs/                                 the account model, the instructions, the e
 scripts/                              deploy-devnet.sh, fetch-programs.sh, the fixture dumps
                                       (dump-*.sh), licenses.sh, and version.sh, deployments.sh
                                       and idl-drift.sh for releases
-scripts/fixtures/                     the devnet fixtures, its own workspace
+scripts/fixtures/                     the devnet fixtures and the fixture raffle, its own workspace
 .github/actions/idl-drift/            the drift check, as an action for the consumers
 ```
 
@@ -1060,7 +1077,7 @@ scripts/fixtures/                     the devnet fixtures, its own workspace
 | [docs/releases.md](docs/releases.md) | Releases, pinning a client, `deployments.json` and the drift check |
 | [docs/spikes/pig-114-vrf-on-devnet.md](docs/spikes/pig-114-vrf-on-devnet.md) | Why the draw uses ORAO VRF: its latency and cost on devnet, and what it asks you to trust |
 | [docs/spikes/pig-133-claim-entries-budget.md](docs/spikes/pig-133-claim-entries-budget.md) | How many NFTs a claim fits in a transaction, by size and by compute |
-| [scripts/fixtures/README.md](scripts/fixtures/README.md) | The devnet stand-ins for the Piggy collections, the prizes and the test wallets |
+| [scripts/fixtures/README.md](scripts/fixtures/README.md) | The devnet stand-ins for the Piggy collections, the prizes and the test wallets, and the fixture raffle that accepts a deploy |
 | [clients/ts/README.md](clients/ts/README.md) | The TypeScript client on its own |
 
 The two spikes' programs are gone from the tree: `request_draw` and `fulfill_draw` took over from the VRF spike's, and `claim_entries` from the claim spike's. The repository's history has both.
