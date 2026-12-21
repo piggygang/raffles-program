@@ -436,7 +436,7 @@ const OUR_RUNNER: &str = "${{ (github.repository_owner != 'piggygang' \
      || github.event_name == 'pull_request' \
      && github.event.pull_request.head.repo.full_name != github.repository) \
      && 'ubuntu-24.04' \
-     || format('runs-on={0}/runner=2cpu-linux-x64', github.run_id) }}";
+     || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}";
 
 /// The jobs of a workflow, each with the lines under its name: a job's name
 /// is a key two spaces in, after `jobs:`.

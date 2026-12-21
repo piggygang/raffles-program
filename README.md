@@ -930,7 +930,7 @@ The `idl-drift` job proves that the drift check fails on a deliberate mismatch, 
 
 ### Runners
 
-Every job of `ci.yml` runs on a [RunsOn](https://runs-on.com) runner: an EC2 instance of its own, with 2 vCPUs and Ubuntu 24.04, that starts for the job and ends with it, in the organization's own AWS account. GitHub's `ubuntu-24.04` runs the rest:
+Every job of `ci.yml` runs on a [RunsOn](https://runs-on.com) runner: an EC2 instance of its own, with 2 vCPUs, a 60 GB disk and Ubuntu 24.04, that starts for the job and ends with it, in the organization's own AWS account. GitHub's `ubuntu-24.04` runs the rest:
 
 - **A pull request from a fork,** whose code nobody has read yet. A fork can also rewrite `runs-on` in its own pull request, so GitHub holds an outside contributor's run until a maintainer approves it. Before approving one, read what the pull request changes under `.github/`.
 - **A copy of the repository under another owner,** which has no such runners.

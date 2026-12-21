@@ -30,12 +30,13 @@ env:
 
 # Every job's `runs-on` is the same line (README, "Runners"): a RunsOn runner,
 # an EC2 instance that runs this one job, in the organization's own AWS
-# account. A pull request from a fork, a release's tag, and a copy of the
-# repository under another owner get GitHub's runner instead. The `security`
-# tests hold each job to that line.
+# account. Its disk is 60 GB because the default 30 has 12 free, and `check`
+# fills most of that. A pull request from a fork, a release's tag, and a copy
+# of the repository under another owner get GitHub's runner instead. The
+# `security` tests hold each job to that line.
 jobs:
   check:
-    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -163,7 +164,7 @@ jobs:
   # can fail a pull request that changed nothing: update the crate, or ignore
   # the advisory with its reason in both places.
   audit:
-    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -191,7 +192,7 @@ jobs:
   # dependency under another license, or under none, fails the job: replace
   # it, or allow its license in deny.toml with the reason.
   licenses:
-    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -210,7 +211,7 @@ jobs:
 
   # The PIG-115 fixtures tool, its own workspace too.
   fixtures:
-    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}
     timeout-minutes: 30
     defaults:
       run:
@@ -232,7 +233,7 @@ jobs:
   # The Rust client, clients/rust: its own workspace too, because the
   # repositories that take it build on an older Rust than the program.
   client-rust:
-    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}
     timeout-minutes: 30
     defaults:
       run:
@@ -261,7 +262,7 @@ jobs:
   # The TypeScript client, clients/ts: generated from the IDL of record, never
   # committed. Its tests need no change when the interface grows.
   client-ts:
-    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}
     timeout-minutes: 15
     defaults:
       run:
@@ -291,7 +292,7 @@ jobs:
   # The drift check the consumers run (.github/actions/idl-drift), proven on
   # a deliberate mismatch: a copy of the IDL passes, a changed copy fails.
   idl-drift:
-    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -344,7 +345,7 @@ jobs:
   # The Docker build scripts/deploy-devnet.sh deploys, so its hash for a commit
   # is the hash of that commit on devnet.
   verifiable:
-    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ${{ (github.repository_owner != 'piggygang' || github.ref_type == 'tag' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || format('runs-on={0}/runner=2cpu-linux-x64/volume=60gb', github.run_id) }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
