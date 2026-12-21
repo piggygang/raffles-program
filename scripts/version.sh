@@ -10,14 +10,15 @@
 #           release's: a changed interface needs the next version. With
 #           --tag, that the tag is that version with a `v`.
 #   set     Writes <version> into the program's and the clients' manifests and
-#           lockfiles. The IDL takes it from the next build: see what it
-#           prints.
+#           lockfiles, and into the fixtures' lockfile, which names the Rust
+#           client. The IDL takes it from the next build: see what it prints.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 program=programs/raffles/Cargo.toml
 rust_client=clients/rust/Cargo.toml
+fixtures=scripts/fixtures/Cargo.toml
 ts_client=clients/ts/package.json
 ts_lock=clients/ts/package-lock.json
 idl=idls/raffles.json
@@ -100,12 +101,14 @@ set_version() {
   jq --arg version "$version" '.version = $version | .packages[""].version = $version' "$ts_lock" >"$updated"
   cat "$updated" >"$ts_lock"
 
-  # The lockfiles name the two crates with their version.
+  # The lockfiles name the two crates with their version, the fixtures' too:
+  # that workspace depends on the Rust client.
   if command -v cargo >/dev/null; then
     cargo update --workspace --offline --quiet
     cargo update --workspace --offline --quiet --manifest-path "$rust_client"
+    cargo update --workspace --offline --quiet --manifest-path "$fixtures"
   else
-    echo "cargo is not on PATH: Cargo.lock and clients/rust/Cargo.lock still name the old version" >&2
+    echo "cargo is not on PATH: Cargo.lock, clients/rust/Cargo.lock and scripts/fixtures/Cargo.lock still name the old version" >&2
   fi
 
   cat <<EOF_NEXT

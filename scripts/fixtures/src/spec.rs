@@ -445,6 +445,19 @@ pub struct Token {
     pub balances: Vec<(Wallet, u64)>,
 }
 
+impl Token {
+    /// The base units that the fixture set gives `wallet`.
+    pub fn given(&self, wallet: Wallet) -> u64 {
+        let whole: u64 = self
+            .balances
+            .iter()
+            .filter(|(holder, _)| *holder == wallet)
+            .map(|(_, whole)| whole)
+            .sum();
+        whole * 10u64.pow(u32::from(self.decimals))
+    }
+}
+
 /// A certified Token Metadata collection of prizes: kind 0 on the allowlist,
 /// and kind 1 for any single member.
 pub struct PrizeCollection {

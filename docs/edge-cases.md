@@ -148,7 +148,7 @@ The happy path, and the adversarial cases that the original plan lists. Each cas
 
 - **A change to the program keeps its rows' tests.** A test that a row names can change, but not stop showing the row. One that is renamed or moved changes its line here, or the `edge_cases` tests fail.
 - **A spec revision that adds a row** adds it to `ROWS` in `programs/raffles/tests/integration/edge_cases.rs`, and to this document with its tests. A row that the program has no part in goes in `NOT_THE_PROGRAMS` instead, with `None` for its tests.
-- **The first devnet deploy's gate.** CI's `cargo test --workspace` runs this suite. The gate's devnet acceptance, a fixture raffle from create to close, is the loop of `lifecycle::a_raffle_lives_from_its_create_to_its_close`, on the cluster.
+- **The first devnet deploy's gate.** CI's `cargo test --workspace` runs this suite. The gate's devnet acceptance, a fixture raffle from create to close, is the loop of `lifecycle::a_raffle_lives_from_its_create_to_its_close`, on the cluster: `scripts/fixtures`'s `raffle` command runs it, with the fixture set's wallets ([scripts/fixtures/README.md](../scripts/fixtures/README.md)). A change to that loop changes the command too.
 - **The security checklist** ([security](security.md)) cites these tests for its signer, owner, close and arithmetic checks, and its own `security` tests hold it to the code.
 - **The end-to-end scenarios** script the rows that the app and the services act on against the devnet stack. This document has what the program alone shows.
 

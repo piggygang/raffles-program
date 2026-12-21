@@ -95,12 +95,51 @@ cargo run -- --cluster <devnet|localnet> <command>
 | `check` | Compares the cluster with the spec | reads |
 | `dump --out <dir>` | Copies the first pig of each eligible collection and every look-alike, with `cases.json` | reads |
 | `keys --out <dir>` | Writes the wallets' and authorities' keypair files for the Solana CLI and the E2E run. Refuses a path inside the repo. | none |
+| `config` | Brings the raffles program's `Config` to the fixture set's, with its creators and prizes ([below](#config)) | **sends transactions** |
+| `raffle` | Takes a fixture raffle from its create to its close ([below](#raffle)) | **sends transactions** |
+| `orao --out <dir>` | Writes ORAO VRF's accounts for a local validator, with keys of the localnet seed as its fulfillment authorities. Localnet only. | none |
 
 - **`--cluster`:** defaults to `localnet`.
 - **`--url`:** defaults to `$RAFFLES_DEVNET_RPC_URL` or the public endpoint on devnet, and to `http://127.0.0.1:8899` on localnet.
 - **`--keypair`:** the payer, `~/.config/solana/id.json` by default.
 - **`--seed-file`:** the devnet seed, `~/.config/solana/piggygang/devnet-fixtures-seed.json` by default.
 - **The genesis check:** every command that talks to a cluster first checks its genesis hash. `--cluster localnet` therefore refuses devnet, testnet and mainnet.
+- **`config` and `raffle` take no payer:** each fixture wallet pays for its own transactions, with the SOL that `apply` gives it.
+
+## The raffles program
+
+Once the raffles program is on a cluster, two commands set it up for the fixture set and take a raffle through it: the first devnet deploy's acceptance asks for a fixture raffle from its create to its close. Both build every instruction with the released Rust client, `clients/rust`, and read the program's events back from each transaction that lands. Both refuse a seed other than the one that the cluster's `manifest.json` was written with: `Config` goes to that seed's `admin`, and from then on only `admin` can hand it on.
+
+### `config`
+
+`config` brings the program to the fixture set's, and sends nothing once it is so:
+
+- **`Config`,** which only the program's upgrade authority creates. Its membership rules are the three stand-ins', as the manifest's `membership_rules` lists them. The cap is 10 entries and the Full Gang bonus 3, as the spec has them, and a raffle lasts from 60 seconds to 30 days: a run waits for its raffle's end, so a raffle on a test cluster lasts minutes.
+- **Its authority,** which the upgrade authority hands to `admin`, with `set_authority` and `accept_authority`.
+- **The settings,** which `admin` puts back with `update_config` wherever they differ. A rerun undoes a change made by hand, a pause included.
+- **The registries.** `creator` and `gm-bot` are in the Creator Registry. The Prize Allowlist has the prize token by its mint, Test GM Prizes and Test DressMe Vouchers as collections, and Test Core Prizes as a Core collection.
+
+`--upgrade-authority` takes the upgrade authority's keypair file, which only the first run needs. It defaults to `$RAFFLES_DEVNET_AUTHORITY`, and on devnet then to the deploy's, `~/.config/solana/piggygang/raffles-devnet-authority.json` (the repository's README, "Keys"). The upgrade authority pays for `Config`.
+
+### `raffle`
+
+`raffle` takes a fixture raffle from its create to its close, the loop that the program's `lifecycle::a_raffle_lives_from_its_create_to_its_close` runs on LiteSVM:
+
+1. **The create.** `creator` creates the raffle with one Test Prize Token in escrow, open for two minutes (`--duration`, in seconds). The draw fee goes into its vault.
+2. **The claims.** `single-holder` enters a SOL Gang pig. `full-gang-holder` enters two SOL Gang pigs, a Girl Gang pig and a Piggy Gang pig, a Core asset, and earns the Full Gang bonus. `whale` enters two Girl Gang pigs and two Piggy Gang pigs. That makes 12 entries.
+3. **The draw.** Once the raffle has ended, `crank` requests its draw, and ORAO's authorities answer. Without an answer for 750 slots, the crank asks again, as often as the draw fee pays for.
+4. **The winner.** `crank` records the winner, and the winning wallet claims the prize into its token account.
+5. **The prize goes back.** The winner hands the token back to `creator`, and closes the token account that the claim opened for it. So the fixture set is as `apply` left it, but for the fees, and `check` still finds `creator` with its 1,000 TPRZ.
+6. **The closes.** `crank` closes the positions and the receipts, whose rent goes back to their wallets. Then it closes the raffle with its escrow and its vault, whose lamports go back to `creator`.
+
+Each step checks its event against what it sent, and the lamports it moved. The vault pays ORAO's fee and the request's rent, the crank pays its fees and nothing else, each wallet has back every lamport of its entry accounts, and the creator has back every lamport of the raffle's. The run prints each transaction's signature.
+
+- **A run picks up where a raffle is.** One that stops, while it waits for ORAO, say, leaves the raffle as it is, and `raffle --nonce <nonce>` takes it on from there. The run prints the nonce first. A run checks the steps that it sends, and one that took a raffle on says from where: the steps before are in the output of the run that stopped. The close of the raffle is the last step, so a raffle that isn't done is there to pick up. Somebody else can close it first, as anyone may once its prize is out. If the winner hadn't handed the prize back by then, it keeps it, and `apply` mints `creator` another.
+- **A run fails unless all three wallets entered,** whoever else did: a raffle can end too soon for that. It goes to its close all the same, so that it leaves nothing behind. One without any entry has no draw: `crank` sends its prize back to `creator` instead. The run knows the three wallets' entries by their pigs' receipts, so one that takes a raffle on once its receipts are closing fails too. Run `raffle` again.
+- **Whoever holds a stand-in can enter too,** as in any raffle. The run takes their entries as they come, and claims and returns the prize for any fixture wallet that wins. A winner from outside the fixture set claims for itself: the run stops at the claim, and `raffle --nonce` closes the raffle once it is made. That prize is the winner's to keep, and `apply` mints `creator` another.
+- **A pause** stops the create, the claims and the draw requests, as it does in the program. A raffle whose draw is requested still goes to its close, if ORAO answers that request. A run that has to ask again stops, and `raffle --nonce` takes it on once the pause is over.
+- **The pigs have to be where the fixture set puts them.** A pig that isn't with its wallet stops the claims, and `apply` returns it.
+- **The rules document** is [`raffle-rules.md`](raffle-rules.md). The raffle's `rules_hash` is that file's sha256, and its `rules_uri` is the file on `main`.
 
 ## Devnet
 
@@ -129,17 +168,28 @@ cargo run -- --cluster <devnet|localnet> <command>
 
    A transaction that expires unconfirmed is signed again only once the finalized chain rules it out: the payer's signatures don't list it, and the payer's balance is untouched. That takes an RPC with transaction history. Otherwise `apply` stops, and a rerun continues from what landed.
 
+4. **The raffles program,** once it is deployed (the repository's README, "Deploy to devnet"):
+
+   ```sh
+   cargo run -- --cluster devnet config
+   cargo run -- --cluster devnet raffle
+   ```
+
+   The first sets the program up, and the second is the first devnet deploy's acceptance: a fixture raffle from its create to its close. It takes a few minutes: the raffle's two, then ORAO's answer.
+
 ## Localnet
 
 ```sh
-scripts/fixtures/localnet.sh          # build on a fresh validator, dump, stop
-scripts/fixtures/localnet.sh --keep   # leave the validator on :8899
+scripts/fixtures/localnet.sh            # build on a fresh validator, dump, stop
+scripts/fixtures/localnet.sh --raffle   # the same, then config and a fixture raffle
+scripts/fixtures/localnet.sh --keep     # either, leaving the validator on :8899
 ```
 
 - **The validator:** Token Metadata and mpl-core load from `programs/raffles/tests/fixtures`, the bytes the LiteSVM tests run. The repository doesn't commit them: the script runs `scripts/fetch-programs.sh` first, which needs the network only while they aren't there yet. The localnet seed is public, and a throwaway payer is airdropped 50 SOL, since `solana-test-validator`'s rent is higher than devnet's. The script refuses to start while another validator answers on :8899, such as one left by `--keep`.
 - **What the script writes:**
   - `scripts/fixtures/localnet/`
   - `programs/raffles/tests/fixtures/stand-ins/`, which `cargo test` runs through the raffles program's `claim_entries` (`the_fixture_sets_stand_ins_pass_and_its_look_alikes_fail`). Each stand-in must pass, and each look-alike must fail with `MembershipRuleNotMet`. A Core stand-in as dumped is its fixture wallet's: another wallet's claim with it fails with `NftNotHeld`.
+- **`--raffle`** runs the devnet acceptance on the local validator. The validator also runs `target/deploy/raffles.so`, the last `anchor build --ignore-keys`, with the throwaway payer as its upgrade authority. It runs ORAO VRF as the program's tests do: devnet's program and network state, with keys of the localnet seed as its fulfillment authorities, which `orao --out` writes. Once the stand-ins are dumped, `config` and `raffle` run, and the run answers its own draw request as those authorities.
 - **`anchor test` stays on LiteSVM;** this validator is for runs that need a real RPC.
 
 ## Outputs
