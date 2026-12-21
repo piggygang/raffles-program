@@ -934,7 +934,7 @@ Every job of `ci.yml` runs on a [RunsOn](https://runs-on.com) runner: an EC2 ins
 
 - **A pull request from a fork,** whose code nobody has read yet. A fork can also rewrite `runs-on` in its own pull request, so GitHub holds an outside contributor's run until a maintainer approves it. Before approving one, read what the pull request changes under `.github/`.
 - **A copy of the repository under another owner,** which has no such runners.
-- **The job that publishes a release,** the one job whose token can write. npm's trusted publishing works only from GitHub's own runners, too. The gate that `release.yml` runs first is `ci.yml`, on the runners above.
+- **A release:** the gate that `release.yml` runs on the tag, and the job that publishes, the one job whose token can write. A tag keeps the `ci.yml` it was made with, so no later change could move its gate off a runner that isn't there. npm's trusted publishing works only from GitHub's own runners, too.
 
 No job holds a key: no workflow names a secret, and CI's token only reads. The program keypair that a build makes is a throwaway, and no artifact has it.
 

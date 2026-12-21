@@ -428,9 +428,11 @@ fn the_lints_and_the_jobs_that_the_checklist_rests_on_are_on() {
 /// GitHub's own runner, as a job names it.
 const GITHUBS_RUNNER: &str = "ubuntu-24.04";
 
-/// The organization's runner, for everything but a pull request from a fork
-/// and a copy of the repository under another owner, which get GitHub's.
+/// The organization's runner, for everything but a pull request from a fork,
+/// a release's tag, and a copy of the repository under another owner, which
+/// get GitHub's.
 const OUR_RUNNER: &str = "${{ (github.repository_owner != 'piggygang' \
+     || github.ref_type == 'tag' \
      || github.event_name == 'pull_request' \
      && github.event.pull_request.head.repo.full_name != github.repository) \
      && 'ubuntu-24.04' \
